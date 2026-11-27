@@ -26,6 +26,12 @@
         },
         {
           "url": "https://image.novelai.net/*"
+        },
+        {
+          "url": "https://danbooru.donmai.us/*"
+        },
+        {
+          "url": "https://dbtagger.com/*"
         }
       ]
     },
