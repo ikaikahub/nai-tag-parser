@@ -148,8 +148,13 @@
       const query = getTagQuery(text, cursor);
       if (!query) return closePopup();
       // editing a tag mid-prompt already has a comma after it
-      const insert = /^\s*,/.test(text.slice(query.end)) ? tag : `${tag}, `;
-      replaceText(query.start, query.end, insert, query.start + insert.length);
+      const commaFollows = /^\s*,/.test(text.slice(query.end));
+      const insert = commaFollows ? tag : `${tag}, `;
+      // a tag that's already written out needs no edit, which would only add an empty undo step
+      if (text.slice(query.start, query.end) !== insert) replaceText(query.start, query.end, insert, query.start + insert.length);
+      closePopup();
+      // a new comma finishes the tag, so related tags follow just like after typing one
+      if (!commaFollows) lookupTimer = setTimeout(() => lookUp(false), LOOKUP_DELAY_MS);
       return;
     }
 
