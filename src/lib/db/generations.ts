@@ -7,15 +7,16 @@ import { ensureTags } from './tags';
 export type GenerationImage = Pick<ImageRow, 'id' | 'relative_path' | 'seed' | 'favourite'>;
 export type GenerationRow = { id: number; width: number; height: number; images: GenerationImage[] };
 
+// a group is listed as one entry under its first generation's id, so the id stays the same while it grows
 export async function listGenerations(offset: number, limit: number): Promise<GenerationRow[]> {
     const rows = await db.select<(Omit<GenerationRow, 'images'> & { images: string })[]>(
-        `SELECT g.id, g.width, g.height, json_group_array(json_object(
+        `SELECT COALESCE(g.group_id, g.id) AS id, MIN(g.width) AS width, MIN(g.height) AS height, json_group_array(json_object(
                     'id', i.id, 'relative_path', i.relative_path, 'seed', i.seed, 'favourite', i.favourite)) AS images
          FROM generations g
          JOIN generation_image gi ON gi.generation_id = g.id
          JOIN images i ON i.id = gi.image_id
-         GROUP BY g.id
-         ORDER BY g.id DESC
+         GROUP BY COALESCE(g.group_id, g.id)
+         ORDER BY COALESCE(g.group_id, g.id) DESC
          LIMIT $1 OFFSET $2`,
         [limit, offset],
     );
@@ -31,10 +32,11 @@ export async function saveGeneration(
     size: { width: number; height: number },
     tags: string[],
     images: { path: string; seed: number }[],
+    groupId: number | null = null,
 ) {
     const generation = await db.execute(
-        'INSERT INTO generations (parameters_json, prompt_text, width, height) VALUES ($1, $2, $3, $4)',
-        [JSON.stringify(record), promptText, size.width, size.height],
+        'INSERT INTO generations (parameters_json, prompt_text, width, height, group_id) VALUES ($1, $2, $3, $4, $5)',
+        [JSON.stringify(record), promptText, size.width, size.height, groupId],
     );
     const generationId = generation.lastInsertId!;
 
@@ -53,6 +55,36 @@ export async function saveGeneration(
     }
 
     return generationId;
+}
+
+export type SearchResult = {
+    id: number;
+    // the history entry it shows up in, which differs for a grouped generation
+    entry_id: number;
+    prompt_text: string;
+    width: number;
+    height: number;
+    relative_path: string;
+};
+
+// every term has to appear inside at least one of the generation's tags, so "hair" finds "long hair"
+export function searchGenerations(terms: string[], offset: number, limit: number) {
+    const escaped = terms.map((term) => term.replace(/[\\%_]/g, '\\$&'));
+    return db.select<SearchResult[]>(
+        `SELECT g.id, COALESCE(g.group_id, g.id) AS entry_id, g.prompt_text, g.width, g.height,
+                (SELECT i.relative_path FROM generation_image gi JOIN images i ON i.id = gi.image_id
+                 WHERE gi.generation_id = g.id ORDER BY i.id LIMIT 1) AS relative_path
+         FROM generations g
+         WHERE EXISTS (SELECT 1 FROM generation_image gi WHERE gi.generation_id = g.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM json_each($1) term
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM generation_tag gt JOIN tags t ON t.id = gt.tag_id
+                   WHERE gt.generation_id = g.id AND t.value LIKE '%' || term.value || '%' ESCAPE '\\'))
+         ORDER BY g.id DESC
+         LIMIT $2 OFFSET $3`,
+        [JSON.stringify(escaped), limit, offset],
+    );
 }
 
 export type ComfyRecord = {

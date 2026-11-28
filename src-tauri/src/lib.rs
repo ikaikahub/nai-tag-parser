@@ -1,4 +1,5 @@
 mod storage;
+mod tipo;
 
 use tauri_plugin_sql::{Builder, Migration, MigrationKind};
 
@@ -449,6 +450,14 @@ pub fn run() {
                 DROP TABLE character_tag;
                 DROP TABLE characters;",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 7,
+        description: "generation_groups",
+        sql: "-- generations made together from different prompts, like the prompt generator's previews,
+                -- show as one history entry. the first one is NULL and the rest hold its id
+                ALTER TABLE generations ADD COLUMN group_id INTEGER NULL;",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default();
@@ -471,7 +480,16 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet, storage::storage_usage, storage::delete_database, storage::restart_app])
+        .manage(tipo::TipoState::default())
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            storage::storage_usage,
+            storage::delete_database,
+            storage::restart_app,
+            tipo::tipo_model_downloaded,
+            tipo::tipo_download_model,
+            tipo::tipo_generate,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

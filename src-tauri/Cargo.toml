@@ -32,6 +32,12 @@ tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2.0.0"
+# needs the Vulkan SDK at build time (VULKAN_SDK), openmp is off so Windows doesn't need vcomp140.dll
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["vulkan"] }
+
+# phones run TIPO on the CPU, and the static C++ runtime avoids shipping libc++_shared.so in the APK
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["android-static-stdcxx"] }
 
 
 # dependencies keep only line numbers for backtraces, which makes debug builds link much faster

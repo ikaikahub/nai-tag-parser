@@ -90,6 +90,9 @@ export async function addNewestHistory() {
     if (entry && entry.id !== history.items[0]?.id) history.items.unshift(entry);
 }
 
+// picks up a group that got another image, wherever it sits in the loaded list
+export const refreshHistory = historyFeed.refresh;
+
 const defaultGalleryFilter = () => ({
     favourites: false,
     include: '',

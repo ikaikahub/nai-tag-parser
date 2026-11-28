@@ -14,6 +14,13 @@ export const RELATED_TAG_SORTS = [
 
 export type RelatedTagSort = (typeof RELATED_TAG_SORTS)[number]['value'];
 
+export const TIPO_MODELS = [
+  { value: 'TIPO-200M-ft2', label: 'TIPO 200M (406 MB, faster)' },
+  { value: 'TIPO-500M-ft', label: 'TIPO 500M (1 GB, closer to your tags)' },
+] as const;
+
+export type TipoModel = (typeof TIPO_MODELS)[number]['value'];
+
 export const settings = await persisted('settings.json', {
   apiKey: null as string | null,
   historyOpen: true,
@@ -22,6 +29,7 @@ export const settings = await persisted('settings.json', {
   streamGeneration: true,
   blurStreamed: true,
   relatedTagSort: 'balance' as RelatedTagSort,
+  tipoModel: 'TIPO-200M-ft2' as TipoModel,
   // kept for the gallery and ComfyUI code that is not wired up yet
   comfyAddress: 'http://127.0.0.1:8188',
 });

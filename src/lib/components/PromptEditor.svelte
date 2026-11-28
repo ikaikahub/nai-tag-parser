@@ -128,6 +128,15 @@
     value = textarea.value;
   }
 
+  // replaces the whole prompt as one edit, so Ctrl+Z brings the old prompt back
+  export function overwrite(text: string) {
+    if (!textarea) return;
+    textarea.focus();
+    replaceText(0, textarea.value.length, text, text.length);
+    // the edit counts as typing, which would otherwise open suggestions for the last tag
+    closePopup();
+  }
+
   function accept(item: TagSuggestion) {
     if (!textarea || !popup) return;
     const text = textarea.value;

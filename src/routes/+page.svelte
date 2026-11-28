@@ -16,6 +16,8 @@
   import ModelBar from '$lib/components/ModelBar.svelte';
   import SelectMenu from '$lib/components/SelectMenu.svelte';
   import PromptPreview from '$lib/components/PromptPreview.svelte';
+  import PromptGenerator from '$lib/components/PromptGenerator.svelte';
+  import HistorySearch from '$lib/components/HistorySearch.svelte';
   import { settings } from '$lib/state/settings.svelte';
   import { runGeneration } from '$lib/generation';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
@@ -26,6 +28,9 @@
   const isDesktop = new MediaQuery('min-width: 768px');
 
   let previewOpen = $state(false);
+  let generatorOpen = $state(false);
+  let searchOpen = $state(false);
+  let promptEditor = $state<PromptEditor>();
   let selection = $state({ start: 0, end: 0 });
 
   const ucPresets = $derived(UC_PRESETS[generationSettings.model] ?? []);
@@ -114,6 +119,16 @@
     scrollFeedTo(target.getBoundingClientRect()[edge] - feed.getBoundingClientRect()[edge] + feed[feedAxis.start]);
   }
 
+  // a search result can be older than what's loaded, so history pages load until it shows up
+  async function goToEntry(id: number) {
+    for (let attempt = 0; attempt < 500 && !history.done && !history.items.some((entry) => entry.id === id); attempt++) {
+      if (history.loading) await new Promise((resolve) => setTimeout(resolve, 50));
+      else await loadMoreHistory();
+    }
+    await tick();
+    scrollToEntry(id);
+  }
+
   function stepHistory(direction: 1 | -1) {
     const index = history.items.findIndex((entry) => entry.id === historySelection.entryId) + direction;
     const next = history.items[index];
@@ -182,7 +197,7 @@
 
     <FavouritesBar bind:value={prompt.text} bind:selection />
 
-    <PromptEditor bind:value={prompt.text} bind:selection placeholder="Tags" />
+    <PromptEditor bind:this={promptEditor} bind:value={prompt.text} bind:selection placeholder="Tags" />
 
     <div class="flex items-center gap-1">
       <SelectMenu
@@ -200,8 +215,11 @@
         buttonClass="btn-ghost btn-xs"
         title={ucPresets.find((preset) => preset.id === generationSettings.ucPreset)?.tags || 'No UC preset tags'}
       />
+      <button class="btn btn-ghost btn-xs btn-square ml-auto" title="Generate a prompt" onclick={() => (generatorOpen = true)}>
+        🍆
+      </button>
       <button
-        class="ml-auto cursor-pointer text-xs underline decoration-dotted opacity-50 hover:opacity-80"
+        class="cursor-pointer text-xs underline decoration-dotted opacity-50 hover:opacity-80"
         onclick={() => (previewOpen = true)}
       >
         show full prompt
@@ -284,6 +302,7 @@
       >
         🕘
       </CollapseTab>
+      <CollapseTab side="left" class="mt-9" title="Search history" onclick={() => (searchOpen = true)}>🔍</CollapseTab>
       {#if settings.historyOpen}
         <div class="h-full" transition:slide={{ axis: 'x', duration: ANIMATION_MS }}>
           <HistoryPanel onselect={scrollToEntry} />
@@ -294,3 +313,5 @@
 </div>
 
 <PromptPreview bind:open={previewOpen} />
+<PromptGenerator bind:open={generatorOpen} onapply={(text) => promptEditor?.overwrite(text)} />
+<HistorySearch bind:open={searchOpen} onuse={(text) => promptEditor?.overwrite(text)} ongoto={goToEntry} />

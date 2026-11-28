@@ -1,0 +1,350 @@
+<script lang="ts">
+  import { Channel, invoke } from '@tauri-apps/api/core';
+  import { tick, untrack } from 'svelte';
+  import Modal from './Modal.svelte';
+  import PromptText from './PromptText.svelte';
+  import SelectMenu from './SelectMenu.svelte';
+  import ToggleButton from './ToggleButton.svelte';
+  import { runGeneration } from '$lib/generation';
+  import { imageUrl } from '$lib/images';
+  import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
+  import { buildPrompt } from '$lib/prompt';
+  import { refreshAccount } from '$lib/state/account.svelte';
+  import { generationSettings, prompt } from '$lib/state/generate.svelte';
+  import { refreshHistory } from '$lib/state/history.svelte';
+  import { settings, TIPO_MODELS } from '$lib/state/settings.svelte';
+  import { formatTags, joinTags, parseTags } from '$lib/tags';
+
+  let { open = $bindable(), onapply }: { open: boolean; onapply: (text: string) => void } = $props();
+
+  const RATINGS = [
+    { value: 'general', label: 'General' },
+    { value: 'sensitive', label: 'Sensitive' },
+    { value: 'nsfw', label: 'NSFW' },
+    { value: 'explicit', label: 'Explicit' },
+  ] as const;
+  const LENGTHS = [
+    { value: 'very_short', label: 'Very short' },
+    { value: 'short', label: 'Short' },
+    { value: 'long', label: 'Long' },
+    { value: 'very_long', label: 'Very long' },
+  ] as const;
+  const ORIENTATIONS: readonly { readonly id: Orientation; readonly label: string }[] = [
+    { id: 'landscape', label: 'H' },
+    { id: 'portrait', label: 'V' },
+    { id: 'square', label: 'S' },
+  ];
+  // previews are quick checks of each candidate, so they always use the fast model whatever the main settings say
+  const PREVIEW_MODEL = 'nai-diffusion-5-full';
+
+  type Candidate = {
+    readonly id: number;
+    readonly text: string;
+    // only candidates made while image previews were on get one
+    preview: { readonly size: Resolution; src: string | null; failed: boolean } | null;
+    // preview cards show the prompt on one line until it's expanded
+    expanded: boolean;
+  };
+
+  let tags = $state('');
+  let rating = $state<(typeof RATINGS)[number]['value']>('general');
+  let characters = $state('');
+  let copyrights = $state('');
+  let artist = $state('');
+  let orientation = $state<Orientation>('portrait');
+  let length = $state<(typeof LENGTHS)[number]['value']>('long');
+  let count = $state(4);
+  let seed = $state<number | null>(null);
+  let previewsOn = $state(false);
+
+  // null while checking, so the download prompt doesn't flash before the answer
+  let downloaded = $state<boolean | null>(null);
+  let download = $state<{ downloaded: number; total: number | null } | null>(null);
+  let generating = $state(false);
+  let error = $state('');
+  let candidates = $state<Candidate[]>([]);
+  let copiedId = $state<number | null>(null);
+  let nextId = 0;
+  // batches wait for the previous one's previews, NovelAI only takes one request at a time
+  let previewQueue = Promise.resolve();
+
+  const modelLabel = $derived(TIPO_MODELS.find((model) => model.value === settings.tipoModel)?.label ?? settings.tipoModel);
+  const previewSize = $derived(RESOLUTIONS.Normal[orientation]!);
+
+  // each time the screen opens it starts from the current prompt and image size
+  $effect(() => {
+    if (!open) return;
+    untrack(() => {
+      const built = buildPrompt(prompt.text);
+      tags = formatTags(parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt))));
+      const { width, height } = generationSettings.size;
+      orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
+      error = '';
+    });
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const model = settings.tipoModel;
+    downloaded = null;
+    invoke<boolean>('tipo_model_downloaded', { model }).then((isDownloaded) => {
+      if (model === settings.tipoModel) downloaded = isDownloaded;
+    });
+  });
+
+  async function downloadModel() {
+    error = '';
+    download = { downloaded: 0, total: null };
+    const onProgress = new Channel<{ downloaded: number; total: number | null }>((progress) => (download = progress));
+    try {
+      await invoke('tipo_download_model', { model: settings.tipoModel, onProgress });
+      downloaded = true;
+    } catch (downloadError) {
+      error = `Download failed: ${downloadError}`;
+    } finally {
+      download = null;
+    }
+  }
+
+  const splitList = (text: string) =>
+    text
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+  // the same layout KGen's apply_tipo_prompt builds when expanding tags
+  function tipoPrompt() {
+    const meta = [
+      ['rating', rating],
+      ['artist', artist],
+      ['characters', characters],
+      ['copyrights', copyrights],
+      ['aspect_ratio', (previewSize.width / previewSize.height).toFixed(1)],
+    ];
+    const lines = meta.filter(([, value]) => value.trim()).map(([key, value]) => `${key}: ${value.trim()}`);
+    return [...lines, `target: <|${length}|>`, `tag: ${tags.trim()}`].join('\n');
+  }
+
+  // the first output line continues the tag list, later lines are the model's guesses like "characters: ..."
+  function toPromptText(output: string) {
+    const [continuation, ...lines] = output.split('\n');
+    const field = (key: string) => lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1) ?? '';
+    const unique = (items: string[]) => [...new Set(items)];
+
+    const artists = unique([...splitList(artist), ...splitList(field('artist'))]);
+    const baseTags = unique([
+      ...splitList(tags),
+      ...splitList(continuation),
+      ...splitList(copyrights),
+      ...splitList(field('copyrights')),
+      // NovelAI only reads artist tags with this prefix
+      ...artists.map((name) => `artist:${name}`),
+    ]);
+    const characterBlocks = unique([...splitList(characters), ...splitList(field('characters'))]).map((name) => `/c ${name}`);
+    return [formatTags(baseTags), ...characterBlocks].join('\n\n');
+  }
+
+  // one request per image keeps each one free on Opus, and the batch shows as one entry in history
+  async function generatePreviews(batch: Candidate[]) {
+    let groupId: number | null = null;
+    for (const candidate of batch) {
+      if (!candidate.preview) continue;
+      try {
+        const { generationId, images } = await runGeneration(undefined, {
+          promptText: candidate.text,
+          size: candidate.preview.size,
+          samples: 1,
+          model: PREVIEW_MODEL,
+          effort: 'medium',
+          groupId,
+        });
+        groupId ??= generationId;
+        candidate.preview.src = await imageUrl(images[0].path);
+        refreshHistory();
+      } catch (previewError) {
+        candidate.preview.failed = true;
+        error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
+      }
+    }
+    refreshAccount();
+  }
+
+  async function generate() {
+    generating = true;
+    error = '';
+    try {
+      const outputs = await invoke<string[]>('tipo_generate', { model: settings.tipoModel, prompt: tipoPrompt(), count, seed });
+      const size = { ...previewSize };
+      candidates = [
+        ...outputs.map((output) => ({
+          id: nextId++,
+          text: toPromptText(output),
+          preview: previewsOn ? { size, src: null, failed: false } : null,
+          expanded: false,
+        })),
+        ...candidates,
+      ];
+      // the reactive copies, so previews show up as they finish
+      const batch = candidates.slice(0, outputs.length);
+      if (previewsOn) previewQueue = previewQueue.then(() => generatePreviews(batch));
+    } catch (generateError) {
+      error = `Generating failed: ${generateError}`;
+    } finally {
+      generating = false;
+    }
+  }
+
+  async function copy(candidate: Candidate) {
+    await navigator.clipboard.writeText(candidate.text);
+    copiedId = candidate.id;
+    setTimeout(() => {
+      if (copiedId === candidate.id) copiedId = null;
+    }, 1500);
+  }
+
+  async function apply(text: string) {
+    open = false;
+    // the dialog has to close first so focus can go back to the prompt box
+    await tick();
+    onapply(text);
+  }
+</script>
+
+<Modal bind:open title="🍆 Generate prompt" class="w-[calc(100vw-2rem)] max-w-none">
+  <div class="flex flex-col gap-4 md:flex-row">
+    <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
+      <div class="flex flex-col gap-1">
+        <span class="text-sm">Model</span>
+        <SelectMenu bind:value={settings.tipoModel} options={TIPO_MODELS} buttonClass="btn-sm w-full" />
+      </div>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-sm">Tags</span>
+        <textarea class="textarea min-h-24 w-full" bind:value={tags} placeholder="Empty lets the model come up with everything"></textarea>
+      </label>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div class="flex flex-col gap-1">
+          <span class="text-sm">Rating</span>
+          <SelectMenu bind:value={rating} options={RATINGS} buttonClass="btn-sm w-full" />
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="text-sm">Length</span>
+          <SelectMenu bind:value={length} options={LENGTHS} buttonClass="btn-sm w-full" />
+        </div>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm">Characters</span>
+          <input class="input input-sm w-full" bind:value={characters} placeholder="hatsune miku" />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm">Copyrights</span>
+          <input class="input input-sm w-full" bind:value={copyrights} placeholder="vocaloid" />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm">Artist</span>
+          <input class="input input-sm w-full" bind:value={artist} />
+        </label>
+        <div class="flex flex-col gap-1">
+          <span class="text-sm">Orientation</span>
+          <div class="join w-full">
+            {#each ORIENTATIONS as option (option.id)}
+              <button
+                class="btn btn-sm join-item flex-1"
+                class:btn-primary={orientation === option.id}
+                title={option.id}
+                onclick={() => (orientation = option.id)}
+              >
+                {option.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm">Candidates</span>
+          <input class="input input-sm w-full" type="number" min="1" max="16" bind:value={count} />
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm">Seed</span>
+          <input class="input input-sm w-full" type="number" bind:value={seed} placeholder="Random" />
+        </label>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-sm">🖼️ Image previews</span>
+        <ToggleButton bind:checked={previewsOn}>{previewsOn ? 'On' : 'Off'}</ToggleButton>
+      </div>
+
+      {#if downloaded === false}
+        <div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
+          <span>{modelLabel} needs to be downloaded once.</span>
+          {#if download}
+            <progress class="progress w-full" value={download.downloaded} max={download.total ?? undefined}></progress>
+            <span class="text-xs opacity-60">
+              {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
+            </span>
+          {:else}
+            <button class="btn btn-sm btn-primary" onclick={downloadModel}>⬇️ Download</button>
+          {/if}
+        </div>
+      {:else}
+        <button class="btn btn-primary" disabled={!downloaded || generating || count < 1} onclick={generate}>
+          {generating ? 'Generating…' : `Generate ${count}`}
+        </button>
+      {/if}
+
+      {#if error}<span class="text-sm text-error">⚠️ {error}</span>{/if}
+
+      <span class="text-xs opacity-50">Uses TIPO by KBlueLeaf (Kohaku License 1.0), running on this device.</span>
+    </div>
+
+    <div class="grid min-w-0 flex-1 content-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {#each candidates as candidate (candidate.id)}
+        <div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
+          {#if candidate.preview}
+            <div class="flex items-start gap-1">
+              <div
+                class={[
+                  'min-w-0 flex-1 text-sm leading-6',
+                  candidate.expanded ? 'break-words whitespace-pre-wrap' : 'truncate',
+                ]}
+              >
+                <PromptText text={candidate.text} />
+              </div>
+              <button
+                class="btn btn-ghost btn-xs btn-square shrink-0"
+                title={candidate.expanded ? 'Show one line' : 'Show the whole prompt'}
+                onclick={() => (candidate.expanded = !candidate.expanded)}
+              >
+                {candidate.expanded ? '▴' : '▾'}
+              </button>
+            </div>
+            <div
+              class="grid w-full place-items-center overflow-hidden rounded-box bg-base-300"
+              style:aspect-ratio="{candidate.preview.size.width} / {candidate.preview.size.height}"
+            >
+              {#if candidate.preview.src}
+                <img src={candidate.preview.src} alt="" class="size-full object-cover" />
+              {:else if candidate.preview.failed}
+                <span class="text-sm opacity-60">⚠️ No preview</span>
+              {:else}
+                <span class="loading loading-spinner"></span>
+              {/if}
+            </div>
+          {:else}
+            <div class="text-sm leading-6 break-words whitespace-pre-wrap"><PromptText text={candidate.text} /></div>
+          {/if}
+          <div class="mt-auto flex justify-end gap-2">
+            <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
+              {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
+            </button>
+            <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate.text)}>
+              Apply
+            </button>
+          </div>
+        </div>
+      {:else}
+        <p class="text-sm opacity-50 sm:col-span-2 lg:col-span-3">Generated prompts show up here.</p>
+      {/each}
+    </div>
+  </div>
+</Modal>
