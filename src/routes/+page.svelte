@@ -19,7 +19,8 @@
   import PromptGenerator from '$lib/components/PromptGenerator.svelte';
   import HistorySearch from '$lib/components/HistorySearch.svelte';
   import { settings } from '$lib/state/settings.svelte';
-  import { runGeneration } from '$lib/generation';
+  import { runGeneration, timingModel } from '$lib/generation';
+  import { estimateGenerationSeconds } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
@@ -56,6 +57,17 @@
   $effect(() => {
     void settings.comfyAddress;
     if (comfy) refreshComfyOptions();
+  });
+
+  const estimate = $derived.by(() => {
+    const seconds = estimateGenerationSeconds(timingModel(generationSettings.model, generationSettings.effort), {
+      steps: medium ? MEDIUM_PARAMS.steps : generationSettings.params.steps,
+      ...generationSettings.size,
+      samples: generationSettings.samples,
+    });
+    if (seconds === null) return '';
+    const rounded = Math.max(Math.round(seconds), 1);
+    return rounded < 60 ? ` · ~${rounded}s` : ` · ~${Math.floor(rounded / 60)}m ${rounded % 60}s`;
   });
 
 
@@ -256,11 +268,11 @@
       <button class="btn btn-primary w-full" disabled={generating || !canGenerate} onclick={generateImage}>
         {#if generating}<span class="loading loading-spinner loading-sm"></span>{/if}
         {#if comfy}
-          {settings.comfyAddress.trim() ? 'Generate · ComfyUI' : 'No ComfyUI address set'}
+          {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
         {:else if !settings.apiKey}
           No API key set
         {:else}
-          Generate · {cost === null ? 'Too large' : cost === 0 ? 'Free' : `${cost} Anlas`}
+          Generate · {cost === null ? 'Too large' : `${cost === 0 ? 'Free' : `${cost} Anlas`}${estimate}`}
         {/if}
       </button>
     {/snippet}
@@ -330,5 +342,5 @@
 </div>
 
 <PromptPreview bind:open={previewOpen} />
-<PromptGenerator bind:open={generatorOpen} onapply={(text) => promptEditor?.overwrite(text)} />
+<PromptGenerator bind:open={generatorOpen} {selection} onapply={(text) => promptEditor?.overwrite(text)} />
 <HistorySearch bind:open={searchOpen} onuse={(text) => promptEditor?.overwrite(text)} ongoto={goToEntry} />

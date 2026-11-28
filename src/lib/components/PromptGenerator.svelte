@@ -4,6 +4,7 @@
   import Modal from './Modal.svelte';
   import PromptText from './PromptText.svelte';
   import SelectMenu from './SelectMenu.svelte';
+  import TagSuggester from './TagSuggester.svelte';
   import { runGeneration } from '$lib/generation';
   import { imageUrl } from '$lib/images';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
@@ -14,7 +15,18 @@
   import { settings, TIPO_MODELS } from '$lib/state/settings.svelte';
   import { formatTags, joinTags, parseTags } from '$lib/tags';
 
-  let { open = $bindable(), onapply }: { open: boolean; onapply: (text: string) => void } = $props();
+  let {
+    open = $bindable(),
+    selection,
+    onapply,
+  }: { open: boolean; selection: { start: number; end: number }; onapply: (text: string) => void } = $props();
+
+  const MODES = [
+    { id: 'generate', label: 'Generate prompt' },
+    { id: 'suggest', label: 'Suggest tags' },
+  ] as const;
+
+  let mode = $state<(typeof MODES)[number]['id']>('generate');
 
   const RATINGS = [
     { value: 'general', label: 'General' },
@@ -220,7 +232,25 @@
   }
 </script>
 
-<Modal bind:open title="🍆 Generate prompt" class="w-[calc(100vw-2rem)] max-w-none">
+{#snippet modeSwitch()}
+  <div class="join">
+    {#each MODES as option (option.id)}
+      <button class={['btn btn-sm join-item', mode === option.id && 'btn-primary']} onclick={() => (mode = option.id)}>
+        {option.label}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+<Modal
+  bind:open
+  title={mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}
+  class="w-[calc(100vw-2rem)] max-w-none"
+  headerActions={modeSwitch}
+>
+  {#if mode === 'suggest'}
+    <TagSuggester {open} {selection} />
+  {:else}
   <div class="flex flex-col gap-4 md:flex-row">
     <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
       <div class="flex flex-col gap-1">
@@ -357,4 +387,5 @@
       {/each}
     </div>
   </div>
+  {/if}
 </Modal>

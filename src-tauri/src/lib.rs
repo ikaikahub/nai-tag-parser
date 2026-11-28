@@ -458,6 +458,17 @@ pub fn run() {
                 -- show as one history entry. the first one is NULL and the rest hold its id
                 ALTER TABLE generations ADD COLUMN group_id INTEGER NULL;",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 8,
+        description: "suggestion_cache",
+        sql: "-- tag completions and related tags from dbtagger and Danbooru, reused for 30 days before they're fetched again
+                CREATE TABLE suggestion_cache (
+                    key        TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+                    fetched_at INTEGER NOT NULL -- unix seconds
+                );",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default();

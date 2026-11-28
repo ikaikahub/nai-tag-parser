@@ -6,8 +6,9 @@
     open = $bindable(),
     title,
     class: boxClass,
+    headerActions,
     children,
-  }: { open: boolean; title: string; class?: ClassValue; children: Snippet } = $props();
+  }: { open: boolean; title: string; class?: ClassValue; headerActions?: Snippet; children: Snippet } = $props();
 
   let dialog = $state<HTMLDialogElement>();
 
@@ -34,7 +35,10 @@
   <div class={['modal-box mb-(--keyboard-inset,0px) max-h-[calc(100dvh-2rem)] transition-[margin]', boxClass]}>
     <div class="mb-4 flex items-start justify-between gap-2">
       <h3 class="text-lg font-bold">{title}</h3>
-      <button class="btn btn-ghost btn-sm btn-square -mt-1 -mr-2" title="Close" onclick={() => (open = false)}>✕</button>
+      <div class="-mt-1 -mr-2 flex items-center gap-2">
+        {@render headerActions?.()}
+        <button class="btn btn-ghost btn-sm btn-square" title="Close" onclick={() => (open = false)}>✕</button>
+      </div>
     </div>
     {@render children()}
   </div>

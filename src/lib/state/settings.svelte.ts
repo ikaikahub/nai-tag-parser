@@ -1,13 +1,14 @@
 import { persisted } from './persisted.svelte';
 
+// dbtagger's three named presets come first, the raw scores after
 export const RELATED_TAG_SORTS = [
-  { value: 'balance', label: 'Balance' },
+  { value: 'balance', label: 'Typical (balance)' },
+  { value: 'focus', label: 'Focused (focus)' },
+  { value: 'novelty', label: 'Exploratory (novelty)' },
   { value: 'common', label: 'Common' },
   { value: 'coverage', label: 'Coverage' },
-  { value: 'focus', label: 'Focus' },
   { value: 'overlap', label: 'Overlap' },
   { value: 'affinity', label: 'Affinity' },
-  { value: 'novelty', label: 'Novelty' },
   { value: 'conflict', label: 'Conflict' },
   { value: 'utility', label: 'Utility' },
 ] as const;

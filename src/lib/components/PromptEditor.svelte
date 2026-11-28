@@ -1,8 +1,7 @@
 <script lang="ts">
   import PromptText from './PromptText.svelte';
-  import { suggestRelatedTags, suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
-  import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
-  import { settings } from '$lib/state/settings.svelte';
+  import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
+  import { getTagQuery } from '$lib/tagQuery';
 
   let {
     value = $bindable(),
@@ -20,14 +19,11 @@
   const LINE_HEIGHT = 24;
   const LOOKUP_DELAY_MS = 180;
 
+  // completions for the tag being typed
   type Popup = {
-    // query completes the tag being typed, related suggests tags to go with the one just finished
-    mode: 'query' | 'related';
     query: string;
     items: TagSuggestion[];
     index: number;
-    hasMore: boolean;
-    loadingMore: boolean;
   };
 
   let textarea = $state<HTMLTextAreaElement>();
@@ -66,56 +62,27 @@
     requestId++;
   }
 
-  function oninput(e: Event) {
-    const deleting = (e as InputEvent).inputType?.startsWith('delete') ?? false;
+  function oninput() {
     clearTimeout(lookupTimer);
-    lookupTimer = setTimeout(() => lookUp(deleting), LOOKUP_DELAY_MS);
+    lookupTimer = setTimeout(lookUp, LOOKUP_DELAY_MS);
   }
 
-  async function lookUp(deleting: boolean) {
+  async function lookUp() {
     if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return closePopup();
-    const text = textarea.value;
     const cursor = textarea.selectionStart;
-
-    const tag = getTagQuery(text, cursor);
-    const typingTag = tag && cursor > tag.start;
-    // related tags only show right after a comma is typed, not when deleting back to one
-    const justFinished = !typingTag && !deleting && /,\s*$/.test(text.slice(0, cursor));
-    const query = typingTag ? tag.query : justFinished ? getLastCompletedTag(text, cursor) : null;
-    if (!query) return closePopup();
-
-    const mode = typingTag ? 'query' : 'related';
-    if (popup?.mode === mode && popup.query === query) return;
+    const tag = getTagQuery(textarea.value, cursor);
+    if (!tag || cursor <= tag.start) return closePopup();
+    if (popup?.query === tag.query) return;
 
     const id = ++requestId;
     try {
-      const { items, hasMore } =
-        mode === 'query'
-          ? { items: await suggestTags(query), hasMore: false }
-          : await suggestRelatedTags(query, settings.relatedTagSort, 0);
+      const items = await suggestTags(tag.query);
       if (id !== requestId) return;
-      popup = items.length ? { mode, query, items, index: 0, hasMore, loadingMore: false } : null;
+      popup = items.length ? { query: tag.query, items, index: 0 } : null;
     } catch (error) {
       if (id !== requestId) return;
       console.warn('[tag-suggest] lookup failed', error);
       popup = null;
-    }
-  }
-
-  async function loadMoreRelated() {
-    if (!popup || !popup.hasMore || popup.loadingMore) return;
-    const current = popup;
-    const id = requestId;
-    current.loadingMore = true;
-    try {
-      const more = await suggestRelatedTags(current.query, settings.relatedTagSort, current.items.length);
-      if (id !== requestId) return;
-      current.items.push(...more.items);
-      current.hasMore = more.hasMore;
-    } catch (error) {
-      console.warn('[tag-suggest] load more failed', error);
-    } finally {
-      current.loadingMore = false;
     }
   }
 
@@ -138,40 +105,17 @@
   }
 
   function accept(item: TagSuggestion) {
-    if (!textarea || !popup) return;
+    if (!textarea) return;
     const text = textarea.value;
-    const cursor = textarea.selectionStart;
+    const query = getTagQuery(text, textarea.selectionStart);
+    if (!query) return closePopup();
     // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
     const tag = /[a-z0-9]{2}/i.test(item.value) ? item.value.replaceAll('_', ' ') : item.value;
-
-    if (popup.mode === 'query') {
-      const query = getTagQuery(text, cursor);
-      if (!query) return closePopup();
-      // editing a tag mid-prompt already has a comma after it
-      const commaFollows = /^\s*,/.test(text.slice(query.end));
-      const insert = commaFollows ? tag : `${tag}, `;
-      // a tag that's already written out needs no edit, which would only add an empty undo step
-      if (text.slice(query.start, query.end) !== insert) replaceText(query.start, query.end, insert, query.start + insert.length);
-      closePopup();
-      // a new comma finishes the tag, so related tags follow just like after typing one
-      if (!commaFollows) lookupTimer = setTimeout(() => lookUp(false), LOOKUP_DELAY_MS);
-      return;
-    }
-
-    // related tags go at the end of the current block and the list stays open to pick more
-    const blockBreak = text.slice(cursor).search(/\n\s*\n/);
-    const blockEnd = blockBreak === -1 ? text.length : cursor + blockBreak;
-    const before = text.slice(0, blockEnd);
-    let insert: string;
-    if (item.category === 'character') {
-      // characters get their own /c block
-      const gap = before === '' || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
-      insert = `${gap}/c ${tag}`;
-    } else {
-      const separator = before === '' || /\s$/.test(before) ? '' : before.endsWith(',') ? ' ' : ', ';
-      insert = `${separator}${tag}, `;
-    }
-    replaceText(blockEnd, blockEnd, insert, cursor);
+    // editing a tag mid-prompt already has a comma after it
+    const insert = /^\s*,/.test(text.slice(query.end)) ? tag : `${tag}, `;
+    // a tag that's already written out needs no edit, which would only add an empty undo step
+    if (text.slice(query.start, query.end) !== insert) replaceText(query.start, query.end, insert, query.start + insert.length);
+    closePopup();
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -232,10 +176,6 @@
       style:top="{caret.top}px"
       style:left="min({caret.left}px, 100% - min(18rem, 100%))"
       onmousedown={(e) => e.preventDefault()}
-      onscroll={(e) => {
-        const list = e.currentTarget;
-        if (list.scrollTop + list.clientHeight >= list.scrollHeight - LINE_HEIGHT) loadMoreRelated();
-      }}
     >
       {#each popup.items as item, index (item.value + ':' + index)}
         <button
@@ -259,9 +199,6 @@
           <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
         </button>
       {/each}
-      {#if popup.loadingMore}
-        <div class="px-2 py-1 text-center text-xs opacity-50">Loading more…</div>
-      {/if}
     </div>
   {/if}
 </div>

@@ -7,8 +7,22 @@ import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { joinTags, parseTags } from '$lib/tags';
 import { generationSettings, modelSettingsFor, prompt } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
+import { recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
 const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
+
+// times are kept per model as it actually ran, so NovelAI's medium effort is learned apart from high
+export const timingModel = (model: string, effort: 'high' | 'medium') => (animaModel(model) ? model : resolveModel(model, effort));
+
+function workOf(record: GenerationRecord): GenerationWork {
+  if (isComfyRecord(record)) {
+    const sampler = record.workflow[ANIMA_NODES.sampler].inputs;
+    const latent = record.workflow[ANIMA_NODES.latent].inputs;
+    return { steps: sampler.steps as number, width: latent.width as number, height: latent.height as number, samples: latent.batch_size as number };
+  }
+  const { steps, width, height, n_samples } = record.parameters;
+  return { steps, width, height, samples: n_samples };
+}
 
 // the prompt generator's previews pass their own prompt, size and model, anything left out follows the main settings
 export type GenerationOptions = {
@@ -97,6 +111,7 @@ export async function runGeneration(onpreview?: (image: string, index: number) =
   const promptText = options.promptText ?? prompt.text;
   const record = buildGeneration(options);
   const size = { ...(options.size ?? generationSettings.size) };
+  const startedAt = performance.now();
 
   let images: { bytes: Uint8Array; extension: string; seed: number }[];
   if (isComfyRecord(record)) {
@@ -110,6 +125,12 @@ export async function runGeneration(onpreview?: (image: string, index: number) =
       return { bytes, extension: imageExtension(bytes), seed: image.seed };
     });
   }
+
+  recordGenerationTime(
+    timingModel(options.model ?? generationSettings.model, options.effort ?? generationSettings.effort),
+    workOf(record),
+    (performance.now() - startedAt) / 1000,
+  );
 
   const dir = `images/${new Date().toISOString().slice(0, 10)}`;
   await mkdir(dir, { baseDir: BaseDirectory.AppData, recursive: true });

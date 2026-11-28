@@ -3,12 +3,11 @@
   import { asset } from '$app/paths';
   import Modal from '$lib/components/Modal.svelte';
   import PromptText from '$lib/components/PromptText.svelte';
-  import SelectMenu from '$lib/components/SelectMenu.svelte';
   import ToggleButton from '$lib/components/ToggleButton.svelte';
   import UpdateNotice from '$lib/components/UpdateNotice.svelte';
   import { exportBackup, importBackup } from '$lib/backup.svelte';
   import { account, refreshAccount } from '$lib/state/account.svelte';
-  import { RELATED_TAG_SORTS, settings } from '$lib/state/settings.svelte';
+  import { settings } from '$lib/state/settings.svelte';
   import { generationSettings } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
   import { onMount } from 'svelte';
@@ -184,12 +183,6 @@ more base tags
         qwen_image_vae in vae.
       </span>
     </label>
-
-    <div class="flex flex-col gap-1">
-      <span class="text-sm">🏷️ Related tag sort</span>
-      <SelectMenu bind:value={settings.relatedTagSort} options={RELATED_TAG_SORTS} buttonClass="btn-sm w-full" />
-      <span class="text-xs opacity-60">Used for suggestions after a completed tag, like 1girl,</span>
-    </div>
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">💾 Backup</span>

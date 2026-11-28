@@ -1,4 +1,5 @@
 import { fetch } from '@tauri-apps/plugin-http';
+import { db } from '$lib/db';
 import type { RelatedTagSort } from '$lib/state/settings.svelte';
 
 export type TagCategory = 'tag' | 'artist' | 'copyright' | 'character' | 'meta';
@@ -12,10 +13,47 @@ export type TagSuggestion = {
   readonly antecedent: string | null;
 };
 
-export type RelatedTags = { readonly items: TagSuggestion[]; readonly hasMore: boolean };
+const CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
-const autocompleteCache = new Map<string, TagSuggestion[]>();
-const relatedCache = new Map<string, RelatedTags>();
+const memoryCache = new Map<string, unknown>();
+let staleRowsCleared = false;
+
+// kept in memory for this session and in SQLite for 30 days, so common tags skip the network.
+// the cache only saves requests, so a database error falls back to fetching
+async function cached<T>(key: string, fetchValue: () => Promise<T>): Promise<T> {
+  const remembered = memoryCache.get(key);
+  if (remembered) return remembered as T;
+
+  const now = Math.floor(Date.now() / 1000);
+  const oldest = now - CACHE_MAX_AGE_SECONDS;
+  try {
+    if (!staleRowsCleared) {
+      staleRowsCleared = true;
+      await db.execute('DELETE FROM suggestion_cache WHERE fetched_at < $1', [oldest]);
+    }
+    const [row] = await db.select<{ value_json: string }[]>(
+      'SELECT value_json FROM suggestion_cache WHERE key = $1 AND fetched_at >= $2',
+      [key, oldest],
+    );
+    if (row) {
+      const value: T = JSON.parse(row.value_json);
+      memoryCache.set(key, value);
+      return value;
+    }
+  } catch (error) {
+    console.warn('[tag-suggest] cache read failed', error);
+  }
+
+  const value = await fetchValue();
+  memoryCache.set(key, value);
+  // not awaited, typing shouldn't wait on the write
+  db.execute('INSERT OR REPLACE INTO suggestion_cache (key, value_json, fetched_at) VALUES ($1, $2, $3)', [
+    key,
+    JSON.stringify(value),
+    now,
+  ]).catch((error) => console.warn('[tag-suggest] cache write failed', error));
+  return value;
+}
 
 const toApiTag = (tag: string) => tag.trim().replace(/\s+/g, '_');
 
@@ -31,90 +69,75 @@ function danbooruCategory(category: number): TagCategory {
   return 'tag';
 }
 
-type DbTaggerTag = { name: string; display_name: string | null; post_count: number; type: string | null };
+// completions while typing in the prompt box
+export function suggestTags(query: string): Promise<TagSuggestion[]> {
+  return cached(`danbooru|${query.trim().toLowerCase()}`, async () => {
+    const url = new URL('https://danbooru.donmai.us/autocomplete.json');
+    url.searchParams.set('search[query]', toApiTag(query));
+    url.searchParams.set('search[type]', 'tag_query');
+    url.searchParams.set('limit', '10');
 
-function fromDbTagger(tag: DbTaggerTag, antecedent: string | null): TagSuggestion {
-  return {
-    value: tag.name,
-    label: (tag.display_name ?? tag.name).replaceAll('_', ' '),
-    postCount: tag.post_count,
-    category: dbTaggerCategory(tag.type),
-    antecedent,
-  };
-}
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`danbooru ${res.status}`);
+    const data: { type: string; label: string; value: string; post_count: number; category: number; antecedent?: string }[] =
+      await res.json();
 
-async function suggestFromDbTagger(query: string): Promise<TagSuggestion[]> {
-  const url = new URL('https://dbtagger.com/api/autocomplete');
-  url.searchParams.set('q', toApiTag(query));
-
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`dbtagger ${res.status}`);
-  const data: { suggestions: (DbTaggerTag & { aliased_from: string | null; matched_name: string | null })[] } =
-    await res.json();
-
-  return data.suggestions.slice(0, 10).map((tag) => {
-    const antecedent = [tag.aliased_from, tag.matched_name].find((name) => name && name !== tag.name) ?? null;
-    return fromDbTagger(tag, antecedent);
+    return data
+      .filter((item) => item.type === 'tag-word' || item.type === 'tag' || item.type === 'tag-alias')
+      .map((item) => ({
+        value: item.value,
+        label: item.label,
+        postCount: item.post_count,
+        category: danbooruCategory(item.category),
+        antecedent: item.antecedent ?? null,
+      }));
   });
 }
 
-async function suggestFromDanbooru(query: string): Promise<TagSuggestion[]> {
-  const url = new URL('https://danbooru.donmai.us/autocomplete.json');
-  url.searchParams.set('search[query]', toApiTag(query));
-  url.searchParams.set('search[type]', 'tag_query');
-  url.searchParams.set('limit', '10');
+export const RELATED_TAG_TYPES = ['general', 'character', 'copyright', 'artist', 'meta'] as const;
+export type RelatedTagType = (typeof RELATED_TAG_TYPES)[number];
 
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`danbooru ${res.status}`);
-  const data: { type: string; label: string; value: string; post_count: number; category: number; antecedent?: string }[] =
-    await res.json();
+// how dbtagger ranks a tag against the searched one, every sort option is one of these
+export type RelatedTagScores = Readonly<Record<RelatedTagSort, number>>;
 
-  return data
-    .filter((item) => item.type === 'tag-word' || item.type === 'tag' || item.type === 'tag-alias')
-    .map((item) => ({
-      value: item.value,
-      label: item.label,
-      postCount: item.post_count,
-      category: danbooruCategory(item.category),
-      antecedent: item.antecedent ?? null,
-    }));
-}
+export type RelatedTag = TagSuggestion & {
+  // posts that have both tags
+  readonly sharedPosts: number;
+  readonly scores: RelatedTagScores;
+};
 
-// dbtagger has display names and alias info, Danbooru is the fallback for when it's down
-export async function suggestTags(query: string): Promise<TagSuggestion[]> {
-  const cacheKey = query.trim().toLowerCase();
-  const cached = autocompleteCache.get(cacheKey);
-  if (cached) return cached;
+export type RelatedTags = { readonly items: RelatedTag[]; readonly hasMore: boolean };
 
-  let items: TagSuggestion[];
-  try {
-    items = await suggestFromDbTagger(query);
-  } catch (error) {
-    console.warn('[tag-suggest] dbtagger failed, falling back to Danbooru', error);
-    items = await suggestFromDanbooru(query);
-  }
-  autocompleteCache.set(cacheKey, items);
-  return items;
-}
+const RELATED_PAGE_SIZE = 50;
 
-export async function suggestRelatedTags(tag: string, sort: RelatedTagSort, offset: number): Promise<RelatedTags> {
+export function suggestRelatedTags(tag: string, types: readonly RelatedTagType[], sort: RelatedTagSort, offset: number): Promise<RelatedTags> {
   const apiTag = toApiTag(tag);
-  const cacheKey = `${apiTag}|${sort}|${offset}`;
-  const cached = relatedCache.get(cacheKey);
-  if (cached) return cached;
+  const include = [...types].sort().join(',');
+  return cached(`related|${apiTag}|${include}|${sort}|${offset}`, async () => {
+    const url = new URL('https://dbtagger.com/api/related');
+    url.searchParams.set('tag', apiTag);
+    url.searchParams.set('include', include);
+    url.searchParams.set('sort', sort);
+    url.searchParams.set('limit', String(RELATED_PAGE_SIZE));
+    url.searchParams.set('offset', String(offset));
 
-  const url = new URL('https://dbtagger.com/api/related');
-  url.searchParams.set('tag', apiTag);
-  url.searchParams.set('include', 'general,character,copyright,artist,meta');
-  url.searchParams.set('sort', sort);
-  url.searchParams.set('limit', '20');
-  url.searchParams.set('offset', String(offset));
-
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`dbtagger related ${res.status}`);
-  const data: { results: DbTaggerTag[]; has_more?: boolean } = await res.json();
-
-  const related = { items: data.results.map((tag) => fromDbTagger(tag, null)), hasMore: !!data.has_more };
-  relatedCache.set(cacheKey, related);
-  return related;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`dbtagger related ${res.status}`);
+    const data: {
+      results: { name: string; display_name: string | null; post_count: number; type: string | null; common_count: number; scores: RelatedTagScores }[];
+      has_more?: boolean;
+    } = await res.json();
+    return {
+      items: data.results.map((result) => ({
+        value: result.name,
+        label: (result.display_name ?? result.name).replaceAll('_', ' '),
+        postCount: result.post_count,
+        category: dbTaggerCategory(result.type),
+        antecedent: null,
+        sharedPosts: result.common_count,
+        scores: result.scores,
+      })),
+      hasMore: !!data.has_more,
+    };
+  });
 }
