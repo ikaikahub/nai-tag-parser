@@ -38,6 +38,45 @@ export type ComfyImage = { bytes: Uint8Array; extension: string };
 
 const POLL_MS = 500;
 
+// the workflow from Anima's model card image (circlestone-labs/Anima), the model file is filled in per model.
+// ComfyUI needs the model in models/diffusion_models, the text encoder in text_encoders and the VAE in vae
+export const ANIMA_WORKFLOW: ComfyWorkflow = {
+  '1': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
+  '8': { class_type: 'VAEDecode', inputs: { samples: ['19', 0], vae: ['15', 0] } },
+  '11': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['45', 0] } },
+  '12': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['45', 0] } },
+  '15': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+  '19': {
+    class_type: 'KSampler',
+    inputs: {
+      seed: 0,
+      steps: 30,
+      cfg: 4,
+      sampler_name: 'er_sde',
+      scheduler: 'simple',
+      denoise: 1,
+      model: ['44', 0],
+      positive: ['11', 0],
+      negative: ['12', 0],
+      latent_image: ['28', 0],
+    },
+  },
+  '28': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+  '44': { class_type: 'UNETLoader', inputs: { unet_name: '', weight_dtype: 'default' } },
+  '45': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
+};
+
+// defaults from the model card: Turbo is distilled for CFG 1 and 8-12 steps, the others want 30-50 steps at CFG 4-5
+export const ANIMA_MODELS = [
+  { id: 'anima-turbo', label: 'Anima Turbo', file: 'anima-turbo-v1.1.safetensors', steps: 8, cfg: 1, scoreTags: true },
+  { id: 'anima-aesthetic', label: 'Anima Aesthetic', file: 'anima-aesthetic-v1.1.safetensors', steps: 30, cfg: 4, scoreTags: false },
+  { id: 'anima-base', label: 'Anima Base', file: 'anima-base-v1.0.safetensors', steps: 30, cfg: 4, scoreTags: true },
+] as const;
+
+export type AnimaModel = (typeof ANIMA_MODELS)[number];
+
+export const animaModel = (id: string): AnimaModel | undefined => ANIMA_MODELS.find((model) => model.id === id);
+
 function linkedNode(workflow: ComfyWorkflow, id: string, input: string) {
   const value = workflow[id].inputs[input];
   if (Array.isArray(value) && typeof value[0] === 'string' && workflow[value[0]]) return value[0];

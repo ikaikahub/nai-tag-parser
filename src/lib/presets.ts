@@ -1,4 +1,13 @@
-export const QUALITY_TAGS = 'very aesthetic, amazing quality, no text';
+import { animaModel } from '$lib/comfy';
+
+const NOVELAI_QUALITY_TAGS = 'very aesthetic, amazing quality, no text';
+
+// Anima's model card recommends score tags, except for Aesthetic which was tuned without them
+export function qualityTags(model: string) {
+    const anima = animaModel(model);
+    if (!anima) return NOVELAI_QUALITY_TAGS;
+    return anima.scoreTags ? 'masterpiece, best quality, score_7' : 'masterpiece, best quality';
+}
 
 export type UcPreset = { id: string; label: string; tags: string };
 
@@ -53,11 +62,32 @@ const V45_CURATED: UcPreset[] = [
     { id: 'none', label: 'None', tags: '' },
 ];
 
+const ANIMA: UcPreset[] = [
+    {
+        id: 'recommended',
+        label: 'Recommended',
+        tags: 'worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration',
+    },
+    { id: 'none', label: 'None', tags: '' },
+];
+
+const ANIMA_AESTHETIC: UcPreset[] = [
+    {
+        id: 'recommended',
+        label: 'Recommended',
+        tags: 'worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration',
+    },
+    { id: 'none', label: 'None', tags: '' },
+];
+
 export const UC_PRESETS: Record<string, UcPreset[]> = {
     'nai-diffusion-5-full': V5,
     'nai-diffusion-5-curated': V5,
     'nai-diffusion-4-5-full': V45_FULL,
     'nai-diffusion-4-5-curated': V45_CURATED,
+    'anima-turbo': ANIMA,
+    'anima-aesthetic': ANIMA_AESTHETIC,
+    'anima-base': ANIMA,
 };
 
 export type Orientation = 'portrait' | 'landscape' | 'square';

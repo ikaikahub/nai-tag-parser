@@ -1,11 +1,14 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { buildRequest, generateImages, MEDIUM_PARAMS, MODES, resolveModel, type GenerateRequest } from '$lib/napi';
-import { saveGeneration, type GenerationRecord } from '$lib/db/generations';
-import { QUALITY_TAGS, UC_PRESETS, type Resolution } from '$lib/presets';
-import { buildPrompt } from '$lib/prompt';
+import { buildRequest, generateImages, MEDIUM_PARAMS, MODES, resolveModel } from '$lib/napi';
+import { ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages } from '$lib/comfy';
+import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
+import { qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
+import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { joinTags, parseTags } from '$lib/tags';
-import { generationSettings, prompt } from '$lib/state/generate.svelte';
+import { generationSettings, modelSettingsFor, prompt } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
+
+const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
 
 // the prompt generator's previews pass their own prompt, size and model, anything left out follows the main settings
 export type GenerationOptions = {
@@ -23,13 +26,39 @@ export function buildGeneration({
   samples = generationSettings.samples,
   model: baseModel = generationSettings.model,
   effort = generationSettings.effort,
-}: GenerationOptions = {}): GenerateRequest {
+}: GenerationOptions = {}): GenerationRecord {
+  const { params, ucPreset: ucPresetId } = modelSettingsFor(baseModel);
+  const ucPreset = UC_PRESETS[baseModel]?.find((preset) => preset.id === ucPresetId);
+  const quality = generationSettings.quality === 'standard' ? qualityTags(baseModel) : '';
+  const seed = params.seed ?? Math.floor(Math.random() * 2 ** 32);
+
+  const anima = animaModel(baseModel);
+  if (anima) {
+    const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '');
+    const comfySettings = {
+      model: anima.file,
+      seed,
+      seedControl: 'fixed' as const,
+      steps: params.steps,
+      cfg: params.scale,
+      sampler: params.sampler,
+      scheduler: params.scheduler,
+      denoise: 1,
+      size,
+      batchSize: samples,
+    };
+    return {
+      backend: 'comfyui',
+      prompt: text.positive,
+      negative: text.negative,
+      workflow: applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text),
+    };
+  }
+
   const built = buildPrompt(promptText);
   const model = resolveModel(baseModel, effort);
-  const ucPreset = UC_PRESETS[baseModel]?.find((preset) => preset.id === generationSettings.ucPreset);
-  const quality = generationSettings.quality === 'standard' ? QUALITY_TAGS : '';
   return buildRequest({
-    ...generationSettings.params,
+    ...params,
     ...(model !== baseModel ? MEDIUM_PARAMS : {}),
     model,
     prompt: joinTags(MODES[generationSettings.mode].prefix, built.base, quality),
@@ -37,12 +66,12 @@ export function buildGeneration({
     characters: built.characters,
     ...size,
     samples,
-    seed: generationSettings.params.seed ?? Math.floor(Math.random() * 2 ** 32),
+    seed,
   });
 }
 
 export function recordTexts(record: GenerationRecord) {
-  if ('backend' in record) {
+  if (isComfyRecord(record)) {
     return [
       { label: 'Prompt', text: record.prompt },
       { label: 'Negative prompt', text: record.negative },
@@ -65,15 +94,22 @@ function imageExtension(bytes: Uint8Array) {
 }
 
 export async function runGeneration(onpreview?: (image: string, index: number) => void, options: GenerationOptions = {}) {
-  if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
   const promptText = options.promptText ?? prompt.text;
-  const request = buildGeneration(options);
+  const record = buildGeneration(options);
   const size = { ...(options.size ?? generationSettings.size) };
 
-  const images = (await generateImages(settings.apiKey, request, onpreview)).map((image) => {
-    const bytes = Uint8Array.from(atob(image.image), (character) => character.charCodeAt(0));
-    return { bytes, extension: imageExtension(bytes), seed: image.seed };
-  });
+  let images: { bytes: Uint8Array; extension: string; seed: number }[];
+  if (isComfyRecord(record)) {
+    // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
+    const seed = record.workflow[ANIMA_NODES.sampler].inputs.seed as number;
+    images = (await generateComfyImages(settings.comfyAddress, record.workflow)).map((image) => ({ ...image, seed }));
+  } else {
+    if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
+    images = (await generateImages(settings.apiKey, record, onpreview)).map((image) => {
+      const bytes = Uint8Array.from(atob(image.image), (character) => character.charCodeAt(0));
+      return { bytes, extension: imageExtension(bytes), seed: image.seed };
+    });
+  }
 
   const dir = `images/${new Date().toISOString().slice(0, 10)}`;
   await mkdir(dir, { baseDir: BaseDirectory.AppData, recursive: true });
@@ -87,6 +123,6 @@ export async function runGeneration(onpreview?: (image: string, index: number) =
 
   const built = buildPrompt(promptText);
   const tags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
-  const generationId = await saveGeneration(request, promptText, size, tags, saved, options.groupId ?? null);
+  const generationId = await saveGeneration(record, promptText, size, tags, saved, options.groupId ?? null);
   return { generationId, images: saved };
 }

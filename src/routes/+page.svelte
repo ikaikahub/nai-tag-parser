@@ -22,8 +22,10 @@
   import { runGeneration } from '$lib/generation';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
-  import { maxSamples, QUALITY_TAGS, UC_PRESETS, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt } from '$lib/state/generate.svelte';
+  import { maxSamples, qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
+  import { generationSettings, prompt, switchModel } from '$lib/state/generate.svelte';
+  import { animaModel } from '$lib/comfy';
+  import { refreshComfyOptions } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -47,7 +49,14 @@
     }),
   );
 
-  const canGenerate = $derived(cost !== null && !!settings.apiKey);
+  // Anima models run on the user's own ComfyUI server, so there's no key or Anlas involved
+  const comfy = $derived(!!animaModel(generationSettings.model));
+  const canGenerate = $derived(comfy ? !!settings.comfyAddress.trim() : cost !== null && !!settings.apiKey);
+
+  $effect(() => {
+    void settings.comfyAddress;
+    if (comfy) refreshComfyOptions();
+  });
 
 
   onMount(() => {
@@ -193,7 +202,12 @@
 
 <div class="flex h-full">
   <BaseSidebar bind:open={drawerOpen} icon="🪶" title="prompt">
-    <ModelBar bind:model={generationSettings.model} bind:effort={generationSettings.effort} bind:mode={generationSettings.mode} />
+    <ModelBar
+      model={generationSettings.model}
+      bind:effort={generationSettings.effort}
+      bind:mode={generationSettings.mode}
+      onmodelchange={switchModel}
+    />
 
     <FavouritesBar bind:value={prompt.text} bind:selection />
 
@@ -207,7 +221,7 @@
           { value: 'none', label: 'Quality: None' },
         ]}
         buttonClass="btn-ghost btn-xs"
-        title={generationSettings.quality === 'standard' ? QUALITY_TAGS : 'No quality tags'}
+        title={generationSettings.quality === 'standard' ? qualityTags(generationSettings.model) : 'No quality tags'}
       />
       <SelectMenu
         bind:value={generationSettings.ucPreset}
@@ -235,12 +249,15 @@
     <GenerationSettings
       bind:params={generationSettings.params}
       {medium}
+      {comfy}
       lastSeed={history.items[0]?.images[0]?.seed}
     />
     {#snippet footer()}
       <button class="btn btn-primary w-full" disabled={generating || !canGenerate} onclick={generateImage}>
         {#if generating}<span class="loading loading-spinner loading-sm"></span>{/if}
-        {#if !settings.apiKey}
+        {#if comfy}
+          {settings.comfyAddress.trim() ? 'Generate · ComfyUI' : 'No ComfyUI address set'}
+        {:else if !settings.apiKey}
           No API key set
         {:else}
           Generate · {cost === null ? 'Too large' : cost === 0 ? 'Free' : `${cost} Anlas`}

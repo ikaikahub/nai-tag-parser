@@ -166,6 +166,51 @@ export function buildPrompt(text: string): BuiltPrompt {
   };
 }
 
+const ANIMA_RATINGS: Record<string, string> = { general: 'safe', sensitive: 'sensitive', questionable: 'nsfw', explicit: 'explicit' };
+
+// ComfyUI reads (text:1.2) as a weight, so literal brackets are escaped and NovelAI's {text}, [text] and 1.2::text:: are rewritten.
+// Anima also writes artists as @name and ratings as safe, sensitive, nsfw or explicit
+function toAnimaText(text: string) {
+  const renamed = text
+    .replace(/[()]/g, '\\$&')
+    .replace(/(?<!\w)artist:\s*/g, '@')
+    .replace(/(?<!\w)rating:(general|sensitive|questionable|explicit)\b/g, (_, rating: string) => ANIMA_RATINGS[rating]);
+  let numericWeight = 1;
+  let bracketWeight = 1;
+  let output = '';
+  for (const part of renamed.split(EMPHASIS)) {
+    if (!part) continue;
+    if (EMPHASIS.test(part)) {
+      if (part === '{' || part === ']') bracketWeight *= BRACKET_STEP;
+      else if (part === '}' || part === '[') bracketWeight /= BRACKET_STEP;
+      else {
+        numericWeight = part === '::' ? 1 : Number(part.slice(0, -2));
+        bracketWeight = 1;
+      }
+      continue;
+    }
+    const weight = Math.round(numericWeight * bracketWeight * 100) / 100;
+    // each tag gets its own weight so the commas between them stay outside the brackets
+    output +=
+      weight === 1 ? part : part.replace(/[^,]+/g, (piece) => (piece.trim() ? piece.replace(piece.trim(), `(${piece.trim()}:${weight})`) : piece));
+  }
+  return output;
+}
+
+// Anima has no character prompts, so base tags come first and each /c block becomes a "name: traits" line under them
+export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string) {
+  const built = buildPrompt(text);
+  const characterLines = built.characters
+    .filter((character) => character.prompt)
+    .map((character) => {
+      const [name, ...traits] = parseTags(character.prompt);
+      return toAnimaText(`${name}:${traits.length ? ` ${traits.join(', ')}` : ''}`);
+    });
+  const positive = [toAnimaText(joinTags(quality, built.base)), characterLines.join('\n')].filter(Boolean).join('\n\n');
+  const negative = toAnimaText(joinTags(ucPresetTags, built.undesired, ...built.characters.map((character) => character.undesired)));
+  return { positive, negative };
+}
+
 export function insertChunk(text: string, position: number, chunk: string) {
   const before = text.slice(0, position).trimEnd();
   const after = text.slice(position).trimStart();

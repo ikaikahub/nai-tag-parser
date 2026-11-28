@@ -9,6 +9,8 @@
   import { exportBackup, importBackup } from '$lib/backup.svelte';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { RELATED_TAG_SORTS, settings } from '$lib/state/settings.svelte';
+  import { generationSettings } from '$lib/state/generate.svelte';
+  import { animaModel } from '$lib/comfy';
   import { onMount } from 'svelte';
 
   let { children } = $props();
@@ -43,7 +45,8 @@ more base tags
   ];
 
   // without a key nothing can generate, so a visit starts by asking for one
-  let keyPromptOpen = $state(!settings.apiKey);
+  // Anima models run on ComfyUI and need no NovelAI key
+  let keyPromptOpen = $state(!settings.apiKey && !animaModel(generationSettings.model));
   let keyInput = $state('');
 
   function saveKey(e: SubmitEvent) {
@@ -172,6 +175,15 @@ more base tags
       <span class="text-sm">🌫️ Blur streamed previews</span>
       <ToggleButton bind:checked={settings.blurStreamed}>{settings.blurStreamed ? 'On' : 'Off'}</ToggleButton>
     </div>
+
+    <label class="flex flex-col gap-1">
+      <span class="text-sm">🖥️ ComfyUI address</span>
+      <input class="input w-full font-mono" name="comfyAddress" placeholder="http://127.0.0.1:8188" bind:value={settings.comfyAddress} />
+      <span class="text-xs opacity-60">
+        For the Anima models. ComfyUI needs the Anima model in models/diffusion_models, qwen_3_06b_base in text_encoders and
+        qwen_image_vae in vae.
+      </span>
+    </label>
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">🏷️ Related tag sort</span>

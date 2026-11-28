@@ -2,14 +2,15 @@
   import SelectMenu from './SelectMenu.svelte';
   import SliderField from './SliderField.svelte';
   import { SAMPLERS } from '$lib/napi';
-
-  type Params = { steps: number; scale: number; seed: number | null; sampler: string; cfg_rescale: number };
+  import { comfyChoices, comfyOptions } from '$lib/state/comfy.svelte';
+  import type { GenerationParams } from '$lib/state/generate.svelte';
 
   let {
     params = $bindable(),
     medium,
+    comfy,
     lastSeed,
-  }: { params: Params; medium: boolean; lastSeed: number | undefined } = $props();
+  }: { params: GenerationParams; medium: boolean; comfy: boolean; lastSeed: number | undefined } = $props();
 </script>
 
 <div class="flex flex-col gap-3">
@@ -36,11 +37,21 @@
     {#if !medium}
       <div class="flex min-w-0 flex-1 flex-col gap-1">
         <span class="text-sm font-semibold">Sampler</span>
-        <SelectMenu bind:value={params.sampler} options={SAMPLERS} buttonClass="btn-sm w-full" />
+        <SelectMenu
+          bind:value={params.sampler}
+          options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler) : SAMPLERS}
+          buttonClass="btn-sm w-full"
+        />
       </div>
     {/if}
   </div>
-  {#if !medium}
+  {#if comfy}
+    <div class="flex flex-col gap-1">
+      <span class="text-sm font-semibold">Scheduler</span>
+      <SelectMenu bind:value={params.scheduler} options={comfyChoices(comfyOptions.schedulers, params.scheduler)} buttonClass="btn-sm w-full" />
+    </div>
+    {#if comfyOptions.error}<span class="text-xs text-error">⚠️ {comfyOptions.error}</span>{/if}
+  {:else if !medium}
     <SliderField label="Prompt Guidance Rescale" bind:value={params.cfg_rescale} min={0} max={1} step={0.02} />
   {/if}
 </div>

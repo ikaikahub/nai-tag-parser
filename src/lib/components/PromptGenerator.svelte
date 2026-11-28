@@ -4,7 +4,6 @@
   import Modal from './Modal.svelte';
   import PromptText from './PromptText.svelte';
   import SelectMenu from './SelectMenu.svelte';
-  import ToggleButton from './ToggleButton.svelte';
   import { runGeneration } from '$lib/generation';
   import { imageUrl } from '$lib/images';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
@@ -34,14 +33,24 @@
     { id: 'portrait', label: 'V' },
     { id: 'square', label: 'S' },
   ];
-  // previews are quick checks of each candidate, so they always use the fast model whatever the main settings say
-  const PREVIEW_MODEL = 'nai-diffusion-5-full';
+  // previews are quick checks of each candidate, so only the fast models are offered
+  const PREVIEW_MODELS = [
+    { value: 'none', label: 'None', model: null, effort: 'high' },
+    { value: 'novelai', label: 'NovelAI V5 Medium', model: 'nai-diffusion-5-full', effort: 'medium' },
+    { value: 'anima', label: 'Anima Turbo', model: 'anima-turbo', effort: 'high' },
+  ] as const;
 
   type Candidate = {
     readonly id: number;
     readonly text: string;
-    // only candidates made while image previews were on get one
-    preview: { readonly size: Resolution; src: string | null; failed: boolean } | null;
+    // only candidates made while a preview model was picked get one
+    preview: {
+      readonly size: Resolution;
+      readonly model: string;
+      readonly effort: 'high' | 'medium';
+      src: string | null;
+      failed: boolean;
+    } | null;
     // preview cards show the prompt on one line until it's expanded
     expanded: boolean;
   };
@@ -55,7 +64,7 @@
   let length = $state<(typeof LENGTHS)[number]['value']>('long');
   let count = $state(4);
   let seed = $state<number | null>(null);
-  let previewsOn = $state(false);
+  let previewChoice = $state<(typeof PREVIEW_MODELS)[number]['value']>('none');
 
   // null while checking, so the download prompt doesn't flash before the answer
   let downloaded = $state<boolean | null>(null);
@@ -144,7 +153,7 @@
     return [formatTags(baseTags), ...characterBlocks].join('\n\n');
   }
 
-  // one request per image keeps each one free on Opus, and the batch shows as one entry in history
+  // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history
   async function generatePreviews(batch: Candidate[]) {
     let groupId: number | null = null;
     for (const candidate of batch) {
@@ -154,8 +163,8 @@
           promptText: candidate.text,
           size: candidate.preview.size,
           samples: 1,
-          model: PREVIEW_MODEL,
-          effort: 'medium',
+          model: candidate.preview.model,
+          effort: candidate.preview.effort,
           groupId,
         });
         groupId ??= generationId;
@@ -175,18 +184,19 @@
     try {
       const outputs = await invoke<string[]>('tipo_generate', { model: settings.tipoModel, prompt: tipoPrompt(), count, seed });
       const size = { ...previewSize };
+      const { model, effort } = PREVIEW_MODELS.find((option) => option.value === previewChoice)!;
       candidates = [
         ...outputs.map((output) => ({
           id: nextId++,
           text: toPromptText(output),
-          preview: previewsOn ? { size, src: null, failed: false } : null,
+          preview: model ? { size, model, effort, src: null, failed: false } : null,
           expanded: false,
         })),
         ...candidates,
       ];
       // the reactive copies, so previews show up as they finish
       const batch = candidates.slice(0, outputs.length);
-      if (previewsOn) previewQueue = previewQueue.then(() => generatePreviews(batch));
+      if (model) previewQueue = previewQueue.then(() => generatePreviews(batch));
     } catch (generateError) {
       error = `Generating failed: ${generateError}`;
     } finally {
@@ -269,9 +279,9 @@
         </label>
       </div>
 
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-col gap-1">
         <span class="text-sm">🖼️ Image previews</span>
-        <ToggleButton bind:checked={previewsOn}>{previewsOn ? 'On' : 'Off'}</ToggleButton>
+        <SelectMenu bind:value={previewChoice} options={PREVIEW_MODELS} buttonClass="btn-sm w-full" />
       </div>
 
       {#if downloaded === false}
