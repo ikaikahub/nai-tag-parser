@@ -2,7 +2,7 @@ import { fetch } from '@tauri-apps/plugin-http';
 import { db } from '$lib/db';
 import type { RelatedTagSort } from '$lib/state/settings.svelte';
 
-export type TagCategory = 'tag' | 'artist' | 'copyright' | 'character' | 'meta';
+export type TagCategory = 'tag' | 'artist' | 'copyright' | 'character' | 'meta' | 'rating';
 
 export type TagSuggestion = {
   readonly value: string;
@@ -69,8 +69,42 @@ function danbooruCategory(category: number): TagCategory {
   return 'tag';
 }
 
-// completions while typing in the prompt box
-export function suggestTags(query: string): Promise<TagSuggestion[]> {
+// NovelAI's rating tags and Anima's safety tags, Danbooru's autocomplete doesn't list either
+const RATING_TAGS = [
+  'rating:general',
+  'rating:sensitive',
+  'rating:questionable',
+  'rating:explicit',
+  'safe',
+  'sensitive',
+  'nsfw',
+  'explicit',
+] as const;
+
+// what's typed can start the tag or the part after rating:, so "exp" finds both explicit tags
+function ratingSuggestions(query: string): TagSuggestion[] {
+  const typed = query.trim().toLowerCase();
+  return RATING_TAGS.filter((tag) => tag.startsWith(typed) || tag.split(':')[1]?.startsWith(typed)).map((tag) => ({
+    value: tag,
+    label: tag,
+    postCount: 0,
+    category: 'rating',
+    antecedent: null,
+  }));
+}
+
+// completions while typing in the prompt box, ratings first, and still there when Danbooru can't be reached
+export async function suggestTags(query: string): Promise<TagSuggestion[]> {
+  const ratings = ratingSuggestions(query);
+  const fromDanbooru = await suggestFromDanbooru(query).catch((error) => {
+    if (!ratings.length) throw error;
+    console.warn('[tag-suggest] Danbooru failed, showing ratings only', error);
+    return [];
+  });
+  return [...ratings, ...fromDanbooru.filter((item) => !ratings.some((rating) => rating.value === item.value))];
+}
+
+function suggestFromDanbooru(query: string): Promise<TagSuggestion[]> {
   return cached(`danbooru|${query.trim().toLowerCase()}`, async () => {
     const url = new URL('https://danbooru.donmai.us/autocomplete.json');
     url.searchParams.set('search[query]', toApiTag(query));

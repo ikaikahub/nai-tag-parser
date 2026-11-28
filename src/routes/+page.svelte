@@ -19,12 +19,12 @@
   import PromptGenerator from '$lib/components/PromptGenerator.svelte';
   import HistorySearch from '$lib/components/HistorySearch.svelte';
   import { settings } from '$lib/state/settings.svelte';
-  import { runGeneration, timingModel } from '$lib/generation';
+  import { comfyPasses, runGeneration, timingModel } from '$lib/generation';
   import { estimateGenerationSeconds } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, switchModel } from '$lib/state/generate.svelte';
+  import { generationSettings, prompt, switchLora, switchModel } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
   import { refreshComfyOptions } from '$lib/state/comfy.svelte';
 
@@ -64,6 +64,7 @@
       steps: medium ? MEDIUM_PARAMS.steps : generationSettings.params.steps,
       ...generationSettings.size,
       samples: generationSettings.samples,
+      passes: comfy ? comfyPasses(generationSettings.params.scale) : 1,
     }),
   );
 
@@ -73,7 +74,8 @@
   const estimate = $derived(estimatedSeconds === null ? '' : ` · ~${formatSeconds(estimatedSeconds)}`);
 
   // steps reported by the backend, and while there are none (NovelAI without streaming) the time against the estimate
-  let stepProgress = $state<{ step: number; steps: number } | null>(null);
+  // the stage the steps came from, so the step count goes away once ComfyUI moves on to decoding
+  let stepProgress = $state<{ step: number; steps: number; stage: string | null } | null>(null);
   // the node ComfyUI is running, NovelAI never sends one
   let stage = $state<string | null>(null);
   let generationStart = $state(0);
@@ -86,18 +88,19 @@
     return () => clearInterval(timer);
   });
 
-  const progress = $derived.by(() => {
-    if (stepProgress) return { fraction: stepProgress.step / stepProgress.steps, text: `${stepProgress.step}/${stepProgress.steps} steps` };
-    if (generationEstimate === null) return null;
-    const elapsed = (now - generationStart) / 1000;
-    // it stops short of full so a slow run doesn't look finished
-    return { fraction: Math.min(elapsed / generationEstimate, 0.95), text: `~${formatSeconds(Math.max(generationEstimate - elapsed, 0))} left` };
+  // the bar moves smoothly with the time against the estimate, the same as the countdown, and stops short of
+  // full so a slow run doesn't look finished. a model's first run has no estimate yet, so it follows the steps
+  const progressFraction = $derived.by(() => {
+    if (generationEstimate !== null) return Math.min((now - generationStart) / 1000 / generationEstimate, 0.95);
+    return stepProgress ? stepProgress.step / stepProgress.steps : null;
   });
 
-  // ComfyUI's step count only means something while it samples, the other nodes just show their name
+  // ComfyUI's current node and its step, then the estimate counting down
   const status = $derived.by(() => {
-    if (!stage) return progress?.text ?? null;
-    return stage === 'Sampling' && progress ? `${stage} · ${progress.text}` : stage;
+    const steps = stepProgress && stepProgress.stage === stage ? `${stepProgress.step}/${stepProgress.steps}` : null;
+    const remaining = generationEstimate === null ? null : generationEstimate - (now - generationStart) / 1000;
+    const countdown = remaining === null ? null : remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
+    return [[stage, steps].filter(Boolean).join(' '), countdown].filter(Boolean).join(' · ') || null;
   });
 
 
@@ -208,7 +211,7 @@
     try {
       await runGeneration({
         onpreview: settings.streamGeneration ? showPreview : undefined,
-        onprogress: (step, steps) => (stepProgress = { step, steps }),
+        onprogress: (step, steps) => (stepProgress = { step, steps, stage }),
         onstage: (current) => (stage = current),
       });
       refreshAccount();
@@ -256,7 +259,10 @@
       model={generationSettings.model}
       bind:effort={generationSettings.effort}
       bind:mode={generationSettings.mode}
+      lora={generationSettings.lora}
+      bind:loraStrength={generationSettings.loraStrength}
       onmodelchange={switchModel}
+      onlorachange={switchLora}
     />
 
     <FavouritesBar bind:value={prompt.text} bind:selection />
@@ -304,8 +310,8 @@
     />
     {#snippet footer()}
       <button class="btn btn-primary relative w-full overflow-hidden" disabled={generating || !canGenerate} onclick={generateImage}>
-        {#if generating && progress}
-          <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-200" style:width="{progress.fraction * 100}%"></span>
+        {#if generating && progressFraction !== null}
+          <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progressFraction * 100}%"></span>
         {/if}
         {#if generating}<span class="loading loading-spinner loading-sm relative"></span>{/if}
         {#if generating}

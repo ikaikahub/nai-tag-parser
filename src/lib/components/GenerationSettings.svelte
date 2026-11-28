@@ -17,7 +17,8 @@
   {#if !medium}
     <SliderField label="Steps" bind:value={params.steps} min={1} max={50} />
   {/if}
-  <SliderField label="Prompt Guidance" bind:value={params.scale} min={0} max={10} step={0.1} />
+  <!-- the same setting, NovelAI calls it prompt guidance and ComfyUI calls it CFG -->
+  <SliderField label={comfy ? 'CFG' : 'Prompt Guidance'} bind:value={params.scale} min={0} max={10} step={0.1} />
   <div class="flex gap-2">
     <div class="flex min-w-0 flex-1 flex-col gap-1">
       <span class="text-sm font-semibold">Seed</span>
@@ -41,6 +42,7 @@
           bind:value={params.sampler}
           options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler) : SAMPLERS}
           buttonClass="btn-sm w-full"
+          recentKey={comfy ? 'comfy-sampler' : 'novelai-sampler'}
         />
       </div>
     {/if}
@@ -48,7 +50,12 @@
   {#if comfy}
     <div class="flex flex-col gap-1">
       <span class="text-sm font-semibold">Scheduler</span>
-      <SelectMenu bind:value={params.scheduler} options={comfyChoices(comfyOptions.schedulers, params.scheduler)} buttonClass="btn-sm w-full" />
+      <SelectMenu
+        bind:value={params.scheduler}
+        options={comfyChoices(comfyOptions.schedulers, params.scheduler)}
+        buttonClass="btn-sm w-full"
+        recentKey="comfy-scheduler"
+      />
     </div>
     {#if comfyOptions.error}<span class="text-xs text-error">⚠️ {comfyOptions.error}</span>{/if}
   {:else if !medium}

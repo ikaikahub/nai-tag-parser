@@ -22,6 +22,7 @@
     copyright: { button: 'btn-info', text: 'text-info' },
     artist: { button: 'btn-warning', text: 'text-warning' },
     meta: { button: 'btn-neutral', text: '' },
+    rating: { button: 'btn-neutral', text: '' },
   };
   const typeCategory = (type: RelatedTagType): TagCategory => (type === 'general' ? 'tag' : type);
   const SCORE_LABELS: Record<RelatedTagSort, string> = {

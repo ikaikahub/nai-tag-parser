@@ -33,7 +33,7 @@ export type ComfySettings = {
   batchSize: number;
 };
 
-export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: string[] };
+export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: string[]; loras: string[] };
 
 export type ComfyImage = { bytes: Uint8Array; extension: string };
 
@@ -298,6 +298,7 @@ const STAGES: Record<string, string> = {
   VAELoader: 'Loading VAE',
   CLIPTextEncode: 'Encoding prompt',
   EmptyLatentImage: 'Preparing',
+  LoraLoaderModelOnly: 'Loading LoRA',
   KSampler: 'Sampling',
   VAEDecode: 'Decoding',
   PreviewImage: 'Saving',
@@ -401,13 +402,31 @@ function comboOptions(info: ObjectInfo, nodeClass: string, input: string): strin
 
 export async function getComfyOptions(address: string, workflow: ComfyWorkflow, nodes: WorkflowNodes): Promise<ComfyOptions> {
   const loaderClass = workflow[nodes.loader].class_type;
-  const [samplerInfo, loaderInfo] = await Promise.all([
+  const [samplerInfo, loaderInfo, loraInfo] = await Promise.all([
     getJson<ObjectInfo>(address, 'object_info/KSampler'),
     getJson<ObjectInfo>(address, `object_info/${encodeURIComponent(loaderClass)}`),
+    getJson<ObjectInfo>(address, 'object_info/LoraLoaderModelOnly'),
   ]);
   return {
     models: comboOptions(loaderInfo, loaderClass, nodes.modelInput),
     samplers: comboOptions(samplerInfo, 'KSampler', 'sampler_name'),
     schedulers: comboOptions(samplerInfo, 'KSampler', 'scheduler'),
+    loras: comboOptions(loraInfo, 'LoraLoaderModelOnly', 'lora_name'),
   };
+}
+
+// prompts name LoRAs without the extension, like A1111
+export const loraName = (file: string) => file.replace(/\.(safetensors|ckpt|pt|bin)$/i, '');
+
+// each LoRA goes between the model loader and the sampler, chained in prompt order
+export function addLoras(workflow: ComfyWorkflow, nodes: WorkflowNodes, loras: readonly { file: string; strength: number }[]): ComfyWorkflow {
+  const withLoras = structuredClone(workflow);
+  let model = withLoras[nodes.sampler].inputs.model;
+  loras.forEach((lora, index) => {
+    const id = `lora${index}`;
+    withLoras[id] = { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: lora.file, strength_model: lora.strength, model } };
+    model = [id, 0];
+  });
+  withLoras[nodes.sampler].inputs.model = model;
+  return withLoras;
 }

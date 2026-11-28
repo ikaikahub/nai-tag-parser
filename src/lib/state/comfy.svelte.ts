@@ -2,7 +2,7 @@ import { ANIMA_WORKFLOW, findNodes, getComfyOptions, type ComfyOptions } from '$
 import { settings } from './settings.svelte';
 
 // the samplers and schedulers the ComfyUI server offers, loaded while an Anima model is picked
-export const comfyOptions = $state<ComfyOptions & { error: string }>({ models: [], samplers: [], schedulers: [], error: '' });
+export const comfyOptions = $state<ComfyOptions & { error: string }>({ models: [], samplers: [], schedulers: [], loras: [], error: '' });
 
 export async function refreshComfyOptions() {
   try {

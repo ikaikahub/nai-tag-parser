@@ -215,8 +215,12 @@
           {#if item.antecedent}
             <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
           {/if}
-          <span class="text-[10px] uppercase opacity-45">{item.category}</span>
-          <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
+          {#if item.category === 'rating'}
+            <span class="text-[10px] uppercase opacity-45">rating</span>
+          {:else}
+            <span class="text-[10px] uppercase opacity-45">{item.category}</span>
+            <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
+          {/if}
         </button>
       {/each}
     </div>

@@ -14,12 +14,26 @@ export type GenerationParams = {
 
 type ModelSettings = { params: GenerationParams; ucPreset: string };
 
-// what a model starts with the first time it's picked
-function modelDefaults(model: string): ModelSettings {
+// the LoRA file picked for an Anima model, '' for none
+type LoraChoice = { lora: string; loraStrength: number };
+
+const NO_LORA: LoraChoice = { lora: '', loraStrength: 1 };
+
+// what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo
+function modelDefaults(model: string, lora = ''): ModelSettings {
     const anima = animaModel(model);
     if (anima) {
+        const turbo = /turbo/i.test(lora);
         return {
-            params: { steps: anima.steps, scale: anima.cfg, seed: null, sampler: 'er_sde', cfg_rescale: 0, scheduler: 'simple' },
+            params: {
+                steps: turbo ? 8 : anima.steps,
+                scale: turbo ? 1 : anima.cfg,
+                seed: null,
+                // the Turbo LoRA's creator finds er_sde too noisy with it and suggests plain euler
+                sampler: turbo ? 'euler' : 'er_sde',
+                cfg_rescale: 0,
+                scheduler: 'simple',
+            },
             ucPreset: 'recommended',
         };
     }
@@ -38,28 +52,56 @@ export const generationSettings = await persisted('generation.json', {
     size: { width: 832, height: 1216 },
     samples: 1,
     params: modelDefaults('nai-diffusion-5-full').params,
+    ...NO_LORA,
 });
 
 // settings saved before the scheduler existed get the missing fields filled in
 generationSettings.params = { ...modelDefaults(generationSettings.model).params, ...generationSettings.params };
 
-// each model keeps the settings it was last used with while another model is picked
-const savedModelSettings = await persisted('model-settings.json', { byModel: {} as Record<string, ModelSettings> });
+// settings are kept per model and LoRA together, so the Turbo LoRA on Aesthetic remembers its own steps and CFG.
+// each model also remembers which LoRA it had
+const savedModelSettings = await persisted('model-settings.json', {
+    byModel: {} as Record<string, ModelSettings>,
+    loraByModel: {} as Record<string, LoraChoice>,
+});
 
-export function switchModel(model: string) {
-    if (model === generationSettings.model) return;
-    savedModelSettings.byModel[generationSettings.model] = {
+const settingsKey = (model: string, lora: string) => (lora ? `${model}|${lora}` : model);
+
+function saveCurrent() {
+    savedModelSettings.byModel[settingsKey(generationSettings.model, generationSettings.lora)] = {
         params: $state.snapshot(generationSettings.params),
         ucPreset: generationSettings.ucPreset,
     };
-    const next = savedModelSettings.byModel[model] ?? modelDefaults(model);
-    Object.assign(generationSettings, { model, params: { ...modelDefaults(model).params, ...next.params }, ucPreset: next.ucPreset });
+    savedModelSettings.loraByModel[generationSettings.model] = { lora: generationSettings.lora, loraStrength: generationSettings.loraStrength };
+}
+
+function load(model: string, lora: LoraChoice) {
+    const defaults = modelDefaults(model, lora.lora);
+    const saved = savedModelSettings.byModel[settingsKey(model, lora.lora)] ?? defaults;
+    Object.assign(generationSettings, { model, ...lora, params: { ...defaults.params, ...saved.params }, ucPreset: saved.ucPreset });
+}
+
+export function switchModel(model: string) {
+    if (model === generationSettings.model) return;
+    saveCurrent();
+    // NovelAI models have no LoRAs
+    load(model, animaModel(model) ? (savedModelSettings.loraByModel[model] ?? NO_LORA) : NO_LORA);
+}
+
+export function switchLora(lora: string) {
+    if (lora === generationSettings.lora) return;
+    saveCurrent();
+    load(generationSettings.model, { lora, loraStrength: generationSettings.loraStrength });
 }
 
 // the settings another model would generate with, for the prompt generator's previews
-export function modelSettingsFor(model: string): ModelSettings {
-    if (model === generationSettings.model) return { params: generationSettings.params, ucPreset: generationSettings.ucPreset };
-    return savedModelSettings.byModel[model] ?? modelDefaults(model);
+export function modelSettingsFor(model: string): ModelSettings & LoraChoice {
+    if (model === generationSettings.model) {
+        const { params, ucPreset, lora, loraStrength } = generationSettings;
+        return { params, ucPreset, lora, loraStrength };
+    }
+    const lora = animaModel(model) ? (savedModelSettings.loraByModel[model] ?? NO_LORA) : NO_LORA;
+    return { ...(savedModelSettings.byModel[settingsKey(model, lora.lora)] ?? modelDefaults(model, lora.lora)), ...lora };
 }
 
 export const prompt = await persisted('prompt.json', { text: '' });
