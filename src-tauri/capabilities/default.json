@@ -36,6 +36,7 @@
       ]
     },
     "store:default",
+    "websocket:default",
     "fs:default",
     "fs:read-files",
     "fs:allow-copy-file",

@@ -59,15 +59,45 @@
     if (comfy) refreshComfyOptions();
   });
 
-  const estimate = $derived.by(() => {
-    const seconds = estimateGenerationSeconds(timingModel(generationSettings.model, generationSettings.effort), {
+  const estimatedSeconds = $derived(
+    estimateGenerationSeconds(timingModel(generationSettings.model, generationSettings.effort), {
       steps: medium ? MEDIUM_PARAMS.steps : generationSettings.params.steps,
       ...generationSettings.size,
       samples: generationSettings.samples,
-    });
-    if (seconds === null) return '';
-    const rounded = Math.max(Math.round(seconds), 1);
-    return rounded < 60 ? ` · ~${rounded}s` : ` · ~${Math.floor(rounded / 60)}m ${rounded % 60}s`;
+    }),
+  );
+
+  const formatSeconds = (seconds: number) =>
+    seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${(seconds % 60).toFixed(1)}s`;
+
+  const estimate = $derived(estimatedSeconds === null ? '' : ` · ~${formatSeconds(estimatedSeconds)}`);
+
+  // steps reported by the backend, and while there are none (NovelAI without streaming) the time against the estimate
+  let stepProgress = $state<{ step: number; steps: number } | null>(null);
+  // the node ComfyUI is running, NovelAI never sends one
+  let stage = $state<string | null>(null);
+  let generationStart = $state(0);
+  let generationEstimate = $state<number | null>(null);
+  let now = $state(0);
+
+  $effect(() => {
+    if (!generating) return;
+    const timer = setInterval(() => (now = performance.now()), 100);
+    return () => clearInterval(timer);
+  });
+
+  const progress = $derived.by(() => {
+    if (stepProgress) return { fraction: stepProgress.step / stepProgress.steps, text: `${stepProgress.step}/${stepProgress.steps} steps` };
+    if (generationEstimate === null) return null;
+    const elapsed = (now - generationStart) / 1000;
+    // it stops short of full so a slow run doesn't look finished
+    return { fraction: Math.min(elapsed / generationEstimate, 0.95), text: `~${formatSeconds(Math.max(generationEstimate - elapsed, 0))} left` };
+  });
+
+  // ComfyUI's step count only means something while it samples, the other nodes just show their name
+  const status = $derived.by(() => {
+    if (!stage) return progress?.text ?? null;
+    return stage === 'Sampling' && progress ? `${stage} · ${progress.text}` : stage;
   });
 
 
@@ -170,9 +200,17 @@
     generating = true;
     error = '';
     pending = { size: { ...generationSettings.size }, previews: Array.from({ length: generationSettings.samples }, () => null) };
+    stepProgress = null;
+    stage = null;
+    generationEstimate = estimatedSeconds;
+    generationStart = now = performance.now();
     tick().then(() => scrollFeedTo(0));
     try {
-      await runGeneration(settings.streamGeneration ? showPreview : undefined);
+      await runGeneration({
+        onpreview: settings.streamGeneration ? showPreview : undefined,
+        onprogress: (step, steps) => (stepProgress = { step, steps }),
+        onstage: (current) => (stage = current),
+      });
       refreshAccount();
       await addNewestHistory();
     } catch (e) {
@@ -265,9 +303,14 @@
       lastSeed={history.items[0]?.images[0]?.seed}
     />
     {#snippet footer()}
-      <button class="btn btn-primary w-full" disabled={generating || !canGenerate} onclick={generateImage}>
-        {#if generating}<span class="loading loading-spinner loading-sm"></span>{/if}
-        {#if comfy}
+      <button class="btn btn-primary relative w-full overflow-hidden" disabled={generating || !canGenerate} onclick={generateImage}>
+        {#if generating && progress}
+          <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-200" style:width="{progress.fraction * 100}%"></span>
+        {/if}
+        {#if generating}<span class="loading loading-spinner loading-sm relative"></span>{/if}
+        {#if generating}
+          <span class="relative">Generating{status ? ` · ${status}` : '…'}</span>
+        {:else if comfy}
           {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
         {:else if !settings.apiKey}
           No API key set
@@ -342,5 +385,5 @@
 </div>
 
 <PromptPreview bind:open={previewOpen} />
-<PromptGenerator bind:open={generatorOpen} {selection} onapply={(text) => promptEditor?.overwrite(text)} />
+<PromptGenerator bind:open={generatorOpen} onapply={(text) => promptEditor?.overwrite(text)} />
 <HistorySearch bind:open={searchOpen} onuse={(text) => promptEditor?.overwrite(text)} ongoto={goToEntry} />

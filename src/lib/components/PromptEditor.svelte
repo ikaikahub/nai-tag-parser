@@ -118,6 +118,26 @@
     closePopup();
   }
 
+  // the list can still show results for what was typed before the last few keys, so those get looked up first
+  async function acceptCurrent(index: number) {
+    if (!textarea || !popup) return;
+    const tag = getTagQuery(textarea.value, textarea.selectionStart);
+    if (!tag || tag.query === popup.query) return accept(popup.items[index]);
+
+    clearTimeout(lookupTimer);
+    const id = ++requestId;
+    try {
+      const [first] = await suggestTags(tag.query);
+      if (id !== requestId) return;
+      if (first) accept(first);
+      else closePopup();
+    } catch (error) {
+      if (id !== requestId) return;
+      console.warn('[tag-suggest] lookup failed', error);
+      closePopup();
+    }
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (!popup) return;
     const count = popup.items.length;
@@ -125,7 +145,7 @@
       popup.index = (popup.index + (e.key === 'ArrowDown' ? 1 : count - 1)) % count;
       suggestionList?.children[popup.index]?.scrollIntoView({ block: 'nearest' });
     } else if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey) || e.key === 'Tab') {
-      accept(popup.items[popup.index]);
+      acceptCurrent(popup.index);
     } else if (e.key === 'Escape') {
       closePopup();
     } else {

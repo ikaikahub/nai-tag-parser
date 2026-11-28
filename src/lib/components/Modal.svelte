@@ -16,9 +16,10 @@
     element.showModal();
     await tick();
     await Promise.allSettled(element.getAnimations().map((animation) => animation.finished));
-    const field =
-      element.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-autofocus]') ??
-      element.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+    // fields in a hidden part of the dialog, like the other tab of the 🍆 window, can't take focus
+    const firstVisible = (selector: string) =>
+      [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(selector)].find((field) => field.getClientRects().length > 0);
+    const field = firstVisible('[data-autofocus]') ?? firstVisible('input, textarea');
     field?.focus();
     field?.select();
   }

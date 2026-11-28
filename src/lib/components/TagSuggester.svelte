@@ -1,12 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import SelectMenu from './SelectMenu.svelte';
-  import { prompt } from '$lib/state/generate.svelte';
   import { RELATED_TAG_SORTS, settings, type RelatedTagSort } from '$lib/state/settings.svelte';
-  import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { RELATED_TAG_TYPES, suggestRelatedTags, type RelatedTag, type RelatedTagType, type TagCategory } from '$lib/tagSuggestions';
 
-  let { open, selection }: { open: boolean; selection: { start: number; end: number } } = $props();
+  let { visible, initialQuery }: { visible: boolean; initialQuery: string } = $props();
 
   const SEARCH_DELAY_MS = 300;
   const TYPE_LABELS: Record<RelatedTagType, string> = {
@@ -37,7 +36,6 @@
     utility: 'Utility',
   };
 
-  const uid = $props.id();
 
   let query = $state('');
   let types = $state<RelatedTagType[]>(['general', 'character', 'copyright', 'artist']);
@@ -45,17 +43,17 @@
   let hasMore = $state(false);
   let loading = $state(false);
   let error = $state('');
-  let copiedValue = $state<string | null>(null);
+  let copiedKey = $state<string | null>(null);
   // bumped by each new search so a slower older one can't overwrite its results
   let searchVersion = 0;
 
-  // starts from the tag the prompt cursor is on, or the one it just finished
+  // the first time it's shown it starts from the parent's pick, after that it keeps what was typed
+  let prefilled = false;
   $effect(() => {
-    if (!open) return;
-    untrack(() => {
-      const tag = getTagQuery(prompt.text, selection.start);
-      query = tag?.query ?? getLastCompletedTag(prompt.text, selection.start) ?? '';
-    });
+    if (!visible || prefilled) return;
+    prefilled = true;
+    const startingQuery = untrack(() => initialQuery);
+    query = startingQuery;
   });
 
   async function load(replace: boolean) {
@@ -99,14 +97,23 @@
     return `${(value * 100).toFixed(1)}%`;
   }
 
-  async function copy(tag: RelatedTag) {
-    // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
-    const text = /[a-z0-9]{2}/i.test(tag.value) ? tag.value.replaceAll('_', ' ') : tag.value;
+  // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
+  const promptTag = (tag: RelatedTag) => (/[a-z0-9]{2}/i.test(tag.value) ? tag.value.replaceAll('_', ' ') : tag.value);
+
+  // which button last copied, so only that one shows the tick
+  async function copy(text: string, copied: string) {
     await navigator.clipboard.writeText(text);
-    copiedValue = tag.value;
+    copiedKey = copied;
     setTimeout(() => {
-      if (copiedValue === tag.value) copiedValue = null;
+      if (copiedKey === copied) copiedKey = null;
     }, 1500);
+  }
+
+  function statsTooltip(tag: RelatedTag) {
+    const scores = RELATED_TAG_SORTS.filter((sort) => sort.value !== 'common').map(
+      (sort) => `${SCORE_LABELS[sort.value]}: ${formatScore(sort.value, tag.scores[sort.value])}`,
+    );
+    return [`Copy ${tag.label}`, '', `Shared posts: ${tag.sharedPosts.toLocaleString()}`, ...scores].join('\n');
   }
 </script>
 
@@ -138,54 +145,57 @@
       <SelectMenu bind:value={settings.relatedTagSort} options={RELATED_TAG_SORTS} buttonClass="btn-sm w-full" />
     </div>
 
-    <span class="text-xs opacity-60">Click a tag to copy it. Related tags and stats come from dbtagger's Danbooru data.</span>
+    <span class="text-xs opacity-60">Click a tag to copy it, or 📋 to copy it with every tag above it. Hover a tag for its stats. Related tags and stats come from dbtagger's Danbooru data.</span>
   </div>
 
   <div class="flex min-w-0 flex-1 flex-col gap-1">
     {#if results.length}
-      <div class="grid grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem_1.5rem] gap-2 px-2 text-xs font-semibold opacity-60">
-        <span>Tag</span>
-        <span class="text-right">Posts</span>
-        <span>Type</span>
-        <span class="text-right">{SCORE_LABELS[settings.relatedTagSort]}</span>
+      <div class="flex gap-1 text-xs font-semibold opacity-60">
+        <span class="w-6 shrink-0"></span>
+        <div class="grid flex-1 grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] gap-2 px-2">
+          <span>Tag</span>
+          <span class="text-right">Posts</span>
+          <span>Type</span>
+          <span class="text-right">{SCORE_LABELS[settings.relatedTagSort]}</span>
+        </div>
+        <span class="w-13 shrink-0"></span>
       </div>
     {/if}
 
     {#each results as tag, index (tag.value)}
-      {@const colour = TYPE_COLOURS[tag.category]}
-      <div class="flex items-center rounded-box hover:bg-base-200">
+      {@const upToKey = `up-to:${tag.value}`}
+      <div class="flex items-center gap-1 rounded-box hover:bg-base-200">
+        <button
+          class="btn btn-ghost btn-xs btn-square shrink-0"
+          title="Copy this tag and every tag above it"
+          onclick={() => copy(results.slice(0, index + 1).map(promptTag).join(', '), upToKey)}
+        >
+          {copiedKey === upToKey ? '✅' : '📋'}
+        </button>
         <button
           class="grid min-w-0 flex-1 cursor-pointer grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] items-center gap-2 px-2 py-1 text-left text-sm"
-          title="Copy {tag.label}"
-          onclick={() => copy(tag)}
+          title={statsTooltip(tag)}
+          onclick={() => copy(promptTag(tag), tag.value)}
         >
-          <span class={['truncate', colour.text]}>{copiedValue === tag.value ? '✅ Copied' : tag.label}</span>
+          <span class={['truncate', TYPE_COLOURS[tag.category].text]}>{copiedKey === tag.value ? '✅ Copied' : tag.label}</span>
           <span class="text-right tabular-nums opacity-70">{tag.postCount.toLocaleString()}</span>
           <span class="opacity-70">{tag.category === 'tag' ? 'general' : tag.category}</span>
           <span class="text-right tabular-nums">{formatScore(settings.relatedTagSort, tag.scores[settings.relatedTagSort])}</span>
         </button>
         <button
           class="btn btn-ghost btn-xs btn-square shrink-0"
-          title="Stats"
-          popovertarget="stats-{uid}-{index}"
-          style:anchor-name="--stats-{uid}-{index}"
+          title="Open the Danbooru wiki page"
+          onclick={() => openUrl(`https://danbooru.donmai.us/wiki_pages/${encodeURIComponent(tag.value)}`)}
         >
-          ℹ️
+          ↗
         </button>
-        <div
-          id="stats-{uid}-{index}"
-          popover
-          class="dropdown dropdown-end rounded-box bg-base-100 p-3 text-xs shadow"
-          style:position-anchor="--stats-{uid}-{index}"
+        <button
+          class="btn btn-ghost btn-xs btn-square shrink-0"
+          title="Search Gelbooru for this tag"
+          onclick={() => openUrl(`https://gelbooru.com/index.php?page=post&s=list&tags=${encodeURIComponent(tag.value)}`)}
         >
-          <div class="grid grid-cols-[auto_auto] gap-x-4 gap-y-1">
-            <span class="opacity-60">Shared posts</span><span class="text-right tabular-nums">{tag.sharedPosts.toLocaleString()}</span>
-            {#each RELATED_TAG_SORTS.filter((sort) => sort.value !== 'common') as sort (sort.value)}
-              <span class="opacity-60">{SCORE_LABELS[sort.value]}</span>
-              <span class="text-right tabular-nums">{formatScore(sort.value, tag.scores[sort.value])}</span>
-            {/each}
-          </div>
-        </div>
+          🔎
+        </button>
       </div>
     {:else}
       {#if !loading}

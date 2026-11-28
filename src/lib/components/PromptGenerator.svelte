@@ -9,17 +9,14 @@
   import { imageUrl } from '$lib/images';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt } from '$lib/prompt';
+  import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { refreshAccount } from '$lib/state/account.svelte';
   import { generationSettings, prompt } from '$lib/state/generate.svelte';
   import { refreshHistory } from '$lib/state/history.svelte';
   import { settings, TIPO_MODELS } from '$lib/state/settings.svelte';
   import { formatTags, joinTags, parseTags } from '$lib/tags';
 
-  let {
-    open = $bindable(),
-    selection,
-    onapply,
-  }: { open: boolean; selection: { start: number; end: number }; onapply: (text: string) => void } = $props();
+  let { open = $bindable(), onapply }: { open: boolean; onapply: (text: string) => void } = $props();
 
   const MODES = [
     { id: 'generate', label: 'Generate prompt' },
@@ -27,6 +24,19 @@
   ] as const;
 
   let mode = $state<(typeof MODES)[number]['id']>('generate');
+  let tagsField = $state<HTMLTextAreaElement>();
+  let suggestQuery = $state('');
+
+  // Suggest tags starts from the tag next to the cursor in the Tags box, or the last tag when it's not on screen
+  function tagNearCursor() {
+    const cursor = tagsField?.selectionStart ?? tags.length;
+    return getTagQuery(tags, cursor)?.query ?? getLastCompletedTag(tags, cursor) ?? '';
+  }
+
+  function switchMode(next: (typeof MODES)[number]['id']) {
+    if (next === 'suggest') suggestQuery = tagNearCursor();
+    mode = next;
+  }
 
   const RATINGS = [
     { value: 'general', label: 'General' },
@@ -92,15 +102,19 @@
   const modelLabel = $derived(TIPO_MODELS.find((model) => model.value === settings.tipoModel)?.label ?? settings.tipoModel);
   const previewSize = $derived(RESOLUTIONS.Normal[orientation]!);
 
-  // each time the screen opens it starts from the current prompt and image size
+  // the first time the window opens it starts from the current prompt and image size, after that it keeps what was left
+  let prefilled = false;
   $effect(() => {
     if (!open) return;
     untrack(() => {
+      error = '';
+      if (prefilled) return;
+      prefilled = true;
       const built = buildPrompt(prompt.text);
       tags = formatTags(parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt))));
       const { width, height } = generationSettings.size;
       orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
-      error = '';
+      suggestQuery = tagNearCursor();
     });
   });
 
@@ -171,7 +185,7 @@
     for (const candidate of batch) {
       if (!candidate.preview) continue;
       try {
-        const { generationId, images } = await runGeneration(undefined, {
+        const { generationId, images } = await runGeneration({}, {
           promptText: candidate.text,
           size: candidate.preview.size,
           samples: 1,
@@ -235,7 +249,7 @@
 {#snippet modeSwitch()}
   <div class="join">
     {#each MODES as option (option.id)}
-      <button class={['btn btn-sm join-item', mode === option.id && 'btn-primary']} onclick={() => (mode = option.id)}>
+      <button class={['btn btn-sm join-item', mode === option.id && 'btn-primary']} onclick={() => switchMode(option.id)}>
         {option.label}
       </button>
     {/each}
@@ -245,13 +259,14 @@
 <Modal
   bind:open
   title={mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}
-  class="w-[calc(100vw-2rem)] max-w-none"
+  class="min-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-none"
   headerActions={modeSwitch}
 >
-  {#if mode === 'suggest'}
-    <TagSuggester {open} {selection} />
-  {:else}
-  <div class="flex flex-col gap-4 md:flex-row">
+  <!-- both modes stay mounted so switching back keeps what was typed and found -->
+  <div class:hidden={mode !== 'suggest'}>
+    <TagSuggester visible={open && mode === 'suggest'} initialQuery={suggestQuery} />
+  </div>
+  <div class={['flex flex-col gap-4 md:flex-row', mode !== 'generate' && 'hidden']}>
     <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
       <div class="flex flex-col gap-1">
         <span class="text-sm">Model</span>
@@ -260,7 +275,7 @@
 
       <label class="flex flex-col gap-1">
         <span class="text-sm">Tags</span>
-        <textarea class="textarea min-h-24 w-full" bind:value={tags} placeholder="Empty lets the model come up with everything"></textarea>
+        <textarea bind:this={tagsField} class="textarea min-h-24 w-full" bind:value={tags} placeholder="Empty lets the model come up with everything"></textarea>
       </label>
 
       <div class="grid grid-cols-2 gap-2">
@@ -387,5 +402,4 @@
       {/each}
     </div>
   </div>
-  {/if}
 </Modal>

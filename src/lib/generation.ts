@@ -1,6 +1,6 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { buildRequest, generateImages, MEDIUM_PARAMS, MODES, resolveModel } from '$lib/napi';
-import { ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages } from '$lib/comfy';
+import { ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
 import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
 import { qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
 import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
@@ -107,7 +107,10 @@ function imageExtension(bytes: Uint8Array) {
   return 'webp';
 }
 
-export async function runGeneration(onpreview?: (image: string, index: number) => void, options: GenerationOptions = {}) {
+// progress comes from both backends, previews only when the caller asks for them, which turns NovelAI streaming on
+export type GenerationListeners = ComfyListeners;
+
+export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
   const promptText = options.promptText ?? prompt.text;
   const record = buildGeneration(options);
   const size = { ...(options.size ?? generationSettings.size) };
@@ -117,10 +120,10 @@ export async function runGeneration(onpreview?: (image: string, index: number) =
   if (isComfyRecord(record)) {
     // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
     const seed = record.workflow[ANIMA_NODES.sampler].inputs.seed as number;
-    images = (await generateComfyImages(settings.comfyAddress, record.workflow)).map((image) => ({ ...image, seed }));
+    images = (await generateComfyImages(settings.comfyAddress, record.workflow, listeners)).map((image) => ({ ...image, seed }));
   } else {
     if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
-    images = (await generateImages(settings.apiKey, record, onpreview)).map((image) => {
+    images = (await generateImages(settings.apiKey, record, listeners.onpreview, listeners.onprogress)).map((image) => {
       const bytes = Uint8Array.from(atob(image.image), (character) => character.charCodeAt(0));
       return { bytes, extension: imageExtension(bytes), seed: image.seed };
     });

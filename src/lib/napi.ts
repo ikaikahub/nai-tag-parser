@@ -125,6 +125,8 @@ export type GeneratedImage = { image: string; index: number; seed: number };
 type StreamEvent = {
   event_type: 'intermediate' | 'final' | 'error';
   samp_ix: number;
+  // which step an intermediate image is from, counting from 0
+  step_ix?: number;
   image?: string;
   seed?: number;
   message?: string;
@@ -153,6 +155,7 @@ export async function generateImages(
   apiKey: string,
   request: GenerateRequest,
   onpreview?: (image: string, index: number) => void,
+  onprogress?: (step: number, steps: number) => void,
 ): Promise<GeneratedImage[]> {
   if (!onpreview) {
     const res = await postGenerate(apiKey, '/ai/generate-image', 'application/json', request);
@@ -182,7 +185,10 @@ export async function generateImages(
       const event: StreamEvent = JSON.parse(data);
       if (event.event_type === 'error') throw new Error(event.message ?? 'Generation failed');
       if (!event.image) continue;
-      if (event.event_type === 'intermediate') onpreview(event.image, event.samp_ix);
+      if (event.event_type === 'intermediate') {
+        onpreview(event.image, event.samp_ix);
+        if (event.step_ix !== undefined) onprogress?.(event.step_ix + 1, request.parameters.steps);
+      }
       else images.push({ image: event.image, index: event.samp_ix, seed: event.seed ?? request.parameters.seed + event.samp_ix });
     }
   }

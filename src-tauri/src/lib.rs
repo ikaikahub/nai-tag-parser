@@ -484,6 +484,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_http::init())
+        // ComfyUI refuses websockets from the webview, so its progress and previews come through Rust
+        .plugin(tauri_plugin_websocket::init())
         //plugins
         .plugin(
             tauri_plugin_sql::Builder::new()

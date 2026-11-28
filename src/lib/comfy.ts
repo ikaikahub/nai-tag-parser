@@ -1,4 +1,5 @@
 import { fetch } from '@tauri-apps/plugin-http';
+import WebSocket from '@tauri-apps/plugin-websocket';
 import type { Resolution } from '$lib/presets';
 
 export class ComfyError extends Error {}
@@ -190,7 +191,7 @@ export function applySettings(
   return applied;
 }
 
-async function comfyFetch(address: string, path: string, init: RequestInit = {}) {
+function comfyBase(address: string) {
   let base: URL;
   try {
     base = new URL(address.trim());
@@ -198,6 +199,11 @@ async function comfyFetch(address: string, path: string, init: RequestInit = {})
     throw new ComfyError(`"${address}" isn't a valid ComfyUI address`);
   }
   if (!base.pathname.endsWith('/')) base.pathname += '/';
+  return base;
+}
+
+async function comfyFetch(address: string, path: string, init: RequestInit = {}) {
+  const base = comfyBase(address);
   try {
     return await fetch(new URL(path, base), { ...init, headers: { ...init.headers, Origin: base.origin } });
   } catch (e) {
@@ -254,23 +260,115 @@ async function waitForResult(address: string, promptId: string) {
   }
 }
 
-export async function generateComfyImages(address: string, workflow: ComfyWorkflow): Promise<ComfyImage[]> {
-  const queued = await comfyFetch(address, 'prompt', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: workflow, client_id: crypto.randomUUID() }),
-  });
-  if (!queued.ok) {
-    const body = await readJson<QueueError>(queued);
-    const nodeErrors = Object.entries(body.node_errors ?? {}).flatMap(([id, node]) =>
-      node.errors.map((error) => `${workflow[id]?.class_type ?? id}: ${error.message}${error.details ? ` (${error.details})` : ''}`),
-    );
-    throw new ComfyError([body.error?.message ?? `ComfyUI error ${queued.status}`, ...nodeErrors].join('\n'));
+function toBase64(bytes: Uint8Array) {
+  let binary = '';
+  // in slices, spreading a whole image into fromCharCode overflows the call stack
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
   }
+  return btoa(binary);
+}
 
-  const { prompt_id } = await readJson<{ prompt_id: string }>(queued);
-  const entry = await waitForResult(address, prompt_id);
+// ComfyUI's binary frames start with a 4 byte event type. A plain preview (1) then has a 4 byte image type,
+// a preview with metadata (4) has a 4 byte JSON length and the JSON, and the image comes last in both
+function previewFromFrame(frame: number[], promptId: string | null) {
+  const bytes = Uint8Array.from(frame);
+  const view = new DataView(bytes.buffer);
+  const event = view.getUint32(0);
+  if (event === 1) return toBase64(bytes.subarray(8));
+  if (event !== 4) return null;
+  const metadataLength = view.getUint32(4);
+  const metadata: { prompt_id?: string } = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + metadataLength)));
+  if (metadata.prompt_id && metadata.prompt_id !== promptId) return null;
+  return toBase64(bytes.subarray(8 + metadataLength));
+}
 
+export type ComfyListeners = {
+  readonly onprogress?: (step: number, steps: number) => void;
+  // base64 previews of the image while it samples
+  readonly onpreview?: (image: string, index: number) => void;
+  // what the server is doing, like "Loading model" or "Sampling", NovelAI never reports one
+  readonly onstage?: (stage: string) => void;
+};
+
+const STAGES: Record<string, string> = {
+  UNETLoader: 'Loading model',
+  CheckpointLoaderSimple: 'Loading model',
+  CLIPLoader: 'Loading text encoder',
+  VAELoader: 'Loading VAE',
+  CLIPTextEncode: 'Encoding prompt',
+  EmptyLatentImage: 'Preparing',
+  KSampler: 'Sampling',
+  VAEDecode: 'Decoding',
+  PreviewImage: 'Saving',
+  SaveImage: 'Saving',
+};
+
+// the websocket only carries progress and previews, so if it can't connect the generation still runs without them
+async function watchProgress(
+  address: string,
+  workflow: ComfyWorkflow,
+  clientId: string,
+  listeners: ComfyListeners,
+  promptId: () => string | null,
+) {
+  const url = comfyBase(address);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.pathname += 'ws';
+  url.searchParams.set('clientId', clientId);
+  try {
+    const socket = await WebSocket.connect(url.toString());
+    socket.addListener((message) => {
+      if (message.type === 'Text') {
+        const event: { type: string; data: { prompt_id?: string; value?: number; max?: number; node?: string | null } } =
+          JSON.parse(message.data);
+        if (event.data?.prompt_id !== promptId()) return;
+        if (event.type === 'progress') listeners.onprogress?.(event.data.value!, event.data.max!);
+        // a null node means the whole job is done
+        if (event.type === 'executing' && event.data.node) {
+          const nodeClass = workflow[event.data.node]?.class_type ?? event.data.node;
+          listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
+        }
+      } else if (message.type === 'Binary' && listeners.onpreview) {
+        const image = previewFromFrame(message.data, promptId());
+        if (image) listeners.onpreview(image, 0);
+      }
+    });
+    return socket;
+  } catch (error) {
+    console.warn('[comfy] no progress, the websocket did not connect', error);
+    return null;
+  }
+}
+
+export async function generateComfyImages(address: string, workflow: ComfyWorkflow, listeners: ComfyListeners = {}): Promise<ComfyImage[]> {
+  const clientId = crypto.randomUUID();
+  let promptId: string | null = null;
+  const socket = await watchProgress(address, workflow, clientId, listeners, () => promptId);
+  listeners.onstage?.('Waiting in queue');
+  try {
+    const queued = await comfyFetch(address, 'prompt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // previews are off unless ComfyUI was started with --preview-method, but a single job can ask for them
+      body: JSON.stringify({ prompt: workflow, client_id: clientId, extra_data: listeners.onpreview ? { preview_method: 'auto' } : {} }),
+    });
+    if (!queued.ok) {
+      const body = await readJson<QueueError>(queued);
+      const nodeErrors = Object.entries(body.node_errors ?? {}).flatMap(([id, node]) =>
+        node.errors.map((error) => `${workflow[id]?.class_type ?? id}: ${error.message}${error.details ? ` (${error.details})` : ''}`),
+      );
+      throw new ComfyError([body.error?.message ?? `ComfyUI error ${queued.status}`, ...nodeErrors].join('\n'));
+    }
+
+    promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
+    return await downloadResult(address, await waitForResult(address, promptId));
+  } finally {
+    socket?.disconnect().catch(() => {});
+  }
+}
+
+async function downloadResult(address: string, entry: HistoryEntry): Promise<ComfyImage[]> {
   const images = Object.values(entry.outputs).flatMap((output) => output.images ?? []);
   const saved = images.some((image) => image.type === 'output') ? images.filter((image) => image.type === 'output') : images;
   if (!saved.length) throw new ComfyError('The workflow finished without making any images');
