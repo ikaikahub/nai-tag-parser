@@ -62,7 +62,7 @@
   let tagsField = $state<HTMLTextAreaElement>();
   let suggestQuery = $state('');
 
-  // Suggest tags starts from the tag next to the cursor in the Tags box, or the last tag when it's not on screen
+  // Suggest tags starts from the tag next to the cursor in the Input box, or the last tag when it's not on screen
   function tagNearCursor() {
     const cursor = tagsField?.selectionStart ?? tags.length;
     return getTagQuery(tags, cursor)?.query ?? getLastCompletedTag(tags, cursor) ?? '';
@@ -85,6 +85,28 @@
     { value: 'long', label: 'Long' },
     { value: 'very_long', label: 'Very long' },
   ] as const;
+  // TIPO's task selectors, which decide what the model writes from what. fields are the prompt's content lines in
+  // order: the Input box fills the first, the model writes the last, and the ones between are left empty
+  type TaskField = 'tag' | 'short' | 'long';
+  type TaskValue =
+    | 'none'
+    | 'tag_to_long'
+    | 'long_to_tag'
+    | 'short_to_tag'
+    | 'short_to_long'
+    | 'tag_to_short_to_long'
+    | 'short_to_tag_to_long'
+    | 'short_to_long_to_tag';
+  const TASKS: readonly { value: TaskValue; label: string; fields: readonly TaskField[] }[] = [
+    { value: 'none', label: 'Continue the tags', fields: ['tag'] },
+    { value: 'tag_to_long', label: 'Tags → long caption', fields: ['tag', 'long'] },
+    { value: 'tag_to_short_to_long', label: 'Tags → short → long', fields: ['tag', 'short', 'long'] },
+    { value: 'short_to_tag', label: 'Short caption → tags', fields: ['short', 'tag'] },
+    { value: 'short_to_long', label: 'Short caption → long caption', fields: ['short', 'long'] },
+    { value: 'short_to_tag_to_long', label: 'Short → tags → long', fields: ['short', 'tag', 'long'] },
+    { value: 'short_to_long_to_tag', label: 'Short → long → tags', fields: ['short', 'long', 'tag'] },
+    { value: 'long_to_tag', label: 'Long caption → tags', fields: ['long', 'tag'] },
+  ];
   // KGen's special tags, which lead TIPO's tag line
   const SPECIAL_TAGS = new Set(
     ['girl', 'boy', 'other'].flatMap((kind) => [
@@ -111,7 +133,7 @@
     'recent',
   ]);
   const isQualityTag = (key: string) => QUALITY_TAGS.has(key) || /^score \d/.test(key);
-  // a rating tag in the Tags box picks TIPO's rating, written the NovelAI, Anima or Danbooru way
+  // a rating tag in the Input box picks TIPO's rating, written the NovelAI, Anima or Danbooru way
   const RATING_TAGS: Record<string, (typeof RATINGS)[number]['value']> = {
     general: 'general',
     safe: 'general',
@@ -123,8 +145,18 @@
   };
 
   let tags = $state('');
+  let task = $state<TaskValue>('none');
+  // gen_meta also lets the model write quality, rating, artist, characters, copyrights and meta lines
+  let predictMeta = $state(false);
+  // captions are a different representation from tags, so applying one can add it instead of replacing the prompt
+  let appendCaption = $state(false);
+  const activeTask = $derived(TASKS.find((option) => option.value === task) ?? TASKS[0]);
+  // a caption-first task reads the whole Input box as a short or long caption rather than as tags
+  const tagInput = $derived(activeTask.fields[0] === 'tag');
+  // the last field is what the model writes, so only a tag field gives candidates tags
+  const tagOutput = $derived(activeTask.fields[activeTask.fields.length - 1] === 'tag');
   let rating = $state<(typeof RATINGS)[number]['value']>('general');
-  // the tag types TIPO may add, what's typed in the Tags box always stays
+  // the tag types kept from what TIPO writes, what's typed in the Input box always stays
   let types = $state<RelatedTagType[]>([...RELATED_TAG_TYPES]);
   // tags left out of new candidates and struck out of the ones already made
   let blacklist = $state<string[]>([]);
@@ -136,6 +168,7 @@
 
   // characters become /c blocks and artists get the @ Anima needs, NovelAI generations turn it into artist:
   function candidateText(candidate: Candidate) {
+    if (candidate.text !== null) return candidate.text;
     const kept = candidate.tags.filter((tag) => !isBlacklisted(tag.value));
     const base = kept.filter((tag) => tag.category !== 'character').map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value));
     const characterBlocks = kept.filter((tag) => tag.category === 'character').map((tag) => `/c ${tag.value}`);
@@ -202,8 +235,9 @@
     startedAt: null,
   });
 
-  // TIPO is timed per candidate, apart for each file and length since both change how long a candidate takes
-  const tipoTimingKey = $derived(`tipo|${settings.tipoFile}|${length}`);
+  // TIPO is timed per candidate, apart for each file, task, length and metadata setting since each changes how much
+  // a candidate writes
+  const tipoTimingKey = $derived(`tipo|${settings.tipoFile}|${task}|${length}|${predictMeta ? 'meta' : 'plain'}`);
   const tipoEstimate = $derived(estimateTime(tipoTimingKey, count));
   // the first run of a file also loads it, which would throw its timing off
   let loadedTipoFile: TipoFile | null = null;
@@ -306,7 +340,7 @@
     }
   }
 
-  // the Tags box sorted into TIPO's fields the way KGen's seperate_tags does, with Danbooru's categories in place of
+  // the Input box's tags sorted into TIPO's fields the way KGen's seperate_tags does, with Danbooru's categories in place of
   // KGen's bundled tag lists. TIPO reads characters, copyrights and artists as what to draw, not as plain tags
   type SortedInput = {
     readonly rating: string | null;
@@ -349,42 +383,81 @@
     return { rating: typedRating, fields, tags: candidateTags };
   }
 
-  // the layout KGen's apply_tipo_prompt builds: empty fields are left out and the tag line is left open to continue
-  function tipoPrompt(input: SortedInput) {
-    const pickedRating = input.rating ?? rating;
-    const meta = [
-      ['meta', input.fields.meta.join(', ')],
-      // v2.1 was trained with safe where Danbooru says general
-      ['rating', pickedRating === 'general' ? 'safe' : pickedRating],
-      ['artist', input.fields.artist.join(', ')],
-      ['characters', input.fields.characters.join(', ')],
-      ['copyrights', input.fields.copyrights.join(', ')],
-      ['quality', input.fields.quality.join(', ')],
-      ['aspect_ratio', (previewSize.width / previewSize.height).toFixed(1)],
-    ];
+  // what one Generate runs with, read once when it starts so changing the menus meanwhile can't mix two tasks
+  type TipoJob = {
+    readonly task: TaskValue;
+    readonly fields: readonly TaskField[];
+    readonly predictMeta: boolean;
+    readonly length: (typeof LENGTHS)[number]['value'];
+    readonly aspectRatio: string;
+    readonly rating: (typeof RATINGS)[number]['value'];
+    readonly input: string;
+  };
+
+  // the layout KGen's apply_tipo_prompt builds: the Input box fills the first content field and the next one is left
+  // open. the model writes that field and each one after it on a line of its own, the last field is the answer
+  function tipoPrompt(sorted: SortedInput | null, job: TipoJob) {
+    const pickedRating = sorted?.rating ?? job.rating;
+    // v2.1 was trained with safe where Danbooru says general
+    const ratingLine: [string, string] = ['rating', pickedRating === 'general' ? 'safe' : pickedRating];
+    const meta: [string, string][] = sorted
+      ? [
+          ['meta', sorted.fields.meta.join(', ')],
+          ratingLine,
+          ['artist', sorted.fields.artist.join(', ')],
+          ['characters', sorted.fields.characters.join(', ')],
+          ['copyrights', sorted.fields.copyrights.join(', ')],
+          ['quality', sorted.fields.quality.join(', ')],
+          ['aspect_ratio', job.aspectRatio],
+        ]
+      : [ratingLine, ['aspect_ratio', job.aspectRatio]];
+    const target = [`<|${job.length}|>`, job.task === 'none' ? null : `<|${job.task}|>`, job.predictMeta ? '<|gen_meta|>' : null];
+    const content = [`${job.fields[0]}: ${sorted ? sorted.fields.tag.join(', ') : job.input}`];
+    if (job.fields.length > 1) content.push(`${job.fields[1]}:`);
     const lines = meta.filter(([, value]) => value).map(([key, value]) => `${key}: ${value}`);
-    return [...lines, `target: <|${length}|>`, `tag: ${input.fields.tag.join(', ')}`].join('\n');
+    return [...lines, `target: ${target.filter(Boolean).join(' ')}`, ...content].join('\n');
   }
 
-  // the first output line continues the tag list, later lines are the model's own guesses like "characters: ..."
-  function parseOutput(output: string) {
-    const [continuation, ...lines] = output.split('\n');
-    const field = (key: string) => parseTags(lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1) ?? '');
-    return {
-      continuation: parseTags(continuation),
-      guessed: [
-        ...field('artist').map((value) => ({ value, category: 'artist' as const })),
-        ...field('characters').map((value) => ({ value, category: 'character' as const })),
-        ...field('copyrights').map((value) => ({ value, category: 'copyright' as const })),
-      ],
-    };
+  // labels TIPO writes at the start of a line, for the task's later fields and its own guesses
+  const OUTPUT_LABELS = new Set(['quality', 'rating', 'artist', 'characters', 'copyrights', 'meta', 'aspect_ratio', 'tag', 'short', 'long', 'target']);
+  function outputLabel(line: string) {
+    const match = line.match(/^([a-z][a-z_ ]*):\s*(.*)$/i);
+    if (!match) return null;
+    const key = match[1].trim().toLowerCase().replace(/ /g, '_');
+    return OUTPUT_LABELS.has(key) ? { key, value: match[2] } : null;
+  }
+
+  // the open field's text comes first, then labelled sections: the task's later fields and the model's own guesses
+  // like "characters: ...". the last field's text is the answer, empty when the model stopped before writing it
+  function parseOutput(output: string, fields: readonly TaskField[]) {
+    const sections = new Map<string, string[]>();
+    let current: string = fields[Math.min(1, fields.length - 1)];
+    sections.set(current, []);
+    for (const line of output.split('\n')) {
+      const label = outputLabel(line);
+      if (label) {
+        // a label written twice keeps its first section
+        current = sections.has(label.key) ? `${label.key} again` : label.key;
+        sections.set(current, [label.value]);
+      } else {
+        sections.get(current)!.push(line);
+      }
+    }
+    const text = (key: string) => sections.get(key)?.join('\n').trim() ?? '';
+    const guessed: { value: string; category: TagCategory }[] = [
+      ...parseTags(text('artist')).map((value) => ({ value, category: 'artist' as const })),
+      ...parseTags(text('characters')).map((value) => ({ value, category: 'character' as const })),
+      ...parseTags(text('copyrights')).map((value) => ({ value, category: 'copyright' as const })),
+      ...parseTags(text('meta')).map((value) => ({ value, category: 'meta' as const })),
+    ];
+    return { value: text(fields[fields.length - 1]), guessed };
   }
 
   // the typed tags, then what TIPO added minus the unticked types and the blacklist. quality and rating tags TIPO
   // adds are dropped, the presets and the rating already cover those
-  function candidateTags(input: SortedInput, output: ReturnType<typeof parseOutput>, categories: Map<string, TagCategory>) {
+  function candidateTags(input: SortedInput | null, output: ReturnType<typeof parseOutput>, categories: Map<string, TagCategory>) {
     const generated: CandidateTag[] = [
-      ...output.continuation.map((value) => ({ value, category: categories.get(tagKey(value)) ?? ('tag' as const), generated: true })),
+      ...parseTags(output.value).map((value) => ({ value, category: categories.get(tagKey(value)) ?? ('tag' as const), generated: true })),
       ...output.guessed.map((tag) => ({ ...tag, generated: true })),
     ];
     const allowed = new Set(types.map(typeCategory));
@@ -392,7 +465,7 @@
       (tag) => allowed.has(tag.category) && !isQualityTag(tagKey(tag.value)) && !RATING_TAGS[tagKey(tag.value)] && !isBlacklisted(tag.value),
     );
     const seen = new Set<string>();
-    return [...input.tags, ...kept].filter((tag) => !seen.has(tagKey(tag.value)) && !!seen.add(tagKey(tag.value)));
+    return [...(input?.tags ?? []), ...kept].filter((tag) => !seen.has(tagKey(tag.value)) && !!seen.add(tagKey(tag.value)));
   }
 
   // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history.
@@ -472,6 +545,7 @@
     const copies = changedInLatestBatch.map((candidate) => ({
       batch,
       tags: candidate.tags.filter((tag) => !isBlacklisted(tag.value)),
+      text: candidate.text,
       preview: newPreview(),
       expanded: false,
     }));
@@ -523,23 +597,41 @@
     generating = true;
     error = '';
     try {
-      const input = await sortInput(tags);
-      const usedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
-      lastSeed = usedSeed;
+      const job: TipoJob = {
+        task,
+        fields: activeTask.fields,
+        predictMeta,
+        length,
+        aspectRatio: (previewSize.width / previewSize.height).toFixed(1),
+        rating,
+        input: tags.trim(),
+      };
+      const tagsOut = tagOutput;
       const file = settings.tipoFile;
       const timingKey = tipoTimingKey;
-      tipoEstimateNow = loadedTipoFile === file ? tipoEstimate : null;
+      const estimate = tipoEstimate;
+      const input = tagInput ? await sortInput(job.input) : null;
+      const usedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
+      lastSeed = usedSeed;
+      tipoEstimateNow = loadedTipoFile === file ? estimate : null;
       tipoStartedAt = now = performance.now();
-      const outputs = (await invoke<string[]>('tipo_generate', { file, prompt: tipoPrompt(input), count, seed: usedSeed })).map(parseOutput);
+      const outputs = (await invoke<string[]>('tipo_generate', { file, prompt: tipoPrompt(input, job), count, seed: usedSeed })).map(
+        (output) => parseOutput(output, job.fields),
+      );
       if (loadedTipoFile === file) recordTime(timingKey, count, (performance.now() - tipoStartedAt) / 1000);
       loadedTipoFile = file;
+      // a caption the model stopped before writing would be an empty card
+      const answers = tagsOut ? outputs : outputs.filter((output) => output.value);
+      const empty = outputs.length - answers.length;
+      if (empty) error = `TIPO wrote nothing for ${empty} of ${outputs.length} candidates`;
       // one lookup for the tags of every candidate
-      const categories = await tagCategories(outputs.flatMap((output) => output.continuation));
+      const categories = tagsOut ? await tagCategories(answers.flatMap((output) => parseTags(output.value))) : null;
       const batch = newBatch();
       const added = await addCandidates(
-        outputs.map((output) => ({
+        answers.map((output) => ({
           batch,
-          tags: candidateTags(input, output, categories),
+          tags: categories ? candidateTags(input, output, categories) : [],
+          text: categories ? null : output.value,
           preview: previewsOn ? newPreview() : null,
           expanded: false,
         })),
@@ -567,7 +659,9 @@
     if (preview && mode !== 'text') {
       useSetup(preview.setup, preview.size, mode === 'seed' ? preview.seed : generationSettings.params.seed);
     }
-    usePrompt(candidateText(candidate), preview?.entryId ?? null);
+    const text = candidateText(candidate);
+    const applied = appendCaption && candidate.text !== null ? [prompt.text.trim(), text].filter(Boolean).join('\n\n') : text;
+    usePrompt(applied, preview?.entryId ?? null);
   }
 </script>
 
@@ -598,6 +692,15 @@
       )}{:else}<span class="mt-2 block">{@render candidateTag(tag, `/c ${tag.value}`)}</span>{/if}{/each}
 {/snippet}
 
+<!-- a caption candidate has no tags to colour or blacklist, so it shows as plain text -->
+{#snippet candidateBody(candidate: Candidate, oneLine: boolean)}
+  {#if candidate.text !== null}
+    <span class={!oneLine ? 'whitespace-pre-line' : undefined}>{candidate.text}</span>
+  {:else}
+    {@render candidateTagList(candidate, oneLine)}
+  {/if}
+{/snippet}
+
 {#snippet modeSwitch()}
   <div class="join">
     {#each MODES as option (option.id)}
@@ -608,18 +711,23 @@
   </div>
 {/snippet}
 
-<div class="h-full overflow-y-auto p-4 [scrollbar-width:thin]">
-  <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+<!-- on PC the sidebar and the candidates each scroll on their own, on phones they stack and the page scrolls -->
+<div class="flex h-full flex-col overflow-y-auto p-4 [scrollbar-width:thin] md:overflow-hidden">
+  <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-2">
     <h1 class="text-lg font-bold">{mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}</h1>
     {@render modeSwitch()}
   </div>
   <!-- both modes stay mounted so switching back keeps what was typed and found -->
-  <div class:hidden={mode !== 'suggest'}>
+  <div class={['md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-width:thin]', mode !== 'suggest' && 'hidden']}>
     <TagSuggester visible={visible && mode === 'suggest'} initialQuery={suggestQuery} />
   </div>
-  <div class={['flex flex-col gap-4 md:flex-row', mode !== 'generate' && 'hidden']}>
+  <div class={['flex flex-col gap-4 md:min-h-0 md:flex-1 md:flex-row', mode !== 'generate' && 'hidden']}>
     <!-- Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
-    <div class="flex flex-col gap-3 md:w-80 md:shrink-0" onkeydown={generateOnEnter} role="presentation">
+    <div
+      class="flex flex-col gap-3 md:w-80 md:shrink-0 md:overflow-y-auto md:pr-1 md:[scrollbar-width:thin]"
+      onkeydown={generateOnEnter}
+      role="presentation"
+    >
       <div class="flex flex-col gap-1">
         <span class="text-sm">Model</span>
         <div class="flex gap-1">
@@ -636,9 +744,27 @@
       </div>
 
       <label class="flex flex-col gap-1">
-        <span class="text-sm">Tags</span>
-        <textarea bind:this={tagsField} class="textarea min-h-24 w-full" bind:value={tags} placeholder="Empty lets the model come up with everything"></textarea>
+        <span class="text-sm">Input</span>
+        <textarea
+          bind:this={tagsField}
+          class="textarea min-h-24 w-full"
+          bind:value={tags}
+          placeholder={tagInput ? 'Empty lets the model come up with everything' : `The ${activeTask.fields[0]} caption to work from`}
+        ></textarea>
       </label>
+
+      <div class="flex flex-col gap-1">
+        <span class="text-sm">Task</span>
+        <div class="flex gap-1">
+          <SelectMenu bind:value={task} options={TASKS} buttonClass="btn-sm min-w-0 flex-1" />
+          <ToggleButton bind:checked={appendCaption} title="When applying a caption, add it to the prompt instead of replacing the tags">
+            Append
+          </ToggleButton>
+          <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
+            Metadata
+          </ToggleButton>
+        </div>
+      </div>
 
       <div class="grid grid-cols-2 gap-2">
         <div class="flex flex-col gap-1">
@@ -659,12 +785,15 @@
         </div>
       </div>
 
-      <div class="flex flex-col gap-1">
-        <span class="text-sm">Tags TIPO may add</span>
-        <TagTypeToggles bind:types />
-      </div>
+      {#if tagOutput}
+        <div class="flex flex-col gap-1">
+          <span class="text-sm">Filter output tags</span>
+          <TagTypeToggles bind:types />
+        </div>
+      {/if}
 
-      <div class="flex flex-col gap-1">
+      <!-- a caption is free text with no tags to leave out, so the blacklist only shows for tasks that write tags -->
+      <div class={['flex flex-col gap-1', !tagOutput && 'hidden']}>
         <span class="text-sm">Blacklist</span>
         <form
           class="join w-full"
@@ -778,7 +907,7 @@
       <span class="text-xs opacity-50">Uses TIPO by KBlueLeaf (Kohaku License 1.0), running on this device.</span>
     </div>
 
-    <div class="flex min-w-0 flex-1 flex-col gap-3">
+    <div class="flex min-w-0 flex-1 flex-col gap-3 md:overflow-y-auto md:[scrollbar-width:thin]">
       <div class="flex flex-wrap items-center gap-3">
         <input
           class="input input-sm min-w-48 flex-1"
@@ -805,7 +934,7 @@
                     candidate.expanded ? 'break-words' : 'truncate',
                   ]}
                 >
-                  {@render candidateTagList(candidate, !candidate.expanded)}
+                  {@render candidateBody(candidate, !candidate.expanded)}
                 </div>
                 <button
                   class="btn btn-ghost btn-xs btn-square shrink-0"
@@ -860,7 +989,7 @@
                 {/if}
               </div>
             {:else}
-              <div class="text-sm leading-6 break-words">{@render candidateTagList(candidate, false)}</div>
+              <div class="text-sm leading-6 break-words">{@render candidateBody(candidate, false)}</div>
             {/if}
             <div class="mt-auto flex flex-wrap justify-end gap-1">
               {#if !candidate.preview}
@@ -871,7 +1000,13 @@
               <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
                 {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
               </button>
-              <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate, 'text')}>
+              <button
+                class="btn btn-xs"
+                title={appendCaption && candidate.text !== null
+                  ? 'Adds this caption to the prompt, Ctrl+Z brings the old one back'
+                  : 'Replaces the prompt, Ctrl+Z brings the old one back'}
+                onclick={() => apply(candidate, 'text')}
+              >
                 Text
               </button>
               <!-- only a preview knows the settings it ran with, and its seed once it's done -->

@@ -483,6 +483,13 @@ pub fn run() {
                     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
                 );",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 10,
+        description: "prompt_candidate_text",
+        sql: "-- a task that writes a caption instead of tags keeps it here
+                ALTER TABLE prompt_candidates ADD COLUMN text TEXT NULL;",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default();

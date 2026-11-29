@@ -36,35 +36,40 @@ export type Candidate = {
   // the Generate or Regenerate press it came from
   readonly batch: number;
   readonly tags: readonly CandidateTag[];
+  // a task that writes a caption instead of tags keeps it here, and then has no tags
+  readonly text: string | null;
   // made while previews were on, or with its Generate preview button
   preview: Preview | null;
   // preview cards show the prompt on one line until it's expanded
   expanded: boolean;
 };
 
-type CandidateRow = { id: number; batch: number; tags_json: string; preview_json: string | null; expanded: 0 | 1 };
+type CandidateRow = { id: number; batch: number; tags_json: string; text: string | null; preview_json: string | null; expanded: 0 | 1 };
 
 const fromRow = (row: CandidateRow): Candidate => ({
   id: row.id,
   batch: row.batch,
   tags: JSON.parse(row.tags_json),
+  text: row.text,
   preview: row.preview_json ? JSON.parse(row.preview_json) : null,
   expanded: !!row.expanded,
 });
 
-// comma-separated terms, a candidate matches when every term is part of one of its tags. spaces and underscores
-// count the same, the way tags are written both ways
+// comma-separated terms, a candidate matches when every term is part of one of its tags, or of its caption for a
+// caption candidate. spaces and underscores count the same, the way tags are written both ways
 export const promptSearch = $state({ query: '' });
 
 async function fetchCandidates(offset: number, limit: number) {
   const terms = parseTags(promptSearch.query).map((term) => tagKey(term).replace(/[\\%_]/g, '\\$&'));
   const rows = await db.select<CandidateRow[]>(
-    `SELECT id, batch, tags_json, preview_json, expanded FROM prompt_candidates candidate
+    `SELECT id, batch, tags_json, text, preview_json, expanded FROM prompt_candidates candidate
      WHERE NOT EXISTS (
          SELECT 1 FROM json_each($1) term
          WHERE NOT EXISTS (
              SELECT 1 FROM json_each(candidate.tags_json) tag
-             WHERE REPLACE(LOWER(json_extract(tag.value, '$.value')), '_', ' ') LIKE '%' || term.value || '%' ESCAPE '\\'))
+             WHERE REPLACE(LOWER(json_extract(tag.value, '$.value')), '_', ' ') LIKE '%' || term.value || '%' ESCAPE '\\')
+           AND (candidate.text IS NULL
+             OR REPLACE(LOWER(candidate.text), '_', ' ') NOT LIKE '%' || term.value || '%' ESCAPE '\\'))
      ORDER BY id DESC
      LIMIT $2 OFFSET $3`,
     [JSON.stringify(terms), limit, offset],
@@ -82,9 +87,10 @@ export const reloadCandidates = feed.reload;
 export const batches = $state({ newest: -1 });
 
 async function insert(candidate: Omit<Candidate, 'id'>) {
-  const result = await db.execute('INSERT INTO prompt_candidates (batch, tags_json, preview_json, expanded) VALUES ($1, $2, $3, $4)', [
+  const result = await db.execute('INSERT INTO prompt_candidates (batch, tags_json, text, preview_json, expanded) VALUES ($1, $2, $3, $4, $5)', [
     candidate.batch,
     JSON.stringify(candidate.tags),
+    candidate.text,
     candidate.preview ? JSON.stringify(candidate.preview) : null,
     candidate.expanded ? 1 : 0,
   ]);
@@ -126,7 +132,9 @@ const savedBefore = await persisted('prompt-generator.json', { candidates: [] as
 for (const candidate of $state.snapshot(savedBefore.candidates).reverse()) {
   const { id: _, ...rest } = candidate;
   const stalled = rest.preview && !rest.preview.src && !rest.preview.failed;
-  await insert(stalled ? { ...rest, preview: { ...rest.preview!, failed: 'Interrupted' } } : rest);
+  // files from before captions were saved have no text field
+  const migrated = { ...rest, text: rest.text ?? null };
+  await insert(stalled ? { ...migrated, preview: { ...rest.preview!, failed: 'Interrupted' } } : migrated);
 }
 savedBefore.candidates = [];
 
