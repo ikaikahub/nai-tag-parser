@@ -19,12 +19,14 @@
   import PromptGenerator from '$lib/components/PromptGenerator.svelte';
   import HistorySearch from '$lib/components/HistorySearch.svelte';
   import { settings } from '$lib/state/settings.svelte';
-  import { comfyPasses, runGeneration, timingModel } from '$lib/generation';
+  import { comfyPasses, restoreGenerationSettings, runGeneration, timingModel } from '$lib/generation';
+  import { getGenerationDetails } from '$lib/db/generations';
+  import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { estimateGenerationSeconds } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, switchLora, switchModel } from '$lib/state/generate.svelte';
+  import { generationSettings, prompt, resetParams, switchLora, switchModel } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
   import { refreshComfyOptions } from '$lib/state/comfy.svelte';
 
@@ -80,25 +82,46 @@
   let stage = $state<string | null>(null);
   let generationStart = $state(0);
   let generationEstimate = $state<number | null>(null);
+  let estimatedStepSeconds = $state<number | null>(null);
+  let samplingSince = $state(0);
+  // time spent loading, which the estimate leaves out, so the bar and countdown wait while it happens
+  let loadingMs = $state(0);
   let now = $state(0);
+
+  // a model whose loader is cached can still have to move back onto the GPU, which happens inside the sampler
+  // before its first step. a first step taking over two steps' time is that
+  const loading = $derived(
+    !!stage?.startsWith('Loading') ||
+      (stage === 'Sampling' &&
+        stepProgress?.stage !== 'Sampling' &&
+        estimatedStepSeconds !== null &&
+        (now - samplingSince) / 1000 > 2 * estimatedStepSeconds),
+  );
 
   $effect(() => {
     if (!generating) return;
-    const timer = setInterval(() => (now = performance.now()), 100);
+    const timer = setInterval(() => {
+      const time = performance.now();
+      if (loading) loadingMs += time - now;
+      now = time;
+    }, 100);
     return () => clearInterval(timer);
   });
+
+  const elapsedSeconds = $derived((now - generationStart - loadingMs) / 1000);
 
   // the bar moves smoothly with the time against the estimate, the same as the countdown, and stops short of
   // full so a slow run doesn't look finished. a model's first run has no estimate yet, so it follows the steps
   const progressFraction = $derived.by(() => {
-    if (generationEstimate !== null) return Math.min((now - generationStart) / 1000 / generationEstimate, 0.95);
+    if (generationEstimate !== null) return Math.min(elapsedSeconds / generationEstimate, 0.95);
     return stepProgress ? stepProgress.step / stepProgress.steps : null;
   });
 
-  // ComfyUI's current node and its step, then the estimate counting down
+  // ComfyUI's current node and its step, then the estimate counting down, which waits while a model loads
   const status = $derived.by(() => {
+    if (loading) return stage?.startsWith('Loading') ? stage : 'Loading model';
     const steps = stepProgress && stepProgress.stage === stage ? `${stepProgress.step}/${stepProgress.steps}` : null;
-    const remaining = generationEstimate === null ? null : generationEstimate - (now - generationStart) / 1000;
+    const remaining = generationEstimate === null ? null : generationEstimate - elapsedSeconds;
     const countdown = remaining === null ? null : remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
     return [[stage, steps].filter(Boolean).join(' '), countdown].filter(Boolean).join(' · ') || null;
   });
@@ -174,6 +197,11 @@
   }
 
   // a search result can be older than what's loaded, so history pages load until it shows up
+  async function useFromHistory(text: string, generationId: number, mode: RestoreMode) {
+    promptEditor?.overwrite(text);
+    if (mode !== 'text') restoreGenerationSettings((await getGenerationDetails(generationId)).record, mode === 'seed');
+  }
+
   async function goToEntry(id: number) {
     for (let attempt = 0; attempt < 500 && !history.done && !history.items.some((entry) => entry.id === id); attempt++) {
       if (history.loading) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -195,6 +223,8 @@
   let drawerOpen = $state(false);
 
   let generating = $state(false);
+  // only ComfyUI can stop a job, NovelAI has no cancel
+  let generationController: AbortController | null = null;
   let error = $state('');
 
   async function generateImage() {
@@ -206,19 +236,28 @@
     stepProgress = null;
     stage = null;
     generationEstimate = estimatedSeconds;
+    estimatedStepSeconds = comfy && estimatedSeconds !== null ? estimatedSeconds / generationSettings.params.steps : null;
+    loadingMs = 0;
     generationStart = now = performance.now();
     tick().then(() => scrollFeedTo(0));
+    const cancelled = (generationController = new AbortController()).signal;
     try {
       await runGeneration({
+        signal: cancelled,
         onpreview: settings.streamGeneration ? showPreview : undefined,
         onprogress: (step, steps) => (stepProgress = { step, steps, stage }),
-        onstage: (current) => (stage = current),
+        onstage: (current) => {
+          if (current === 'Sampling') samplingSince = performance.now();
+          stage = current;
+        },
       });
       refreshAccount();
       await addNewestHistory();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      // a cancelled job fails as interrupted, which is what was asked for
+      if (!cancelled.aborted) error = e instanceof Error ? e.message : String(e);
     } finally {
+      generationController = null;
       generating = false;
       pending = null;
     }
@@ -307,23 +346,31 @@
       {medium}
       {comfy}
       lastSeed={history.items[0]?.images[0]?.seed}
+      onreset={resetParams}
     />
     {#snippet footer()}
-      <button class="btn btn-primary relative w-full overflow-hidden" disabled={generating || !canGenerate} onclick={generateImage}>
-        {#if generating && progressFraction !== null}
-          <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progressFraction * 100}%"></span>
+      <div class="flex gap-2">
+        <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={generating || !canGenerate} onclick={generateImage}>
+          {#if generating && progressFraction !== null}
+            <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progressFraction * 100}%"></span>
+          {/if}
+          {#if generating}<span class="loading loading-spinner loading-sm relative"></span>{/if}
+          {#if generating}
+            <span class="relative">Generating{status ? ` · ${status}` : '…'}</span>
+          {:else if comfy}
+            {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
+          {:else if !settings.apiKey}
+            No API key set
+          {:else}
+            Generate · {cost === null ? 'Too large' : `${cost === 0 ? 'Free' : `${cost} Anlas`}${estimate}`}
+          {/if}
+        </button>
+        {#if comfy}
+          <button class="btn btn-error" title="Cancel generation" disabled={!generating} onclick={() => generationController?.abort()}>
+            Cancel
+          </button>
         {/if}
-        {#if generating}<span class="loading loading-spinner loading-sm relative"></span>{/if}
-        {#if generating}
-          <span class="relative">Generating{status ? ` · ${status}` : '…'}</span>
-        {:else if comfy}
-          {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
-        {:else if !settings.apiKey}
-          No API key set
-        {:else}
-          Generate · {cost === null ? 'Too large' : `${cost === 0 ? 'Free' : `${cost} Anlas`}${estimate}`}
-        {/if}
-      </button>
+      </div>
     {/snippet}
   </BaseSidebar>
 
@@ -392,4 +439,4 @@
 
 <PromptPreview bind:open={previewOpen} />
 <PromptGenerator bind:open={generatorOpen} onapply={(text) => promptEditor?.overwrite(text)} />
-<HistorySearch bind:open={searchOpen} onuse={(text) => promptEditor?.overwrite(text)} ongoto={goToEntry} />
+<HistorySearch bind:open={searchOpen} onuse={useFromHistory} ongoto={goToEntry} />

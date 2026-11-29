@@ -43,7 +43,7 @@
     <SelectMenu value={lora} options={loraOptions} buttonClass="btn-sm flex-1" title="LoRA" onchange={onlorachange} />
     {#if lora}
       <input
-        class="input input-sm w-16 shrink-0 text-center"
+        class="input input-sm w-12 shrink-0 px-1.5 text-center"
         type="number"
         name="loraStrength"
         title="LoRA strength"

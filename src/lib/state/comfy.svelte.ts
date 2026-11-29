@@ -1,4 +1,4 @@
-import { ANIMA_WORKFLOW, findNodes, getComfyOptions, type ComfyOptions } from '$lib/comfy';
+import { ANIMA_WORKFLOW, findNodes, getComfyOptions, type ChoiceGuide, type ComfyOptions } from '$lib/comfy';
 import { settings } from './settings.svelte';
 
 // the samplers and schedulers the ComfyUI server offers, loaded while an Anima model is picked
@@ -12,6 +12,38 @@ export async function refreshComfyOptions() {
   }
 }
 
-// keeps the current value listed even before ComfyUI has answered or if it doesn't know it
-export const comfyChoices = (list: string[], current: string) =>
-  (list.includes(current) ? list : [current, ...list]).map((value) => ({ value, label: value }));
+// the ones adding noise first, then the deterministic ones. in each, fastest first, and within the same speed
+// the default leads, labelled ai comes next to last and bad last. the current value stays listed even before
+// ComfyUI has answered, if it doesn't know it or if it's hidden
+export function comfyChoices(list: string[], current: string, guide: ChoiceGuide) {
+  const shown = list.filter((value) => value === current || !guide.hidden?.has(value));
+  const values = shown.includes(current) ? shown : [current, ...shown];
+  const group = (value: string) => (guide.addsNoise ? (guide.addsNoise.has(value) ? 'Adds noise' : 'Deterministic') : undefined);
+  const groupOrder = (value: string) => (guide.addsNoise?.has(value) ? 0 : 1);
+  const lookOrder = (value: string) => {
+    const label = guide.labels[value] ?? '';
+    return /\bbad\b/i.test(label) ? 2 : /\bai\b/i.test(label) ? 1 : 0;
+  };
+  const time = (value: string) => guide.time?.[value] ?? 1;
+  const isDefault = (value: string) => (guide.labels[value] === 'default' ? 0 : 1);
+  return values
+    .toSorted(
+      (first, second) =>
+        groupOrder(first) - groupOrder(second) ||
+        time(first) - time(second) ||
+        lookOrder(first) - lookOrder(second) ||
+        isDefault(first) - isDefault(second) ||
+        first.localeCompare(second),
+    )
+    .map((value) => {
+      const time = guide.time?.[value];
+      const hints = [guide.labels[value], guide.hidden?.has(value) && 'broken on Anima'];
+      return {
+        value,
+        label: value,
+        suffix: time ? `${time}× time` : undefined,
+        hint: hints.filter(Boolean).join(' · ') || undefined,
+        group: group(value),
+      };
+    });
+}

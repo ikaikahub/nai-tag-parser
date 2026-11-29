@@ -1,4 +1,4 @@
-import { generationSettings, prompt } from './generate.svelte';
+import { generationSettings, prompt, withDefaultParams } from './generate.svelte';
 import { history } from './history.svelte';
 import { persisted } from './persisted.svelte';
 
@@ -38,7 +38,7 @@ export function restoreFavourite(favourite: FavouritePrompt, mode: RestoreMode) 
   if (mode === 'text') return;
   const settings = $state.snapshot(favourite).settings;
   if (mode === 'settings') settings.params.seed = generationSettings.params.seed;
-  Object.assign(generationSettings, settings);
+  Object.assign(generationSettings, settings, { params: withDefaultParams(settings.model, settings.params) });
 }
 
 export function removeChunk(index: number) {

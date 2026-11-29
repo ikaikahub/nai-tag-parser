@@ -1,11 +1,11 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { buildRequest, generateImages, MEDIUM_PARAMS, MODES, resolveModel } from '$lib/napi';
-import { addLoras, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
+import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel } from '$lib/napi';
+import { addEasyCache, addLoras, ANIMA_MODELS, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
 import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
 import { qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
 import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { joinTags, parseTags } from '$lib/tags';
-import { generationSettings, modelSettingsFor, prompt } from '$lib/state/generate.svelte';
+import { generationSettings, modelSettingsFor, prompt, switchLora, switchModel } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
 import { recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
@@ -71,11 +71,12 @@ export function buildGeneration({
       size,
       batchSize: samples,
     };
+    const workflow = addLoras(applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text), ANIMA_NODES, loraFiles);
     return {
       backend: 'comfyui',
       prompt: text.positive,
       negative: text.negative,
-      workflow: addLoras(applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text), ANIMA_NODES, loraFiles),
+      workflow: params.easyCache.enabled ? addEasyCache(workflow, ANIMA_NODES, params.easyCache) : workflow,
     };
   }
 
@@ -92,6 +93,64 @@ export function buildGeneration({
     samples,
     seed,
   });
+}
+
+// puts back the settings a past generation ran with, for using its prompt again. its quality tags, UC preset and
+// furry mode were merged into the prompt it sent, so those stay as they are now
+export function restoreGenerationSettings(record: GenerationRecord, withSeed: boolean) {
+  if (isComfyRecord(record)) {
+    const { workflow } = record;
+    const nodes = findNodes(workflow);
+    const workflowNodes = Object.values(workflow);
+    const model = ANIMA_MODELS.find((anima) => workflowNodes.some((node) => node.inputs.unet_name === anima.file));
+    if (!model) return;
+    const loraNode = workflowNodes.find((node) => node.class_type === 'LoraLoaderModelOnly');
+    const easyCacheNode = workflowNodes.find((node) => node.class_type === 'EasyCache');
+    const sampler = workflow[nodes.sampler].inputs;
+    const latent = workflow[nodes.latent].inputs;
+
+    switchModel(model.id);
+    switchLora((loraNode?.inputs.lora_name as string | undefined) ?? '');
+    if (loraNode) generationSettings.loraStrength = loraNode.inputs.strength_model as number;
+    generationSettings.size = { width: latent.width as number, height: latent.height as number };
+    generationSettings.samples = latent.batch_size as number;
+    const { params } = generationSettings;
+    generationSettings.params = {
+      ...params,
+      steps: sampler.steps as number,
+      scale: sampler.cfg as number,
+      sampler: sampler.sampler_name as string,
+      scheduler: sampler.scheduler as string,
+      seed: withSeed ? (sampler.seed as number) : params.seed,
+      easyCache: easyCacheNode
+        ? {
+            enabled: true,
+            reuseThreshold: easyCacheNode.inputs.reuse_threshold as number,
+            startPercent: easyCacheNode.inputs.start_percent as number,
+            endPercent: easyCacheNode.inputs.end_percent as number,
+          }
+        : { ...params.easyCache, enabled: false },
+    };
+    return;
+  }
+
+  // a model that's no longer offered leaves the model and its settings as they are
+  const model = MODELS.find((novelai) => novelai.id === record.model || novelai.mediumId === record.model);
+  if (!model) return;
+  const medium = record.model === model.mediumId;
+  switchModel(model.id);
+  generationSettings.effort = medium ? 'medium' : 'high';
+  const { parameters } = record;
+  generationSettings.size = { width: parameters.width, height: parameters.height };
+  generationSettings.samples = parameters.n_samples;
+  const { params } = generationSettings;
+  generationSettings.params = {
+    ...params,
+    scale: parameters.scale,
+    // medium effort always runs with its own steps and sampler, so the high effort ones are kept
+    ...(medium ? {} : { steps: parameters.steps, sampler: parameters.sampler, cfg_rescale: parameters.cfg_rescale }),
+    seed: withSeed ? parameters.seed : params.seed,
+  };
 }
 
 export function recordTexts(record: GenerationRecord) {
@@ -127,10 +186,32 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const startedAt = performance.now();
 
   let images: { bytes: Uint8Array; extension: string; seed: number }[];
+  // the estimate is the time of a run with everything loaded, so ComfyUI's loading is taken out of the timing
+  let loadingMs = 0;
+  let loadingSince: number | null = null;
+  let samplingSince = 0;
+  let firstStepAt: number | null = null;
+  let lastStepAt = 0;
+  let lastStep = 0;
   if (isComfyRecord(record)) {
     // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
     const seed = record.workflow[ANIMA_NODES.sampler].inputs.seed as number;
-    images = (await generateComfyImages(settings.comfyAddress, record.workflow, listeners)).map((image) => ({ ...image, seed }));
+    const onstage = (stage: string) => {
+      const now = performance.now();
+      if (loadingSince !== null) loadingMs += now - loadingSince;
+      loadingSince = stage.startsWith('Loading') ? now : null;
+      if (stage === 'Sampling') samplingSince = now;
+      listeners.onstage?.(stage);
+    };
+    const onprogress = (step: number, steps: number) => {
+      firstStepAt ??= performance.now();
+      lastStepAt = performance.now();
+      lastStep = step;
+      listeners.onprogress?.(step, steps);
+    };
+    images = (await generateComfyImages(settings.comfyAddress, record.workflow, { ...listeners, onstage, onprogress })).map(
+      (image) => ({ ...image, seed }),
+    );
   } else {
     if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
     images = (await generateImages(settings.apiKey, record, listeners.onpreview, listeners.onprogress)).map((image) => {
@@ -139,11 +220,18 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     });
   }
 
-  recordGenerationTime(
-    timingModel(options.model ?? generationSettings.model, options.effort ?? generationSettings.effort),
-    workOf(record),
-    (performance.now() - startedAt) / 1000,
-  );
+  // a ComfyUI run that never sampled came straight from its cache, the same settings as last time
+  if (!isComfyRecord(record) || firstStepAt !== null) {
+    // a model whose loader is cached can still have to move back onto the GPU, which shows as a first step
+    // much slower than the rest. anything past two steps' time is taken as loading, the same as the bar does
+    const stepMs = firstStepAt !== null && lastStep > 1 ? (lastStepAt - firstStepAt) / (lastStep - 1) : 0;
+    const firstStepLoadingMs = firstStepAt !== null && stepMs > 0 ? Math.max(firstStepAt - samplingSince - 2 * stepMs, 0) : 0;
+    recordGenerationTime(
+      timingModel(options.model ?? generationSettings.model, options.effort ?? generationSettings.effort),
+      workOf(record),
+      (performance.now() - startedAt - loadingMs - firstStepLoadingMs) / 1000,
+    );
+  }
 
   const dir = `images/${new Date().toISOString().slice(0, 10)}`;
   await mkdir(dir, { baseDir: BaseDirectory.AppData, recursive: true });

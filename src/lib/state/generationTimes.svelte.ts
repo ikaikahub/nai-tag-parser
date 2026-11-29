@@ -1,7 +1,8 @@
 import { persisted } from './persisted.svelte';
 
-// how many past generations the average follows, so it catches up when the hardware or NovelAI's speed changes
-const AVERAGE_WINDOW = 20;
+// runs are very consistent, so the estimate only follows the latest few and catches up right away when the
+// hardware, ComfyUI's flags or NovelAI's speed change
+const AVERAGE_WINDOW = 2;
 
 export type GenerationWork = {
   readonly steps: number;
@@ -12,9 +13,9 @@ export type GenerationWork = {
   readonly passes: number;
 };
 
-// seconds per step per megapixel per image per pass, learned for each model from every generation
+// seconds per step per megapixel per image per pass of each model's latest runs, newest last
 const times = await persisted('generation-times.json', {
-  byModel: {} as Record<string, { secondsPerWork: number; count: number }>,
+  recentByModel: {} as Record<string, number[]>,
 });
 
 const workOf = (work: GenerationWork) => work.steps * ((work.width * work.height) / 1e6) * work.samples * work.passes;
@@ -22,15 +23,13 @@ const workOf = (work: GenerationWork) => work.steps * ((work.width * work.height
 export function recordGenerationTime(model: string, work: GenerationWork, seconds: number) {
   const amount = workOf(work);
   if (amount <= 0) return;
-  const measured = seconds / amount;
-  const learned = times.byModel[model];
-  const count = Math.min((learned?.count ?? 0) + 1, AVERAGE_WINDOW);
-  const secondsPerWork = learned ? learned.secondsPerWork + (measured - learned.secondsPerWork) / count : measured;
-  times.byModel[model] = { secondsPerWork, count };
+  const recent = times.recentByModel[model] ?? [];
+  times.recentByModel[model] = [...recent, seconds / amount].slice(-AVERAGE_WINDOW);
 }
 
 // null until the model has been timed at least once
 export function estimateGenerationSeconds(model: string, work: GenerationWork) {
-  const learned = times.byModel[model];
-  return learned ? learned.secondsPerWork * workOf(work) : null;
+  const recent = times.recentByModel[model];
+  if (!recent?.length) return null;
+  return (recent.reduce((sum, secondsPerWork) => sum + secondsPerWork, 0) / recent.length) * workOf(work);
 }

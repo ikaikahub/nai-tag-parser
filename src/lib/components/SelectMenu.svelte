@@ -1,22 +1,19 @@
 <script lang="ts" generics="T extends string | number">
-  import { recentChoices, rememberChoice } from '$lib/state/recentChoices.svelte';
-
   let {
     value = $bindable(),
     options,
     alignEnd = false,
     buttonClass = 'btn-ghost',
     title,
-    recentKey,
     onchange,
   }: {
     value: T;
-    options: readonly { value: T; label: string }[];
+    // the suffix sits right after the label and the hint is pushed to the right, both greyed out in the list.
+    // options sharing a group are expected next to each other, and the group's name is shown above the first one
+    options: readonly { value: T; label: string; suffix?: string; hint?: string; group?: string }[];
     alignEnd?: boolean;
     buttonClass?: string;
     title?: string;
-    // long lists name themselves so the last few picks are listed first
-    recentKey?: string;
     onchange?: (value: T) => void;
   } = $props();
 
@@ -25,18 +22,8 @@
 
   const current = $derived(options.find((o) => o.value === value));
 
-  const recent = $derived(
-    recentKey
-      ? recentChoices(recentKey)
-          .map((recentValue) => options.find((o) => o.value === recentValue))
-          .filter((o) => o !== undefined)
-      : [],
-  );
-  const ordered = $derived([...recent, ...options.filter((o) => !recent.includes(o))]);
-
   function pick(next: T) {
     value = next;
-    if (recentKey) rememberChoice(recentKey, next);
     menu?.hidePopover();
     onchange?.(next);
   }
@@ -63,10 +50,15 @@
   style:position-try-fallbacks="flip-block"
   style:position-try-order="most-height"
 >
-  {#each ordered as o, index (o.value)}
-    <li><button class:menu-active={o.value === value} onclick={() => pick(o.value)}>{o.label}</button></li>
-    {#if index === recent.length - 1 && recent.length < ordered.length}
-      <li class="pointer-events-none my-1 border-t border-base-content/10"></li>
+  {#each options as o, index (o.value)}
+    {#if o.group && o.group !== options[index - 1]?.group}
+      <li class="menu-title">{o.group}</li>
     {/if}
+    <li>
+      <button class={['flex justify-between gap-4', o.value === value && 'menu-active']} onclick={() => pick(o.value)}>
+        <span>{o.label}{#if o.suffix}<span class="ml-2 text-xs opacity-50">{o.suffix}</span>{/if}</span>
+        {#if o.hint}<span class="text-xs opacity-50">{o.hint}</span>{/if}
+      </button>
+    </li>
   {/each}
 </ul>

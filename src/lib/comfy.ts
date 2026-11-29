@@ -78,6 +78,129 @@ export type AnimaModel = (typeof ANIMA_MODELS)[number];
 
 export const animaModel = (id: string): AnimaModel | undefined => ANIMA_MODELS.find((model) => model.id === id);
 
+// how a ComfyUI dropdown lists its choices: the ones that add noise, then the deterministic ones, each fastest
+// first, with the ones labelled ai after the rest of their speed and bad after those
+export type ChoiceGuide = {
+  // what each looked like in a sweep of Turbo at 10 steps, CFG 1, against euler + simple
+  readonly labels: Readonly<Record<string, string>>;
+  // fresh seeded noise every step, so the image changes with the step count instead of settling
+  readonly addsNoise?: ReadonlySet<string>;
+  // generation time against euler, only the ones from 1.1× up
+  readonly time?: Readonly<Record<string, number>>;
+  readonly hidden?: ReadonlySet<string>;
+};
+
+export const ANIMA_SAMPLERS: ChoiceGuide = {
+  labels: {
+    euler: 'default',
+    ddim: '',
+    ipndm: '',
+    deis: '',
+    cfgpp_ud10_ab: '',
+    uni_pc: 'shadows+',
+    uni_pc_bh2: 'shadows+',
+    res_multistep: 'shadows+',
+    dpm_2: 'shadows+',
+    gradient_estimation: 'ai+',
+    euler_cfg_pp: 'ai+',
+    heun: 'ai+',
+    heunpp2: 'ai+',
+    exp_heun_2_x0: 'ai+',
+    dpmpp_2m: 'ai+',
+    lms: 'bad at 10 steps',
+    ipndm_v: 'bad at 10 steps',
+    euler_ancestral: 'varied',
+    er_sde: 'varied',
+    euler_ancestral_cfg_pp: 'varied',
+    exp_heun_2_x0_sde: 'varied+',
+    seeds_2: 'varied+',
+    seeds_3: 'varied+ ai+',
+    sa_solver: 'colors+',
+    sa_solver_pece: 'colors+',
+    dpmpp_2m_sde: 'varied++',
+    dpmpp_2m_sde_gpu: 'varied++',
+    dpmpp_2m_sde_heun: 'varied++',
+    dpmpp_2m_sde_heun_gpu: 'varied++',
+    dpmpp_3m_sde: 'varied++',
+    dpmpp_3m_sde_gpu: 'varied++ ai+',
+    dpmpp_sde: 'ai++',
+    dpmpp_sde_gpu: 'varied+',
+    dpm_2_ancestral: 'ai++',
+    dpmpp_2s_ancestral: 'ai++',
+    lcm: 'looks the best',
+  },
+  addsNoise: new Set([
+    'euler_ancestral',
+    'euler_ancestral_cfg_pp',
+    'er_sde',
+    'exp_heun_2_x0_sde',
+    'seeds_2',
+    'seeds_3',
+    'sa_solver',
+    'sa_solver_pece',
+    'dpmpp_sde',
+    'dpmpp_sde_gpu',
+    'dpmpp_2m_sde',
+    'dpmpp_2m_sde_gpu',
+    'dpmpp_2m_sde_heun',
+    'dpmpp_2m_sde_heun_gpu',
+    'dpmpp_3m_sde',
+    'dpmpp_3m_sde_gpu',
+    'dpm_2_ancestral',
+    'dpmpp_2s_ancestral',
+    'lcm',
+  ]),
+  // from a sweep with Aesthetic + the Turbo LoRA at 8 steps
+  time: {
+    sa_solver: 1.1,
+    dpmpp_2m_sde: 1.2,
+    dpmpp_2m_sde_heun: 1.2,
+    dpmpp_3m_sde: 1.3,
+    heun: 1.8,
+    exp_heun_2_x0: 1.8,
+    exp_heun_2_x0_sde: 1.8,
+    dpm_2: 1.8,
+    dpm_2_ancestral: 1.8,
+    dpmpp_2s_ancestral: 1.8,
+    dpmpp_sde_gpu: 1.8,
+    seeds_2: 1.8,
+    sa_solver_pece: 1.8,
+    euler_cfg_pp: 1.9,
+    euler_ancestral_cfg_pp: 1.9,
+    dpmpp_sde: 2.2,
+    heunpp2: 2.4,
+    seeds_3: 2.5,
+  },
+  // purple, black or posterized at any step count. ddpm and res_multistep_ancestral only know the maths of
+  // older noise prediction models, Anima is a flow model
+  hidden: new Set([
+    'ddpm',
+    'res_multistep_ancestral',
+    'dpmpp_2m_cfg_pp',
+    'res_multistep_cfg_pp',
+    'res_multistep_ancestral_cfg_pp',
+    'gradient_estimation_cfg_pp',
+    'dpmpp_2s_ancestral_cfg_pp',
+    'dpm_fast',
+    'dpm_adaptive',
+  ]),
+};
+
+// every scheduler runs at the same speed and none add noise, they only change where the steps are spent
+export const ANIMA_SCHEDULERS: ChoiceGuide = {
+  labels: {
+    simple: 'default',
+    sgm_uniform: 'looks identical',
+    beta: 'looks identical',
+    normal: 'looks identical',
+    linear_quadratic: 'slight variation',
+    kl_optimal: 'slight variation',
+    ddim_uniform: 'very different',
+    karras: 'blurry at 10 steps',
+    exponential: 'blurry at 10 steps',
+  },
+};
+
 function linkedNode(workflow: ComfyWorkflow, id: string, input: string) {
   const value = workflow[id].inputs[input];
   if (Array.isArray(value) && typeof value[0] === 'string' && workflow[value[0]]) return value[0];
@@ -271,16 +394,13 @@ function toBase64(bytes: Uint8Array) {
 
 // ComfyUI's binary frames start with a 4 byte event type. A plain preview (1) then has a 4 byte image type,
 // a preview with metadata (4) has a 4 byte JSON length and the JSON, and the image comes last in both
-function previewFromFrame(frame: number[], promptId: string | null) {
+function previewFromFrame(frame: number[]) {
   const bytes = Uint8Array.from(frame);
   const view = new DataView(bytes.buffer);
   const event = view.getUint32(0);
   if (event === 1) return toBase64(bytes.subarray(8));
   if (event !== 4) return null;
-  const metadataLength = view.getUint32(4);
-  const metadata: { prompt_id?: string } = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + metadataLength)));
-  if (metadata.prompt_id && metadata.prompt_id !== promptId) return null;
-  return toBase64(bytes.subarray(8 + metadataLength));
+  return toBase64(bytes.subarray(8 + view.getUint32(4)));
 }
 
 export type ComfyListeners = {
@@ -289,7 +409,17 @@ export type ComfyListeners = {
   readonly onpreview?: (image: string, index: number) => void;
   // what the server is doing, like "Loading model" or "Sampling", NovelAI never reports one
   readonly onstage?: (stage: string) => void;
+  // aborting stops the job in ComfyUI, and the generation then throws
+  readonly signal?: AbortSignal;
 };
+
+// a job still waiting is taken out of the queue, a running one is interrupted. ComfyUI only interrupts when the
+// id is the one running, so another client's job is never stopped
+async function cancelJob(address: string, promptId: string) {
+  const post = (path: string, body: object) =>
+    comfyFetch(address, path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  await Promise.allSettled([post('queue', { delete: [promptId] }), post('interrupt', { prompt_id: promptId })]);
+}
 
 const STAGES: Record<string, string> = {
   UNETLoader: 'Loading model',
@@ -305,25 +435,21 @@ const STAGES: Record<string, string> = {
   SaveImage: 'Saving',
 };
 
-// the websocket only carries progress and previews, so if it can't connect the generation still runs without them
-async function watchProgress(
-  address: string,
-  workflow: ComfyWorkflow,
-  clientId: string,
-  listeners: ComfyListeners,
-  promptId: () => string | null,
-) {
+// the websocket only carries progress and previews, so if it can't connect the generation still runs without them.
+// ComfyUI sends a job's events only to the client that queued it, and every generation has its own client, so
+// nothing needs filtering by the prompt id, which arrives after the job may have already started
+async function watchProgress(address: string, workflow: ComfyWorkflow, clientId: string, listeners: ComfyListeners) {
   const url = comfyBase(address);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname += 'ws';
   url.searchParams.set('clientId', clientId);
   try {
     const socket = await WebSocket.connect(url.toString());
+    // ComfyUI's first preview of a job is the last preview of the job before it, the real ones follow
+    let skippedStalePreview = false;
     socket.addListener((message) => {
       if (message.type === 'Text') {
-        const event: { type: string; data: { prompt_id?: string; value?: number; max?: number; node?: string | null } } =
-          JSON.parse(message.data);
-        if (event.data?.prompt_id !== promptId()) return;
+        const event: { type: string; data: { value?: number; max?: number; node?: string | null } } = JSON.parse(message.data);
         if (event.type === 'progress') listeners.onprogress?.(event.data.value!, event.data.max!);
         // a null node means the whole job is done
         if (event.type === 'executing' && event.data.node) {
@@ -331,7 +457,11 @@ async function watchProgress(
           listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
         }
       } else if (message.type === 'Binary' && listeners.onpreview) {
-        const image = previewFromFrame(message.data, promptId());
+        if (!skippedStalePreview) {
+          skippedStalePreview = true;
+          return;
+        }
+        const image = previewFromFrame(message.data);
         if (image) listeners.onpreview(image, 0);
       }
     });
@@ -344,9 +474,12 @@ async function watchProgress(
 
 export async function generateComfyImages(address: string, workflow: ComfyWorkflow, listeners: ComfyListeners = {}): Promise<ComfyImage[]> {
   const clientId = crypto.randomUUID();
-  let promptId: string | null = null;
-  const socket = await watchProgress(address, workflow, clientId, listeners, () => promptId);
+  const socket = await watchProgress(address, workflow, clientId, listeners);
   listeners.onstage?.('Waiting in queue');
+  // a cancel before ComfyUI has answered with the id waits for it
+  let promptId: string | null = null;
+  const cancel = () => promptId && cancelJob(address, promptId);
+  listeners.signal?.addEventListener('abort', cancel);
   try {
     const queued = await comfyFetch(address, 'prompt', {
       method: 'POST',
@@ -363,8 +496,10 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
     }
 
     promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
+    if (listeners.signal?.aborted) cancel();
     return await downloadResult(address, await waitForResult(address, promptId));
   } finally {
+    listeners.signal?.removeEventListener('abort', cancel);
     socket?.disconnect().catch(() => {});
   }
 }
@@ -429,4 +564,25 @@ export function addLoras(workflow: ComfyWorkflow, nodes: WorkflowNodes, loras: r
   });
   withLoras[nodes.sampler].inputs.model = model;
   return withLoras;
+}
+
+// EasyCache goes right before the sampler, after any LoRAs, so it caches the model as the sampler runs it
+export function addEasyCache(
+  workflow: ComfyWorkflow,
+  nodes: WorkflowNodes,
+  cache: { reuseThreshold: number; startPercent: number; endPercent: number },
+): ComfyWorkflow {
+  const withCache = structuredClone(workflow);
+  withCache.easyCache = {
+    class_type: 'EasyCache',
+    inputs: {
+      model: withCache[nodes.sampler].inputs.model,
+      reuse_threshold: cache.reuseThreshold,
+      start_percent: cache.startPercent,
+      end_percent: cache.endPercent,
+      verbose: false,
+    },
+  };
+  withCache[nodes.sampler].inputs.model = ['easyCache', 0];
+  return withCache;
 }

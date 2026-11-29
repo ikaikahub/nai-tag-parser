@@ -5,12 +5,17 @@
   import { searchGenerations, type SearchResult } from '$lib/db/generations';
   import { imageUrl } from '$lib/images';
   import { parseTags } from '$lib/tags';
+  import type { RestoreMode } from '$lib/state/favourites.svelte';
 
   let {
     open = $bindable(),
     onuse,
     ongoto,
-  }: { open: boolean; onuse: (text: string) => void; ongoto: (entryId: number) => void } = $props();
+  }: {
+    open: boolean;
+    onuse: (text: string, generationId: number, mode: RestoreMode) => void;
+    ongoto: (entryId: number) => void;
+  } = $props();
 
   const PAGE_SIZE = 30;
   const SEARCH_DELAY_MS = 200;
@@ -92,9 +97,15 @@
               <button
                 class="btn btn-xs"
                 title="Replaces the prompt, Ctrl+Z brings the old one back"
-                onclick={() => closeThen(() => onuse(result.prompt_text))}
+                onclick={() => closeThen(() => onuse(result.prompt_text, result.id, 'text'))}
               >
-                Use prompt
+                Text
+              </button>
+              <button class="btn btn-xs" onclick={() => closeThen(() => onuse(result.prompt_text, result.id, 'settings'))}>
+                Text + settings
+              </button>
+              <button class="btn btn-xs" onclick={() => closeThen(() => onuse(result.prompt_text, result.id, 'seed'))}>
+                Text + settings + seed
               </button>
               <button class="btn btn-xs" onclick={() => closeThen(() => ongoto(result.entry_id))}>Go to image</button>
             </div>
