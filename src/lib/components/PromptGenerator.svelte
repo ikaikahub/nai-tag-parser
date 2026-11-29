@@ -8,7 +8,6 @@
   import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagSuggester from './TagSuggester.svelte';
-  import TagTypeToggles from './TagTypeToggles.svelte';
   import ToggleButton from './ToggleButton.svelte';
   import { animaModel } from '$lib/comfy';
   import { toggleFavourite } from '$lib/db/images';
@@ -16,7 +15,7 @@
   import { imageUrl } from '$lib/images';
   import { resolveModel } from '$lib/napi';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
-  import { buildPrompt } from '$lib/prompt';
+  import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { refreshAccount } from '$lib/state/account.svelte';
   import { refreshComfyOptions } from '$lib/state/comfy.svelte';
@@ -40,15 +39,7 @@
     type Preview,
   } from '$lib/state/promptGenerator.svelte';
   import { formatTags, joinTags, parseTags } from '$lib/tags';
-  import {
-    RELATED_TAG_TYPES,
-    TAG_COLOURS,
-    tagCategories,
-    tagKey,
-    typeCategory,
-    type RelatedTagType,
-    type TagCategory,
-  } from '$lib/tagSuggestions';
+  import { TAG_COLOURS, tagCategories, tagKey, type TagCategory } from '$lib/tagSuggestions';
 
   // the Prompts tab, which stays mounted while another tab shows
   let { visible }: { visible: boolean } = $props();
@@ -148,16 +139,18 @@
   let task = $state<TaskValue>('none');
   // gen_meta also lets the model write quality, rating, artist, characters, copyrights and meta lines
   let predictMeta = $state(false);
-  // captions are a different representation from tags, so applying one can add it instead of replacing the prompt
+  // a caption written from tags can follow those tags instead of replacing them
   let appendCaption = $state(false);
   const activeTask = $derived(TASKS.find((option) => option.value === task) ?? TASKS[0]);
   // a caption-first task reads the whole Input box as a short or long caption rather than as tags
   const tagInput = $derived(activeTask.fields[0] === 'tag');
   // the last field is what the model writes, so only a tag field gives candidates tags
   const tagOutput = $derived(activeTask.fields[activeTask.fields.length - 1] === 'tag');
+  // only a task that turns the Input's tags into a caption has tags for the caption to follow
+  const canAppend = $derived(tagInput && !tagOutput);
+  // the Metadata button only shows for tasks that write tags, a hidden one stays off
+  const usesMeta = $derived(predictMeta && tagOutput);
   let rating = $state<(typeof RATINGS)[number]['value']>('general');
-  // the tag types kept from what TIPO writes, what's typed in the Input box always stays
-  let types = $state<RelatedTagType[]>([...RELATED_TAG_TYPES]);
   // tags left out of new candidates and struck out of the ones already made
   let blacklist = $state<string[]>([]);
   const isBlacklisted = (value: string) => blacklist.some((tag) => tagKey(tag) === tagKey(value));
@@ -166,13 +159,18 @@
     blacklist = isBlacklisted(value) ? blacklist.filter((tag) => tagKey(tag) !== tagKey(value)) : [...blacklist, value];
   }
 
-  // characters become /c blocks and artists get the @ Anima needs, NovelAI generations turn it into artist:
+  // a caption candidate made from tags keeps the Input's tags, which Append puts in front of the caption
+  const showsCaptionTags = (candidate: Candidate) => candidate.text !== null && appendCaption && candidate.tags.length > 0;
+
+  // characters become /c blocks and artists get the @ Anima needs, NovelAI generations turn it into artist:.
+  // an appended caption goes on its own line after the tags and before the /c blocks, so it stays in the base prompt
   function candidateText(candidate: Candidate) {
-    if (candidate.text !== null) return candidate.text;
+    if (candidate.text !== null && !showsCaptionTags(candidate)) return candidate.text;
     const kept = candidate.tags.filter((tag) => !isBlacklisted(tag.value));
     const base = kept.filter((tag) => tag.category !== 'character').map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value));
     const characterBlocks = kept.filter((tag) => tag.category === 'character').map((tag) => `/c ${tag.value}`);
-    return [formatTags(base), ...characterBlocks].join('\n\n');
+    const baseText = [formatTags(base), candidate.text].filter(Boolean).join('\n');
+    return [baseText, ...characterBlocks].join('\n\n');
   }
   // the previews' size, its aspect ratio also tells TIPO the shape of the picture
   let previewSize = $state<Resolution>({ ...RESOLUTIONS.Small.portrait! });
@@ -237,7 +235,7 @@
 
   // TIPO is timed per candidate, apart for each file, task, length and metadata setting since each changes how much
   // a candidate writes
-  const tipoTimingKey = $derived(`tipo|${settings.tipoFile}|${task}|${length}|${predictMeta ? 'meta' : 'plain'}`);
+  const tipoTimingKey = $derived(`tipo|${settings.tipoFile}|${task}|${length}|${usesMeta ? 'meta' : 'plain'}`);
   const tipoEstimate = $derived(estimateTime(tipoTimingKey, count));
   // the first run of a file also loads it, which would throw its timing off
   let loadedTipoFile: TipoFile | null = null;
@@ -453,20 +451,20 @@
     return { value: text(fields[fields.length - 1]), guessed };
   }
 
-  // the typed tags, then what TIPO added minus the unticked types and the blacklist. quality and rating tags TIPO
-  // adds are dropped, the presets and the rating already cover those
+  // the typed tags, then what TIPO added minus the blacklist. quality and rating tags TIPO adds are dropped, the
+  // presets and the rating already cover those. whether it adds artists, characters and the like is up to Metadata
   function candidateTags(input: SortedInput | null, output: ReturnType<typeof parseOutput>, categories: Map<string, TagCategory>) {
     const generated: CandidateTag[] = [
       ...parseTags(output.value).map((value) => ({ value, category: categories.get(tagKey(value)) ?? ('tag' as const), generated: true })),
       ...output.guessed.map((tag) => ({ ...tag, generated: true })),
     ];
-    const allowed = new Set(types.map(typeCategory));
-    const kept = generated.filter(
-      (tag) => allowed.has(tag.category) && !isQualityTag(tagKey(tag.value)) && !RATING_TAGS[tagKey(tag.value)] && !isBlacklisted(tag.value),
-    );
+    const kept = generated.filter((tag) => !isQualityTag(tagKey(tag.value)) && !RATING_TAGS[tagKey(tag.value)] && !isBlacklisted(tag.value));
     const seen = new Set<string>();
-    return [...(input?.tags ?? []), ...kept].filter((tag) => !seen.has(tagKey(tag.value)) && !!seen.add(tagKey(tag.value)));
+    return inAnimaOrder([...(input?.tags ?? []), ...kept].filter((tag) => !seen.has(tagKey(tag.value)) && !!seen.add(tagKey(tag.value))));
   }
+
+  // candidates show their tags in the order an Anima prompt is sent in: quality, count, character, series, artist, general
+  const inAnimaOrder = (tags: CandidateTag[]) => orderByGroup(tags, (tag) => tagGroup(tag.value, tag.category));
 
   // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history.
   // NovelAI only takes one request at a time so its previews go one by one. ComfyUI queues them itself, so all of
@@ -600,7 +598,7 @@
       const job: TipoJob = {
         task,
         fields: activeTask.fields,
-        predictMeta,
+        predictMeta: usesMeta,
         length,
         aspectRatio: (previewSize.width / previewSize.height).toFixed(1),
         rating,
@@ -630,7 +628,8 @@
       const added = await addCandidates(
         answers.map((output) => ({
           batch,
-          tags: categories ? candidateTags(input, output, categories) : [],
+          // a caption keeps the Input's own tags, for Append to put in front of it
+          tags: categories ? candidateTags(input, output, categories) : inAnimaOrder(input?.tags ?? []),
           text: categories ? null : output.value,
           preview: previewsOn ? newPreview() : null,
           expanded: false,
@@ -659,9 +658,7 @@
     if (preview && mode !== 'text') {
       useSetup(preview.setup, preview.size, mode === 'seed' ? preview.seed : generationSettings.params.seed);
     }
-    const text = candidateText(candidate);
-    const applied = appendCaption && candidate.text !== null ? [prompt.text.trim(), text].filter(Boolean).join('\n\n') : text;
-    usePrompt(applied, preview?.entryId ?? null);
+    usePrompt(candidateText(candidate), preview?.entryId ?? null);
   }
 </script>
 
@@ -692,10 +689,12 @@
       )}{:else}<span class="mt-2 block">{@render candidateTag(tag, `/c ${tag.value}`)}</span>{/if}{/each}
 {/snippet}
 
-<!-- a caption candidate has no tags to colour or blacklist, so it shows as plain text -->
+<!-- a caption shows as plain text, after the Input's tags when Append puts them in front of it -->
 {#snippet candidateBody(candidate: Candidate, oneLine: boolean)}
   {#if candidate.text !== null}
-    <span class={!oneLine ? 'whitespace-pre-line' : undefined}>{candidate.text}</span>
+    {#if showsCaptionTags(candidate)}{@render candidateTagList(candidate, oneLine)}{oneLine ? ' ' : ''}{/if}<span
+      class={[!oneLine && 'whitespace-pre-line', !oneLine && showsCaptionTags(candidate) && 'mt-2 block']}>{candidate.text}</span
+    >
   {:else}
     {@render candidateTagList(candidate, oneLine)}
   {/if}
@@ -757,12 +756,17 @@
         <span class="text-sm">Task</span>
         <div class="flex gap-1">
           <SelectMenu bind:value={task} options={TASKS} buttonClass="btn-sm min-w-0 flex-1" />
-          <ToggleButton bind:checked={appendCaption} title="When applying a caption, add it to the prompt instead of replacing the tags">
-            Append
-          </ToggleButton>
-          <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
-            Metadata
-          </ToggleButton>
+          {#if canAppend}
+            <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
+              Append
+            </ToggleButton>
+          {/if}
+          <!-- the extra lines are tags, which a caption has no use for -->
+          {#if tagOutput}
+            <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
+              Metadata
+            </ToggleButton>
+          {/if}
         </div>
       </div>
 
@@ -784,13 +788,6 @@
           <SeedField bind:seed {lastSeed} name="promptSeed" />
         </div>
       </div>
-
-      {#if tagOutput}
-        <div class="flex flex-col gap-1">
-          <span class="text-sm">Filter output tags</span>
-          <TagTypeToggles bind:types />
-        </div>
-      {/if}
 
       <!-- a caption is free text with no tags to leave out, so the blacklist only shows for tasks that write tags -->
       <div class={['flex flex-col gap-1', !tagOutput && 'hidden']}>
@@ -1002,9 +999,7 @@
               </button>
               <button
                 class="btn btn-xs"
-                title={appendCaption && candidate.text !== null
-                  ? 'Adds this caption to the prompt, Ctrl+Z brings the old one back'
-                  : 'Replaces the prompt, Ctrl+Z brings the old one back'}
+                title="Replaces the prompt, Ctrl+Z brings the old one back"
                 onclick={() => apply(candidate, 'text')}
               >
                 Text

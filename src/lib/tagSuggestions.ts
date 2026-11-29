@@ -1,5 +1,8 @@
 import { fetch } from '@tauri-apps/plugin-http';
 import { db } from '$lib/db';
+import { tagKey } from '$lib/tags';
+
+export { tagKey };
 import type { RelatedTagSort } from '$lib/state/settings.svelte';
 
 export type TagCategory = 'tag' | 'artist' | 'copyright' | 'character' | 'meta' | 'rating';
@@ -128,8 +131,6 @@ function suggestFromDanbooru(query: string): Promise<TagSuggestion[]> {
   });
 }
 
-// the same tag written with spaces or underscores, in any case, is the same key
-export const tagKey = (tag: string) => tag.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
 
 const CATEGORY_BATCH_SIZE = 100;
 

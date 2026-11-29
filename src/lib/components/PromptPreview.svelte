@@ -1,13 +1,27 @@
 <script lang="ts">
   import Modal from './Modal.svelte';
+  import { animaModel } from '$lib/comfy';
   import { buildGeneration, recordTexts } from '$lib/generation';
+  import { animaLookupTags } from '$lib/prompt';
+  import { generationSettings, prompt } from '$lib/state/generate.svelte';
+  import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 
   let { open = $bindable() }: { open: boolean } = $props();
+
+  // an Anima prompt is ordered by Danbooru's categories, the same lookup a generation does first
+  let categories = $state<ReadonlyMap<string, TagCategory> | undefined>();
+  $effect(() => {
+    if (!open || !animaModel(generationSettings.model)) return;
+    const text = prompt.text;
+    let current = true;
+    tagCategories(animaLookupTags(text)).then((found) => current && (categories = found));
+    return () => (current = false);
+  });
 
   const preview = $derived.by(() => {
     if (!open) return null;
     try {
-      return { blocks: recordTexts(buildGeneration()), error: '' };
+      return { blocks: recordTexts(buildGeneration({ categories })), error: '' };
     } catch (e) {
       return { blocks: [], error: e instanceof Error ? e.message : String(e) };
     }

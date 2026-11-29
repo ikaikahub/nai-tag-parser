@@ -32,6 +32,13 @@
     if (onTab) openedTabs.add(page.route.id!);
   });
 
+  // a tab picked while partly scrolled out of the bar comes into view
+  let tabBar = $state<HTMLElement>();
+  $effect(() => {
+    void page.route.id;
+    tabBar?.querySelector('[aria-current]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  });
+
   let settingsOpen = $state(false);
   let helpOpen = $state(false);
 
@@ -109,9 +116,10 @@ more base tags
 
 <div class="flex h-dvh flex-col">
   <header class="flex h-10 shrink-0 items-center gap-4 border-b border-base-300 bg-base-200 px-3 md:h-12">
-    <div class="flex h-full min-w-0 items-center gap-2 text-sm font-semibold">
-      <img src={asset('/favicon.png')} alt="" class="size-6" /><span class="max-md:hidden">Bocchi Tagger</span>
-      <nav class="flex h-full min-w-0 gap-1 font-normal">
+    <div class="flex h-full min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
+      <img src={asset('/favicon.png')} alt="" class="size-6 shrink-0" /><span class="shrink-0 max-md:hidden">Bocchi Tagger</span>
+      <!-- the tabs scroll sideways when the screen is too narrow for all of them -->
+      <nav bind:this={tabBar} class="flex h-full min-w-0 gap-1 overflow-x-auto font-normal [scrollbar-width:none]">
         {#each TABS as tab (tab.href)}
           {@const active = page.route.id === tab.href}
           <a
@@ -124,11 +132,11 @@ more base tags
               active ? 'border-primary text-primary' : 'border-transparent opacity-70 hover:opacity-100',
             ]}
           >
-            <span>{tab.emoji}</span><span class="max-sm:hidden">{tab.label}</span>
+            <span>{tab.emoji}</span>{tab.label}
           </a>
         {/each}
       </nav>
-      <button class="btn btn-ghost btn-sm btn-square" title="Help" onclick={() => (helpOpen = true)}>❓</button>
+      <button class="btn btn-ghost btn-sm btn-square shrink-0" title="Help" onclick={() => (helpOpen = true)}>❓</button>
     </div>
     {#if account.usage}
       <div class="ml-auto flex gap-4 text-sm max-md:hidden">

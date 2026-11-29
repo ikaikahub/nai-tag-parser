@@ -3,7 +3,8 @@ import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveMode
 import { addEasyCache, addLoras, ANIMA_MODELS, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
 import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
-import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
+import { animaLookupTags, buildAnimaPrompt, buildPrompt } from '$lib/prompt';
+import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags } from '$lib/tags';
 import { generationSettings, prompt, setupFor, switchLora, switchModel, type GenerationSetup } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
@@ -52,6 +53,8 @@ export type GenerationOptions = {
   readonly size?: Resolution;
   readonly samples?: number;
   readonly setup?: GenerationSetup;
+  // Danbooru's categories for the prompt's tags, which an Anima prompt is ordered by
+  readonly categories?: ReadonlyMap<string, TagCategory>;
   // a promise for generations queued together before the first one has a history entry
   readonly groupId?: number | null | Promise<number | null>;
 };
@@ -65,6 +68,7 @@ export function buildGeneration({
   size = generationSettings.size,
   samples = generationSettings.samples,
   setup = setupFor(generationSettings.model),
+  categories,
 }: GenerationOptions = {}): GenerationRecord {
   const { model: baseModel, effort, mode, params, lora, loraStrength } = setup;
   const ucPreset = findPreset(ucPresets(baseModel), setup.ucPreset);
@@ -73,7 +77,7 @@ export function buildGeneration({
 
   const anima = animaModel(baseModel);
   if (anima) {
-    const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '');
+    const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '', categories);
     const loraFiles = lora ? [{ file: lora, strength: loraStrength }] : [];
     const comfySettings = {
       model: anima.file,
@@ -199,7 +203,9 @@ export type GenerationListeners = ComfyListeners;
 export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
   const promptText = options.promptText ?? prompt.text;
   const setup = options.setup ?? setupFor(generationSettings.model);
-  const record = buildGeneration({ ...options, setup });
+  // cached for a month, so a prompt's tags are usually only looked up the first time
+  const categories = animaModel(setup.model) ? await tagCategories(animaLookupTags(promptText)) : undefined;
+  const record = buildGeneration({ ...options, setup, categories });
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 

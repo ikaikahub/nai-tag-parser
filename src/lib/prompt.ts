@@ -1,4 +1,5 @@
-import { formatTags, joinTags, parseTags } from '$lib/tags';
+import { formatTags, joinTags, parseTags, tagKey } from '$lib/tags';
+import type { TagCategory } from '$lib/tagSuggestions';
 
 // markers: // disables the rest of the block, /c starts a character block, /u starts its undesired part
 const DISABLED = '//';
@@ -197,16 +198,105 @@ function toAnimaText(text: string) {
   return output;
 }
 
-// Anima has no character prompts, so base tags come first and each /c block becomes a "name: traits" line under them
-export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string) {
+// the order Anima reads a tag list in, each group keeping the order the tags were written in. the prompt
+// generator's candidates are shown in it too
+const ANIMA_GROUPS = ['quality', 'count', 'character', 'series', 'artist', 'general'] as const;
+export type AnimaGroup = (typeof ANIMA_GROUPS)[number];
+
+export const orderByGroup = <T>(items: readonly T[], groupOf: (item: T) => AnimaGroup) =>
+  ANIMA_GROUPS.flatMap((group) => items.filter((item) => groupOf(item) === group));
+
+const QUALITY_WORDS = new Set([
+  'masterpiece',
+  'best quality',
+  'amazing quality',
+  'great quality',
+  'high quality',
+  'good quality',
+  'normal quality',
+  'low quality',
+  'bad quality',
+  'worst quality',
+  'very aesthetic',
+  'aesthetic',
+  'displeasing',
+  'very displeasing',
+  // the time period tags
+  'newest',
+  'recent',
+  'mid',
+  'early',
+  'old',
+  // Anima's safety tags
+  'safe',
+  'sensitive',
+  'nsfw',
+  'explicit',
+]);
+const isQualityWord = (key: string) => QUALITY_WORDS.has(key) || /^score \d+(\s*up)?$/.test(key) || /^year \d{4}$/.test(key);
+const COUNT_TAG = /^(\d+\+?|multiple) ?(girl|boy|other)s?$/;
+
+// a weighted piece is (tag:1.2) and literal brackets are escaped, the tag inside is what decides its group
+const pieceTag = (piece: string) => piece.replace(/^\((.*):-?[\d.]+\)$/, '$1').replace(/\\(.)/g, '$1');
+
+// a plain tag's group, from how it's written and its Danbooru category when one is known
+export function tagGroup(tag: string, category: TagCategory | undefined, isCharacter = false): AnimaGroup {
+  if (tag.startsWith('@')) return 'artist';
+  const key = tagKey(tag);
+  if (isQualityWord(key) || category === 'meta' || category === 'rating') return 'quality';
+  if (COUNT_TAG.test(key)) return 'count';
+  if (isCharacter || category === 'character') return 'character';
+  if (/\(series\)$/.test(key) || category === 'copyright') return 'series';
+  if (category === 'artist') return 'artist';
+  return 'general';
+}
+
+function animaGroup(piece: string, characterKeys: ReadonlySet<string>, categories: ReadonlyMap<string, TagCategory>) {
+  const tag = pieceTag(piece);
+  const key = tagKey(tag);
+  return tagGroup(tag, categories.get(key), characterKeys.has(key));
+}
+
+// the base tags whose group only Danbooru can tell, so they can be looked up before the prompt is built
+export function animaLookupTags(text: string) {
   const built = buildPrompt(text);
-  const characterLines = built.characters
-    .filter((character) => character.prompt)
-    .map((character) => {
-      const [name, ...traits] = parseTags(character.prompt);
-      return toAnimaText(`${name}:${traits.length ? ` ${traits.join(', ')}` : ''}`);
+  return parseTags(built.base)
+    .map((tag) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim())
+    .filter((tag) => {
+      const key = tagKey(tag);
+      return tag && !tag.startsWith('@') && !/^artist:/.test(key) && !isQualityWord(key) && !COUNT_TAG.test(key) && !/\(series\)$/.test(key);
     });
-  const positive = [toAnimaText(joinTags(quality, built.base)), characterLines.join('\n')].filter(Boolean).join('\n\n');
+}
+
+// Anima has no character prompts, so every tag goes in one list ordered quality, count, character, series, artist,
+// general, with each /c character's name in the character spot. a character with more tags than its name also gets
+// a "name: tags" line under the list, and their undesired tags join the overall undesired content
+export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string, categories: ReadonlyMap<string, TagCategory> = new Map()) {
+  const built = buildPrompt(text);
+  const characters = built.characters
+    .map((character) => {
+      const [name = '', ...traits] = parseTags(character.prompt);
+      return { name, traits };
+    })
+    .filter((character) => character.name);
+  const characterKeys = new Set(characters.map((character) => tagKey(pieceTag(toAnimaText(character.name)))));
+
+  // weights are worked out over the whole text first, so each tag then moves as one piece with its own weight
+  const pieces = toAnimaText(joinTags(quality, built.base, ...characters.map((character) => character.name)))
+    .split(',')
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const unique = pieces.filter((piece) => {
+    const key = tagKey(pieceTag(piece));
+    return !seen.has(key) && !!seen.add(key);
+  });
+  const grouped = orderByGroup(unique, (piece) => animaGroup(piece, characterKeys, categories));
+
+  const characterLines = characters
+    .filter((character) => character.traits.length)
+    .map((character) => toAnimaText(`${character.name}: ${character.traits.join(', ')}`));
+  const positive = [grouped.join(', '), characterLines.join('\n')].filter(Boolean).join('\n\n');
   const negative = toAnimaText(joinTags(ucPresetTags, built.undesired, ...built.characters.map((character) => character.undesired)));
   return { positive, negative };
 }
