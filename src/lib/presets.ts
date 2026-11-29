@@ -1,4 +1,5 @@
 import { animaModel } from '$lib/comfy';
+import { settings } from '$lib/state/settings.svelte';
 
 const NOVELAI_QUALITY_TAGS = 'very aesthetic, amazing quality, no text';
 
@@ -89,6 +90,21 @@ export const UC_PRESETS: Record<string, UcPreset[]> = {
     'anima-aesthetic': ANIMA_AESTHETIC,
     'anima-base': ANIMA,
 };
+
+// a custom preset's id is its tags, so it stays picked as long as the same text is in the list
+const customPresets = (model: string, kind: 'quality' | 'uc'): UcPreset[] =>
+    settings.customPresets[animaModel(model) ? 'comfyui' : 'novelai'][kind].map((tags) => ({ id: `custom:${tags}`, label: tags, tags }));
+
+export const qualityPresets = (model: string): UcPreset[] => [
+    { id: 'standard', label: 'Standard', tags: qualityTags(model) },
+    { id: 'none', label: 'None', tags: '' },
+    ...customPresets(model, 'quality'),
+];
+
+export const ucPresets = (model: string): UcPreset[] => [...(UC_PRESETS[model] ?? []), ...customPresets(model, 'uc')];
+
+// a custom preset that was deleted falls back to the model's first one
+export const findPreset = (presets: UcPreset[], id: string): UcPreset | undefined => presets.find((preset) => preset.id === id) ?? presets[0];
 
 export type Orientation = 'portrait' | 'landscape' | 'square';
 

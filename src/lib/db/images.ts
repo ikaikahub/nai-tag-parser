@@ -16,6 +16,7 @@ export type ImageRow = {
 
 export type ImageFilter = {
     favourites: boolean;
+    // every term has to appear inside at least one of the generation's tags, so "hair" finds "long hair"
     include: string[];
     exclude: string[];
     size: Resolution | null;
@@ -26,9 +27,11 @@ const FILTERED_IMAGES = `
     JOIN generation_image gi ON gi.image_id = i.id
     JOIN generations g ON g.id = gi.generation_id
     WHERE ($1 = 0 OR i.favourite = 1)
-      AND json_array_length($2) = (
-          SELECT COUNT(*) FROM generation_tag gt JOIN tags t ON t.id = gt.tag_id
-          WHERE gt.generation_id = g.id AND t.value IN (SELECT value FROM json_each($2)))
+      AND NOT EXISTS (
+          SELECT 1 FROM json_each($2) term
+          WHERE NOT EXISTS (
+              SELECT 1 FROM generation_tag gt JOIN tags t ON t.id = gt.tag_id
+              WHERE gt.generation_id = g.id AND t.value LIKE '%' || term.value || '%' ESCAPE '\\'))
       AND NOT EXISTS (
           SELECT 1 FROM generation_tag gt JOIN tags t ON t.id = gt.tag_id
           WHERE gt.generation_id = g.id AND t.value IN (SELECT value FROM json_each($3)))
@@ -36,7 +39,7 @@ const FILTERED_IMAGES = `
 
 const filterParams = (filter: ImageFilter) => [
     filter.favourites ? 1 : 0,
-    JSON.stringify(filter.include),
+    JSON.stringify(filter.include.map((term) => term.replace(/[\\%_]/g, '\\$&'))),
     JSON.stringify(filter.exclude),
     filter.size?.width ?? null,
     filter.size?.height ?? null,

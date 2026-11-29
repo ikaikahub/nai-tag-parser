@@ -114,7 +114,7 @@
                 'transition-opacity',
                 image.favourite
                   ? 'opacity-100'
-                  : ['grayscale', showsOne ? 'opacity-60' : 'opacity-0 group-hover:opacity-60 focus-visible:opacity-60'],
+                  : ['grayscale', showsOne ? 'opacity-60' : 'opacity-0 pointer-coarse:opacity-60 group-hover:opacity-60 focus-visible:opacity-60'],
               ]}
               title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
               onclick={() => toggleFavourite(image as Image & { favourite: 0 | 1 })}
@@ -123,7 +123,7 @@
             </button>
           {/if}
           <button
-            class={['transition-opacity', showsOne ? 'opacity-80' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-80']}
+            class={['transition-opacity', showsOne ? 'opacity-80' : 'opacity-0 pointer-coarse:opacity-80 group-hover:opacity-80 focus-visible:opacity-80']}
             title="Download"
             onclick={() => image.relative_path && image.fileName && saveImage(image.relative_path, image.fileName)}
           >

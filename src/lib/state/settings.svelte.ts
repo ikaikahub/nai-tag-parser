@@ -15,12 +15,13 @@ export const RELATED_TAG_SORTS = [
 
 export type RelatedTagSort = (typeof RELATED_TAG_SORTS)[number]['value'];
 
-export const TIPO_MODELS = [
-  { value: 'TIPO-200M-ft2', label: 'TIPO 200M (406 MB, faster)' },
-  { value: 'TIPO-500M-ft', label: 'TIPO 500M (1 GB, closer to your tags)' },
+// the two sizes of TIPO v2.1, 4-bit runs about 1.5× as fast on a CPU like a phone's
+export const TIPO_FILES = [
+  { value: 'q8_0', label: 'TIPO v2.1 · 8-bit', hint: '1.07 GB, best' },
+  { value: 'q4_0', label: 'TIPO v2.1 · 4-bit', hint: '556 MB, faster on phones' },
 ] as const;
 
-export type TipoModel = (typeof TIPO_MODELS)[number]['value'];
+export type TipoFile = (typeof TIPO_FILES)[number]['value'];
 
 export const settings = await persisted('settings.json', {
   apiKey: null as string | null,
@@ -30,7 +31,12 @@ export const settings = await persisted('settings.json', {
   streamGeneration: true,
   blurStreamed: true,
   relatedTagSort: 'balance' as RelatedTagSort,
-  tipoModel: 'TIPO-200M-ft2' as TipoModel,
-  // kept for the gallery and ComfyUI code that is not wired up yet
   comfyAddress: 'http://127.0.0.1:8188',
+  // phones run TIPO on the CPU, where the smaller file is noticeably faster
+  tipoFile: (/android/i.test(navigator.userAgent) ? 'q4_0' : 'q8_0') as TipoFile,
+  // the user's own quality and UC tags, offered after the built-in presets. NovelAI and Anima read different tags
+  customPresets: {
+    novelai: { quality: [] as string[], uc: [] as string[] },
+    comfyui: { quality: [] as string[], uc: [] as string[] },
+  },
 });

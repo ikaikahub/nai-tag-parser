@@ -1,24 +1,57 @@
 <script lang="ts">
   import { Channel, invoke } from '@tauri-apps/api/core';
-  import { tick, untrack } from 'svelte';
-  import Modal from './Modal.svelte';
-  import PromptText from './PromptText.svelte';
+  import { untrack } from 'svelte';
+  import GenerationSettings from './GenerationSettings.svelte';
+  import ModelBar from './ModelBar.svelte';
+  import PresetMenus from './PresetMenus.svelte';
   import ResolutionPicker from './ResolutionPicker.svelte';
+  import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagSuggester from './TagSuggester.svelte';
+  import TagTypeToggles from './TagTypeToggles.svelte';
+  import ToggleButton from './ToggleButton.svelte';
   import { animaModel } from '$lib/comfy';
-  import { runGeneration } from '$lib/generation';
+  import { toggleFavourite } from '$lib/db/images';
+  import { estimateSetupSeconds, runGeneration } from '$lib/generation';
   import { imageUrl } from '$lib/images';
+  import { resolveModel } from '$lib/napi';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt } from '$lib/prompt';
   import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { generationSettings, prompt } from '$lib/state/generate.svelte';
-  import { refreshHistory } from '$lib/state/history.svelte';
-  import { settings, TIPO_MODELS } from '$lib/state/settings.svelte';
+  import { refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import type { RestoreMode } from '$lib/state/favourites.svelte';
+  import { generationSettings, modelDefaults, prompt, setupFor, useSetup, type GenerationSetup } from '$lib/state/generate.svelte';
+  import { history, refreshHistory } from '$lib/state/history.svelte';
+  import { usePrompt } from '$lib/state/mainPage.svelte';
+  import { settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
+  import { estimateTime, recordTime } from '$lib/state/generationTimes.svelte';
+  import {
+    addCandidates,
+    batches,
+    loadMoreCandidates,
+    newBatch,
+    promptHistory,
+    promptSearch,
+    reloadCandidates,
+    saveCandidate,
+    type Candidate,
+    type CandidateTag,
+    type Preview,
+  } from '$lib/state/promptGenerator.svelte';
   import { formatTags, joinTags, parseTags } from '$lib/tags';
+  import {
+    RELATED_TAG_TYPES,
+    TAG_COLOURS,
+    tagCategories,
+    tagKey,
+    typeCategory,
+    type RelatedTagType,
+    type TagCategory,
+  } from '$lib/tagSuggestions';
 
-  let { open = $bindable(), onapply }: { open: boolean; onapply: (text: string) => void } = $props();
+  // the Prompts tab, which stays mounted while another tab shows
+  let { visible }: { visible: boolean } = $props();
 
   const MODES = [
     { id: 'generate', label: 'Generate prompt' },
@@ -52,57 +85,189 @@
     { value: 'long', label: 'Long' },
     { value: 'very_long', label: 'Very long' },
   ] as const;
-  // previews are quick checks of each candidate, so only the fast models are offered
-  const PREVIEW_MODELS = [
-    { value: 'none', label: 'None', model: null, effort: 'high' },
-    { value: 'novelai', label: 'NovelAI V5 Medium', model: 'nai-diffusion-5-full', effort: 'medium' },
-    { value: 'anima', label: 'Anima Turbo', model: 'anima-turbo', effort: 'high' },
-  ] as const;
-
-  type Candidate = {
-    readonly id: number;
-    readonly text: string;
-    // only candidates made while a preview model was picked get one
-    preview: {
-      readonly size: Resolution;
-      readonly model: string;
-      readonly effort: 'high' | 'medium';
-      src: string | null;
-      failed: boolean;
-    } | null;
-    // preview cards show the prompt on one line until it's expanded
-    expanded: boolean;
+  // KGen's special tags, which lead TIPO's tag line
+  const SPECIAL_TAGS = new Set(
+    ['girl', 'boy', 'other'].flatMap((kind) => [
+      ...['1', '2', '3', '4', '5', '6+'].map((count) => `${count}${kind}${count === '1' ? '' : 's'}`),
+      `multiple ${kind}s`,
+    ]),
+  ).add('male focus');
+  // tags TIPO was trained to read on their own quality line
+  const QUALITY_TAGS = new Set([
+    'masterpiece',
+    'best quality',
+    'great quality',
+    'high quality',
+    'good quality',
+    'normal quality',
+    'low quality',
+    'worst quality',
+    'amazing quality',
+    'very aesthetic',
+    'aesthetic',
+    'displeasing',
+    'very displeasing',
+    'newest',
+    'recent',
+  ]);
+  const isQualityTag = (key: string) => QUALITY_TAGS.has(key) || /^score \d/.test(key);
+  // a rating tag in the Tags box picks TIPO's rating, written the NovelAI, Anima or Danbooru way
+  const RATING_TAGS: Record<string, (typeof RATINGS)[number]['value']> = {
+    general: 'general',
+    safe: 'general',
+    sfw: 'general',
+    sensitive: 'sensitive',
+    questionable: 'nsfw',
+    nsfw: 'nsfw',
+    explicit: 'explicit',
   };
 
   let tags = $state('');
   let rating = $state<(typeof RATINGS)[number]['value']>('general');
-  let characters = $state('');
-  let copyrights = $state('');
-  let artist = $state('');
+  // the tag types TIPO may add, what's typed in the Tags box always stays
+  let types = $state<RelatedTagType[]>([...RELATED_TAG_TYPES]);
+  // tags left out of new candidates and struck out of the ones already made
+  let blacklist = $state<string[]>([]);
+  const isBlacklisted = (value: string) => blacklist.some((tag) => tagKey(tag) === tagKey(value));
+
+  function toggleBlacklist(value: string) {
+    blacklist = isBlacklisted(value) ? blacklist.filter((tag) => tagKey(tag) !== tagKey(value)) : [...blacklist, value];
+  }
+
+  // characters become /c blocks and artists get the @ Anima needs, NovelAI generations turn it into artist:
+  function candidateText(candidate: Candidate) {
+    const kept = candidate.tags.filter((tag) => !isBlacklisted(tag.value));
+    const base = kept.filter((tag) => tag.category !== 'character').map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value));
+    const characterBlocks = kept.filter((tag) => tag.category === 'character').map((tag) => `/c ${tag.value}`);
+    return [formatTags(base), ...characterBlocks].join('\n\n');
+  }
   // the previews' size, its aspect ratio also tells TIPO the shape of the picture
   let previewSize = $state<Resolution>({ ...RESOLUTIONS.Small.portrait! });
   let length = $state<(typeof LENGTHS)[number]['value']>('long');
   let count = $state(4);
+  // TIPO's own seed, the image seed is in the preview settings. a random one is picked here rather than in TIPO,
+  // so 🌱 can fix the seed of the last run
   let seed = $state<number | null>(null);
-  let previewChoice = $state<(typeof PREVIEW_MODELS)[number]['value']>('none');
+  let lastSeed = $state<number | undefined>();
+  let columns = $state(3);
+  let previewsOn = $state(false);
+  // the previews' own settings. they start from what the picked model last used and never change the sidebar
+  let previewSetup = $state<GenerationSetup>(setupFor(generationSettings.model));
+  const previewComfy = $derived(!!animaModel(previewSetup.model));
+  const previewMedium = $derived(resolveModel(previewSetup.model, previewSetup.effort) !== previewSetup.model);
+
+  // the LoRAs, samplers and schedulers come from ComfyUI, which the sidebar only asks while it has an Anima model
+  $effect(() => {
+    if (visible && previewsOn && previewComfy) refreshComfyOptions();
+  });
+
+  function resetPreviewSetup() {
+    const defaults = modelDefaults(previewSetup.model, previewSetup.lora);
+    Object.assign(previewSetup, { ...defaults, params: { ...defaults.params, seed: previewSetup.params.seed } });
+  }
 
   // null while checking, so the download prompt doesn't flash before the answer
   let downloaded = $state<boolean | null>(null);
   let download = $state<{ downloaded: number; total: number | null } | null>(null);
   let generating = $state(false);
   let error = $state('');
-  let candidates = $state<Candidate[]>([]);
   let copiedId = $state<number | null>(null);
-  let nextId = 0;
   // batches wait for the previous one's previews, NovelAI only takes one request at a time
   let previewQueue = Promise.resolve();
+  // Cancel aborts it, and the previews queued after start with a fresh one
+  let previewController = new AbortController();
+  // previews queued or running, so Cancel knows there's something to stop
+  let previewsPending = $state(0);
+  const canCancel = $derived(generating || previewsPending > 0);
 
-  const modelLabel = $derived(TIPO_MODELS.find((model) => model.value === settings.tipoModel)?.label ?? settings.tipoModel);
+  // regenerating only makes sense for the newest batch's candidates that lost a tag to the blacklist since
+  // or that were made with previews off, which get theirs in place
+  const latestCandidates = $derived(promptHistory.items.filter((candidate) => candidate.batch === batches.newest));
+  const unpreviewedInLatestBatch = $derived(latestCandidates.filter((candidate) => !candidate.preview));
+  const changedInLatestBatch = $derived(
+    latestCandidates.filter((candidate) => candidate.preview && candidate.tags.some((tag) => isBlacklisted(tag.value))),
+  );
+  const canRegenerate = $derived(unpreviewedInLatestBatch.length > 0 || changedInLatestBatch.length > 0);
+
+  // a preview with the settings showing right now
+  const newPreview = (): Preview => ({
+    size: { ...previewSize },
+    setup: $state.snapshot(previewSetup),
+    src: null,
+    failed: null,
+    seed: previewSetup.params.seed,
+    entryId: null,
+    image: null,
+    estimate: estimateSetupSeconds(previewSetup, previewSize, 1),
+    startedAt: null,
+  });
+
+  // TIPO is timed per candidate, apart for each file and length since both change how long a candidate takes
+  const tipoTimingKey = $derived(`tipo|${settings.tipoFile}|${length}`);
+  const tipoEstimate = $derived(estimateTime(tipoTimingKey, count));
+  // the first run of a file also loads it, which would throw its timing off
+  let loadedTipoFile: TipoFile | null = null;
+  let tipoStartedAt = $state(0);
+  let tipoEstimateNow = $state<number | null>(null);
+
+  // ticks while something runs, for the countdowns
+  let now = $state(performance.now());
+  $effect(() => {
+    if (!generating && !previewsPending) return;
+    const timer = setInterval(() => (now = performance.now()), 100);
+    return () => clearInterval(timer);
+  });
+
+  const formatSeconds = (seconds: number) =>
+    seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${(seconds % 60).toFixed(1)}s`;
+
+  // the time left out of an estimate, short of full so a slow run doesn't look finished
+  const countdown = (estimate: number, startedAt: number) => {
+    const remaining = estimate - (now - startedAt) / 1000;
+    return remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
+  };
+  const fraction = (estimate: number, startedAt: number) => Math.min((now - startedAt) / 1000 / estimate, 0.95);
+
+  // every preview still to finish, the waiting ones at their whole estimate. null when one has no estimate yet
+  const previewsSecondsLeft = $derived.by(() => {
+    let total = 0;
+    for (const candidate of promptHistory.items) {
+      const preview = candidate.preview;
+      if (!preview || preview.src || preview.failed) continue;
+      if (preview.estimate == null) return null;
+      total += preview.startedAt ? Math.max(preview.estimate - (now - preview.startedAt) / 1000, 0) : preview.estimate;
+    }
+    return total;
+  });
+
+  const modelLabel = $derived(TIPO_FILES.find((option) => option.value === settings.tipoFile)?.label ?? 'TIPO v2.1');
 
   // the first time the window opens it starts from the current prompt and image size, after that it keeps what was left
+  // the first page loads when the window first opens, and again for each search, a moment after typing stops
+  const SEARCH_DELAY_MS = 200;
+  let searched = false;
+  $effect(() => {
+    if (!visible) return;
+    const query = promptSearch.query;
+    if (!searched) {
+      searched = true;
+      untrack(() => !promptHistory.items.length && reloadCandidates());
+      return;
+    }
+    void query;
+    const timer = setTimeout(reloadCandidates, SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  });
+
+  function loadWhenVisible(sentinel: HTMLElement) {
+    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && loadMoreCandidates());
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }
+
   let prefilled = false;
   $effect(() => {
-    if (!open) return;
+    if (!visible) return;
     untrack(() => {
       error = '';
       if (prefilled) return;
@@ -113,16 +278,17 @@
       const { width, height } = generationSettings.size;
       const orientation: Orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
       previewSize = { ...RESOLUTIONS.Small[orientation]! };
+      previewSetup = setupFor(generationSettings.model);
       suggestQuery = tagNearCursor();
     });
   });
 
   $effect(() => {
-    if (!open) return;
-    const model = settings.tipoModel;
+    if (!visible) return;
+    const file = settings.tipoFile;
     downloaded = null;
-    invoke<boolean>('tipo_model_downloaded', { model }).then((isDownloaded) => {
-      if (model === settings.tipoModel) downloaded = isDownloaded;
+    invoke<boolean>('tipo_model_downloaded', { file }).then((isDownloaded) => {
+      if (file === settings.tipoFile) downloaded = isDownloaded;
     });
   });
 
@@ -131,7 +297,7 @@
     download = { downloaded: 0, total: null };
     const onProgress = new Channel<{ downloaded: number; total: number | null }>((progress) => (download = progress));
     try {
-      await invoke('tipo_download_model', { model: settings.tipoModel, onProgress });
+      await invoke('tipo_download_model', { file: settings.tipoFile, onProgress });
       downloaded = true;
     } catch (downloadError) {
       error = `Download failed: ${downloadError}`;
@@ -140,88 +306,215 @@
     }
   }
 
-  const splitList = (text: string) =>
-    text
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
+  // the Tags box sorted into TIPO's fields the way KGen's seperate_tags does, with Danbooru's categories in place of
+  // KGen's bundled tag lists. TIPO reads characters, copyrights and artists as what to draw, not as plain tags
+  type SortedInput = {
+    readonly rating: string | null;
+    readonly fields: Readonly<Record<'meta' | 'artist' | 'characters' | 'copyrights' | 'quality' | 'tag', string[]>>;
+    // the typed tags as they go into each candidate
+    readonly tags: CandidateTag[];
+  };
 
-  // the same layout KGen's apply_tipo_prompt builds when expanding tags
-  function tipoPrompt() {
-    const meta = [
-      ['rating', rating],
-      ['artist', artist],
-      ['characters', characters],
-      ['copyrights', copyrights],
-      ['aspect_ratio', (previewSize.width / previewSize.height).toFixed(1)],
-    ];
-    const lines = meta.filter(([, value]) => value.trim()).map(([key, value]) => `${key}: ${value.trim()}`);
-    return [...lines, `target: <|${length}|>`, `tag: ${tags.trim()}`].join('\n');
+  async function sortInput(text: string): Promise<SortedInput> {
+    const typed = parseTags(text);
+    // an artist written as @name or artist:name needs no lookup
+    const artistPrefix = /^(@|artist:\s*)/;
+    const categories = await tagCategories(typed.filter((tag) => !artistPrefix.test(tag)));
+    const fields = { meta: [] as string[], artist: [] as string[], characters: [] as string[], copyrights: [] as string[], quality: [] as string[], tag: [] as string[] };
+    const special: string[] = [];
+    let typedRating: string | null = null;
+    const candidateTags: CandidateTag[] = [];
+
+    for (const tag of typed) {
+      const key = tagKey(tag);
+      const rating = RATING_TAGS[key.replace(/^rating:\s*/, '')];
+      if (artistPrefix.test(tag)) {
+        const name = tag.replace(artistPrefix, '');
+        fields.artist.push(name);
+        candidateTags.push({ value: name, category: 'artist', generated: false });
+        continue;
+      }
+      const category = categories.get(key) ?? 'tag';
+      candidateTags.push({ value: tag, category: rating ? 'rating' : category, generated: false });
+      if (rating) typedRating = rating;
+      else if (isQualityTag(key)) fields.quality.push(tag);
+      else if (SPECIAL_TAGS.has(key)) special.push(tag);
+      else if (category === 'artist') fields.artist.push(tag);
+      else if (category === 'character') fields.characters.push(tag);
+      else if (category === 'copyright') fields.copyrights.push(tag);
+      else if (category === 'meta') fields.meta.push(tag);
+      else fields.tag.push(tag);
+    }
+    fields.tag.unshift(...special);
+    return { rating: typedRating, fields, tags: candidateTags };
   }
 
-  // the first output line continues the tag list, later lines are the model's guesses like "characters: ..."
-  function toPromptText(output: string) {
-    const [continuation, ...lines] = output.split('\n');
-    const field = (key: string) => lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1) ?? '';
-    const unique = (items: string[]) => [...new Set(items)];
+  // the layout KGen's apply_tipo_prompt builds: empty fields are left out and the tag line is left open to continue
+  function tipoPrompt(input: SortedInput) {
+    const pickedRating = input.rating ?? rating;
+    const meta = [
+      ['meta', input.fields.meta.join(', ')],
+      // v2.1 was trained with safe where Danbooru says general
+      ['rating', pickedRating === 'general' ? 'safe' : pickedRating],
+      ['artist', input.fields.artist.join(', ')],
+      ['characters', input.fields.characters.join(', ')],
+      ['copyrights', input.fields.copyrights.join(', ')],
+      ['quality', input.fields.quality.join(', ')],
+      ['aspect_ratio', (previewSize.width / previewSize.height).toFixed(1)],
+    ];
+    const lines = meta.filter(([, value]) => value).map(([key, value]) => `${key}: ${value}`);
+    return [...lines, `target: <|${length}|>`, `tag: ${input.fields.tag.join(', ')}`].join('\n');
+  }
 
-    const artists = unique([...splitList(artist), ...splitList(field('artist'))]);
-    const baseTags = unique([
-      ...splitList(tags),
-      ...splitList(continuation),
-      ...splitList(copyrights),
-      ...splitList(field('copyrights')),
-      // NovelAI only reads artist tags with this prefix
-      ...artists.map((name) => `artist:${name}`),
-    ]);
-    const characterBlocks = unique([...splitList(characters), ...splitList(field('characters'))]).map((name) => `/c ${name}`);
-    return [formatTags(baseTags), ...characterBlocks].join('\n\n');
+  // the first output line continues the tag list, later lines are the model's own guesses like "characters: ..."
+  function parseOutput(output: string) {
+    const [continuation, ...lines] = output.split('\n');
+    const field = (key: string) => parseTags(lines.find((line) => line.startsWith(`${key}:`))?.slice(key.length + 1) ?? '');
+    return {
+      continuation: parseTags(continuation),
+      guessed: [
+        ...field('artist').map((value) => ({ value, category: 'artist' as const })),
+        ...field('characters').map((value) => ({ value, category: 'character' as const })),
+        ...field('copyrights').map((value) => ({ value, category: 'copyright' as const })),
+      ],
+    };
+  }
+
+  // the typed tags, then what TIPO added minus the unticked types and the blacklist. quality and rating tags TIPO
+  // adds are dropped, the presets and the rating already cover those
+  function candidateTags(input: SortedInput, output: ReturnType<typeof parseOutput>, categories: Map<string, TagCategory>) {
+    const generated: CandidateTag[] = [
+      ...output.continuation.map((value) => ({ value, category: categories.get(tagKey(value)) ?? ('tag' as const), generated: true })),
+      ...output.guessed.map((tag) => ({ ...tag, generated: true })),
+    ];
+    const allowed = new Set(types.map(typeCategory));
+    const kept = generated.filter(
+      (tag) => allowed.has(tag.category) && !isQualityTag(tagKey(tag.value)) && !RATING_TAGS[tagKey(tag.value)] && !isBlacklisted(tag.value),
+    );
+    const seen = new Set<string>();
+    return [...input.tags, ...kept].filter((tag) => !seen.has(tagKey(tag.value)) && !!seen.add(tagKey(tag.value)));
   }
 
   // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history.
   // NovelAI only takes one request at a time so its previews go one by one. ComfyUI queues them itself, so all of
   // them are sent at once and the GPU never waits between them
-  async function generatePreviews(batch: Candidate[]) {
+  async function generatePreviews(batch: Candidate[], signal: AbortSignal) {
     // the first preview's history entry, which the rest of the batch joins once it's saved
     let groupId: Promise<number | null> | null = null;
     const queued: Promise<void>[] = [];
     for (const candidate of batch) {
       const preview = candidate.preview;
       if (!preview) continue;
-      const run = runGeneration({}, {
-        promptText: candidate.text,
-        size: preview.size,
-        samples: 1,
-        model: preview.model,
-        effort: preview.effort,
-        groupId,
-      });
+      if (signal.aborted) {
+        preview.failed = 'Cancelled';
+        previewsPending--;
+        saveCandidate(candidate);
+        continue;
+      }
+      const entryOfBatch = groupId;
+      // a ComfyUI preview starts once ComfyUI runs its first node, a NovelAI one when it's sent
+      if (!animaModel(preview.setup.model)) preview.startedAt = performance.now();
+      const onstage = (stage: string) => {
+        if (stage !== 'Waiting in queue') preview.startedAt ??= performance.now();
+      };
+      const run = runGeneration(
+        { signal, onstage },
+        { promptText: candidateText(candidate), size: preview.size, samples: 1, setup: preview.setup, groupId },
+      );
       groupId ??= run.then(
         ({ generationId }) => generationId,
         () => null,
       );
-      const shown = run.then(
-        async ({ images }) => {
-          preview.src = await imageUrl(images[0].path);
-          refreshHistory();
-        },
-        (previewError) => {
-          preview.failed = true;
-          error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
-        },
-      );
-      if (animaModel(preview.model)) queued.push(shown);
+      const shown = run
+        .then(
+          async ({ generationId, images }) => {
+            preview.seed = images[0].seed;
+            preview.entryId = (await entryOfBatch) ?? generationId;
+            preview.image = { id: images[0].id, favourite: 0 };
+            preview.src = await imageUrl(images[0].path);
+            refreshHistory();
+          },
+          (previewError) => {
+            preview.failed = signal.aborted ? 'Cancelled' : '⚠️ No preview';
+            if (!signal.aborted) error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
+          },
+        )
+        .finally(() => {
+          previewsPending--;
+          saveCandidate(candidate);
+        });
+      if (animaModel(preview.setup.model)) queued.push(shown);
       else await shown;
     }
     await Promise.all(queued);
     refreshAccount();
   }
 
+  // the reactive candidates, so previews show up as they finish
+  function queuePreviews(batch: Candidate[]) {
+    const signal = previewController.signal;
+    previewsPending += batch.filter((candidate) => candidate.preview).length;
+    previewQueue = previewQueue.then(() => generatePreviews(batch, signal));
+  }
+
+  // copies of the newest batch's changed candidates without their blacklisted tags, previewed as a new batch
+  async function regeneratePreviews() {
+    // a candidate without a preview has no image to keep, its struck tags are already left out of its text
+    const unpreviewed = unpreviewedInLatestBatch;
+    for (const candidate of unpreviewed) {
+      candidate.preview = newPreview();
+      saveCandidate(candidate);
+    }
+    if (unpreviewed.length) queuePreviews(unpreviewed);
+
+    if (!changedInLatestBatch.length) return;
+    const batch = newBatch();
+    const copies = changedInLatestBatch.map((candidate) => ({
+      batch,
+      tags: candidate.tags.filter((tag) => !isBlacklisted(tag.value)),
+      preview: newPreview(),
+      expanded: false,
+    }));
+    queuePreviews(await addCandidates(copies));
+  }
+
+  function generatePreview(candidate: Candidate) {
+    candidate.preview = newPreview();
+    saveCandidate(candidate);
+    queuePreviews([candidate]);
+  }
+
+  // stops TIPO between tokens, and the previews running or still waiting
+  function cancel() {
+    if (generating) invoke('tipo_cancel');
+    previewController.abort();
+    previewController = new AbortController();
+  }
+
+  // a deleted model asks to be downloaded again, the first press only arms the button
+  let deleteArmed = $state(false);
+
+  async function deleteModel() {
+    if (!deleteArmed) {
+      deleteArmed = true;
+      setTimeout(() => (deleteArmed = false), 3000);
+      return;
+    }
+    deleteArmed = false;
+    try {
+      await invoke('tipo_delete_model', { file: settings.tipoFile });
+      downloaded = false;
+    } catch (deleteError) {
+      error = `Deleting failed: ${deleteError}`;
+    }
+  }
+
   const canGenerate = $derived(!!downloaded && !generating && count >= 1);
 
   function generateOnEnter(event: KeyboardEvent) {
     const isField = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement;
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !isField) return;
+    // Enter in a form, like the blacklist's, submits that form instead
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !isField || event.target.closest('form')) return;
     event.preventDefault();
     if (canGenerate) generate();
   }
@@ -230,43 +523,80 @@
     generating = true;
     error = '';
     try {
-      const outputs = await invoke<string[]>('tipo_generate', { model: settings.tipoModel, prompt: tipoPrompt(), count, seed });
-      const { model, effort } = PREVIEW_MODELS.find((option) => option.value === previewChoice)!;
-      const size = { ...previewSize };
-      candidates = [
-        ...outputs.map((output) => ({
-          id: nextId++,
-          text: toPromptText(output),
-          preview: model ? { size, model, effort, src: null, failed: false } : null,
+      const input = await sortInput(tags);
+      const usedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
+      lastSeed = usedSeed;
+      const file = settings.tipoFile;
+      const timingKey = tipoTimingKey;
+      tipoEstimateNow = loadedTipoFile === file ? tipoEstimate : null;
+      tipoStartedAt = now = performance.now();
+      const outputs = (await invoke<string[]>('tipo_generate', { file, prompt: tipoPrompt(input), count, seed: usedSeed })).map(parseOutput);
+      if (loadedTipoFile === file) recordTime(timingKey, count, (performance.now() - tipoStartedAt) / 1000);
+      loadedTipoFile = file;
+      // one lookup for the tags of every candidate
+      const categories = await tagCategories(outputs.flatMap((output) => output.continuation));
+      const batch = newBatch();
+      const added = await addCandidates(
+        outputs.map((output) => ({
+          batch,
+          tags: candidateTags(input, output, categories),
+          preview: previewsOn ? newPreview() : null,
           expanded: false,
         })),
-        ...candidates,
-      ];
-      // the reactive copies, so previews show up as they finish
-      const batch = candidates.slice(0, outputs.length);
-      if (model) previewQueue = previewQueue.then(() => generatePreviews(batch));
+      );
+      if (previewsOn) queuePreviews(added);
     } catch (generateError) {
-      error = `Generating failed: ${generateError}`;
+      // a cancel ends TIPO with this error, which was asked for
+      if (generateError !== 'cancelled') error = `Generating failed: ${generateError}`;
     } finally {
       generating = false;
     }
   }
 
   async function copy(candidate: Candidate) {
-    await navigator.clipboard.writeText(candidate.text);
+    await navigator.clipboard.writeText(candidateText(candidate));
     copiedId = candidate.id;
     setTimeout(() => {
       if (copiedId === candidate.id) copiedId = null;
     }, 1500);
   }
 
-  async function apply(text: string) {
-    open = false;
-    // the dialog has to close first so focus can go back to the prompt box
-    await tick();
-    onapply(text);
+  // the settings buttons put the preview's whole setup into the sidebar, and every button goes to its preview
+  async function apply(candidate: Candidate, mode: RestoreMode) {
+    const preview = candidate.preview;
+    if (preview && mode !== 'text') {
+      useSetup(preview.setup, preview.size, mode === 'seed' ? preview.seed : generationSettings.params.seed);
+    }
+    usePrompt(candidateText(candidate), preview?.entryId ?? null);
   }
 </script>
+
+<!-- each tag in its Danbooru colour, clicking one blacklists it and strikes it out wherever it shows. a span
+     rather than a button, so a long tag wraps across lines like the rest of the text -->
+{#snippet candidateTag(tag: CandidateTag, label: string)}
+  {@const struck = isBlacklisted(tag.value)}
+  {@const toggle = () => toggleBlacklist(tag.value)}
+  <span
+    role="button"
+    tabindex="0"
+    class={['cursor-pointer hover:underline', struck && 'line-through opacity-40']}
+    style:color={TAG_COLOURS[tag.category]}
+    title={struck ? 'Blacklisted, click to allow it again' : 'Click to blacklist'}
+    onclick={toggle}
+    onkeydown={(event) => (event.key === 'Enter' || event.key === ' ') && (event.preventDefault(), toggle())}>{label}</span
+  >
+{/snippet}
+
+<!-- characters get a line each like the /c blocks they become, unless the prompt is shown as one line -->
+{#snippet candidateTagList(candidate: Candidate, oneLine: boolean)}
+  {#each candidate.tags.filter((tag) => tag.category !== 'character') as tag, index (tag.value)}{index ? ', ' : ''}{@render candidateTag(
+      tag,
+      tag.category === 'artist' ? `@${tag.value}` : tag.value,
+    )}{/each}{#each candidate.tags.filter((tag) => tag.category === 'character') as tag (tag.value)}{#if oneLine}{' '}{@render candidateTag(
+        tag,
+        `/c ${tag.value}`,
+      )}{:else}<span class="mt-2 block">{@render candidateTag(tag, `/c ${tag.value}`)}</span>{/if}{/each}
+{/snippet}
 
 {#snippet modeSwitch()}
   <div class="join">
@@ -278,22 +608,31 @@
   </div>
 {/snippet}
 
-<Modal
-  bind:open
-  title={mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}
-  class="min-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-none"
-  headerActions={modeSwitch}
->
+<div class="h-full overflow-y-auto p-4 [scrollbar-width:thin]">
+  <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+    <h1 class="text-lg font-bold">{mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}</h1>
+    {@render modeSwitch()}
+  </div>
   <!-- both modes stay mounted so switching back keeps what was typed and found -->
   <div class:hidden={mode !== 'suggest'}>
-    <TagSuggester visible={open && mode === 'suggest'} initialQuery={suggestQuery} />
+    <TagSuggester visible={visible && mode === 'suggest'} initialQuery={suggestQuery} />
   </div>
   <div class={['flex flex-col gap-4 md:flex-row', mode !== 'generate' && 'hidden']}>
     <!-- Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
     <div class="flex flex-col gap-3 md:w-80 md:shrink-0" onkeydown={generateOnEnter} role="presentation">
       <div class="flex flex-col gap-1">
         <span class="text-sm">Model</span>
-        <SelectMenu bind:value={settings.tipoModel} options={TIPO_MODELS} buttonClass="btn-sm w-full" />
+        <div class="flex gap-1">
+          <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} buttonClass="btn-sm min-w-0 flex-1" />
+          <button
+            class={['btn btn-sm', deleteArmed && 'btn-error']}
+            title="Delete this model's download"
+            disabled={!downloaded || generating}
+            onclick={deleteModel}
+          >
+            {deleteArmed ? 'Delete?' : '🗑️'}
+          </button>
+        </div>
       </div>
 
       <label class="flex flex-col gap-1">
@@ -311,33 +650,78 @@
           <SelectMenu bind:value={length} options={LENGTHS} buttonClass="btn-sm w-full" />
         </div>
         <label class="flex flex-col gap-1">
-          <span class="text-sm">Characters</span>
-          <input class="input input-sm w-full" bind:value={characters} placeholder="hatsune miku" />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-sm">Copyrights</span>
-          <input class="input input-sm w-full" bind:value={copyrights} placeholder="vocaloid" />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-sm">Artist</span>
-          <input class="input input-sm w-full" bind:value={artist} />
-        </label>
-        <label class="flex flex-col gap-1">
           <span class="text-sm">Candidates</span>
           <input class="input input-sm w-full" type="number" min="1" max="16" bind:value={count} />
         </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-sm">Seed</span>
-          <input class="input input-sm w-full" type="number" bind:value={seed} placeholder="Random" />
-        </label>
+        <div class="flex flex-col gap-1">
+          <span class="text-sm">Prompt seed</span>
+          <SeedField bind:seed {lastSeed} name="promptSeed" />
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <span class="text-sm">Tags TIPO may add</span>
+        <TagTypeToggles bind:types />
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <span class="text-sm">Blacklist</span>
+        <form
+          class="join w-full"
+          onsubmit={(event) => {
+            event.preventDefault();
+            const field = event.currentTarget.elements.namedItem('blacklist') as HTMLInputElement;
+            for (const tag of parseTags(field.value)) if (!isBlacklisted(tag)) blacklist.push(tag);
+            field.value = '';
+          }}
+        >
+          <input class="input input-sm join-item w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium), or click a tag" />
+          <button class="btn btn-sm join-item" title="Add to the blacklist">➕</button>
+        </form>
+        {#if blacklist.length}
+          <div class="flex flex-wrap gap-1">
+            {#each blacklist as tag (tag)}
+              <span class="badge gap-1 pr-0">
+                {tag}
+                <button class="btn btn-ghost btn-xs btn-square" title="Remove from the blacklist" onclick={() => toggleBlacklist(tag)}>🗑️</button>
+              </span>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       <ResolutionPicker bind:size={() => previewSize, (size) => size && (previewSize = size)} />
 
-      <div class="flex flex-col gap-1">
+      <div class="flex items-center justify-between gap-2">
         <span class="text-sm">🖼️ Image previews</span>
-        <SelectMenu bind:value={previewChoice} options={PREVIEW_MODELS} buttonClass="btn-sm w-full" />
+        <ToggleButton bind:checked={previewsOn}>{previewsOn ? 'On' : 'Off'}</ToggleButton>
       </div>
+      {#if previewsOn}
+        <ModelBar
+          model={previewSetup.model}
+          bind:effort={previewSetup.effort}
+          bind:mode={previewSetup.mode}
+          lora={previewSetup.lora}
+          bind:loraStrength={previewSetup.loraStrength}
+          onmodelchange={(model) => (previewSetup = setupFor(model))}
+          onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
+        />
+        <details class="collapse-arrow collapse rounded-box bg-base-200">
+          <summary class="collapse-title min-h-0 py-2 text-sm font-semibold">Preview settings</summary>
+          <div class="collapse-content flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-1">
+              <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
+            </div>
+            <GenerationSettings
+              bind:params={previewSetup.params}
+              medium={previewMedium}
+              comfy={previewComfy}
+              lastSeed={history.items[0]?.images[0]?.seed}
+              onreset={resetPreviewSetup}
+            />
+          </div>
+        </details>
+      {/if}
 
       {#if downloaded === false}
         <div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
@@ -352,64 +736,167 @@
           {/if}
         </div>
       {:else}
-        <button class="btn btn-primary" disabled={!canGenerate} onclick={generate}>
-          {generating ? 'Generating…' : `Generate ${count}`}
-        </button>
+        <div class="flex gap-2">
+          <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
+            {#if generating && tipoEstimateNow !== null}
+              <span
+                class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
+                style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
+              ></span>
+            {/if}
+            <span class="relative">
+              {#if generating}
+                Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
+              {:else}
+                Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
+              {/if}
+            </span>
+          </button>
+          <button
+            class="btn"
+            title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted get a new copy without them"
+            disabled={!canRegenerate}
+            onclick={regeneratePreviews}
+          >
+            🔄
+          </button>
+          <button class="btn btn-error" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
+            ❌
+          </button>
+        </div>
       {/if}
 
+      {#if previewsPending}
+        <span class="text-sm opacity-70">
+          🖼️ {previewsPending} preview{previewsPending === 1 ? '' : 's'} left{previewsSecondsLeft !== null
+            ? ` · ~${formatSeconds(previewsSecondsLeft)}`
+            : ''}
+        </span>
+      {/if}
       {#if error}<span class="text-sm text-error">⚠️ {error}</span>{/if}
 
       <span class="text-xs opacity-50">Uses TIPO by KBlueLeaf (Kohaku License 1.0), running on this device.</span>
     </div>
 
-    <div class="grid min-w-0 flex-1 content-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {#each candidates as candidate (candidate.id)}
-        <div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
-          {#if candidate.preview}
-            <div class="flex items-start gap-1">
-              <div
-                class={[
-                  'min-w-0 flex-1 text-sm leading-6',
-                  candidate.expanded ? 'break-words whitespace-pre-wrap' : 'truncate',
-                ]}
-              >
-                <PromptText text={candidate.text} />
+    <div class="flex min-w-0 flex-1 flex-col gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <input
+          class="input input-sm min-w-48 flex-1"
+          name="promptSearch"
+          bind:value={promptSearch.query}
+          placeholder="Search tags, separated by commas, parts of tags work too"
+        />
+        <label class="flex items-center gap-2 text-sm">
+          Columns
+          <input class="range range-xs w-32" type="range" name="columns" min="1" max="6" bind:value={columns} />
+          <span class="w-3 tabular-nums">{columns}</span>
+        </label>
+      </div>
+      <!-- each card keeps its own height, so an expanded prompt doesn't leave a gap under its neighbours -->
+      <div class="grid content-start items-start gap-3" style:grid-template-columns="repeat({columns}, minmax(0, 1fr))">
+        {#each promptHistory.items as candidate (candidate.id)}
+          <div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
+            {#if candidate.preview}
+              {@const preview = candidate.preview}
+              <div class="flex items-start gap-1">
+                <div
+                  class={[
+                    'min-w-0 flex-1 text-sm leading-6',
+                    candidate.expanded ? 'break-words' : 'truncate',
+                  ]}
+                >
+                  {@render candidateTagList(candidate, !candidate.expanded)}
+                </div>
+                <button
+                  class="btn btn-ghost btn-xs btn-square shrink-0"
+                  title={candidate.expanded ? 'Show one line' : 'Show the whole prompt'}
+                  onclick={() => {
+                    candidate.expanded = !candidate.expanded;
+                    saveCandidate(candidate);
+                  }}
+                >
+                  {candidate.expanded ? '▴' : '▾'}
+                </button>
               </div>
-              <button
-                class="btn btn-ghost btn-xs btn-square shrink-0"
-                title={candidate.expanded ? 'Show one line' : 'Show the whole prompt'}
-                onclick={() => (candidate.expanded = !candidate.expanded)}
+              <div
+                class="group relative grid w-full place-items-center overflow-hidden rounded-box bg-base-300"
+                style:aspect-ratio="{preview.size.width} / {preview.size.height}"
               >
-                {candidate.expanded ? '▴' : '▾'}
+                {#if preview.src}
+                  <img src={preview.src} alt="" class="size-full object-cover" />
+                  {#if preview.image}
+                    {@const image = preview.image}
+                    <!-- the same favourite as on the main view, a favourite's heart always shows -->
+                    <button
+                      class={[
+                        'absolute right-2 bottom-2 text-lg leading-none transition-opacity',
+                        !image.favourite && 'opacity-0 pointer-coarse:opacity-60 grayscale group-hover:opacity-60 focus-visible:opacity-60',
+                      ]}
+                      title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
+                      onclick={async () => {
+                        await toggleFavourite(image);
+                        saveCandidate(candidate);
+                        refreshHistory();
+                      }}
+                    >
+                      💖
+                    </button>
+                  {/if}
+                {:else if preview.failed}
+                  <span class="text-sm opacity-60">{preview.failed}</span>
+                {:else}
+                  <div class="flex flex-col items-center gap-2 text-sm opacity-70">
+                    <span class="loading loading-spinner"></span>
+                    {#if preview.estimate != null}
+                      <span>{preview.startedAt ? countdown(preview.estimate, preview.startedAt) : `~${formatSeconds(preview.estimate)}`}</span>
+                    {/if}
+                  </div>
+                  {#if preview.estimate != null && preview.startedAt}
+                    <span
+                      class="absolute bottom-0 left-0 h-1 bg-primary/60 transition-[width] duration-100 ease-linear"
+                      style:width="{fraction(preview.estimate, preview.startedAt) * 100}%"
+                    ></span>
+                  {/if}
+                {/if}
+              </div>
+            {:else}
+              <div class="text-sm leading-6 break-words">{@render candidateTagList(candidate, false)}</div>
+            {/if}
+            <div class="mt-auto flex flex-wrap justify-end gap-1">
+              {#if !candidate.preview}
+                <button class="btn btn-ghost btn-xs" title="Uses the preview settings showing now" onclick={() => generatePreview(candidate)}>
+                  🖼️ Generate preview
+                </button>
+              {/if}
+              <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
+                {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
               </button>
-            </div>
-            <div
-              class="grid w-full place-items-center overflow-hidden rounded-box bg-base-300"
-              style:aspect-ratio="{candidate.preview.size.width} / {candidate.preview.size.height}"
-            >
-              {#if candidate.preview.src}
-                <img src={candidate.preview.src} alt="" class="size-full object-cover" />
-              {:else if candidate.preview.failed}
-                <span class="text-sm opacity-60">⚠️ No preview</span>
-              {:else}
-                <span class="loading loading-spinner"></span>
+              <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate, 'text')}>
+                Text
+              </button>
+              <!-- only a preview knows the settings it ran with, and its seed once it's done -->
+              {#if candidate.preview}
+                <button class="btn btn-xs" onclick={() => apply(candidate, 'settings')}>Text + settings</button>
+                <button class="btn btn-xs" disabled={candidate.preview.seed === null} onclick={() => apply(candidate, 'seed')}>
+                  Text + settings + seed
+                </button>
               {/if}
             </div>
-          {:else}
-            <div class="text-sm leading-6 break-words whitespace-pre-wrap"><PromptText text={candidate.text} /></div>
-          {/if}
-          <div class="mt-auto flex justify-end gap-2">
-            <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
-              {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
-            </button>
-            <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate.text)}>
-              Apply
-            </button>
           </div>
-        </div>
-      {:else}
-        <p class="text-sm opacity-50 sm:col-span-2 lg:col-span-3">Generated prompts show up here.</p>
-      {/each}
+        {:else}
+          {#if !promptHistory.loading}
+            <p class="col-span-full text-sm opacity-50">
+              {promptSearch.query.trim() ? 'No prompts have all of those tags.' : 'Generated prompts show up here.'}
+            </p>
+          {/if}
+        {/each}
+      </div>
+      {#if promptHistory.loading}
+        <span class="loading loading-spinner mx-auto"></span>
+      {:else if !promptHistory.done}
+        <!-- the next page loads as this comes into view -->
+        <div class="h-px" {@attach loadWhenVisible}></div>
+      {/if}
     </div>
   </div>
-</Modal>
+</div>

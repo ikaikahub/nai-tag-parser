@@ -10,6 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -22,31 +23,43 @@ const STOP_TEXT: &str = "\ntarget:";
 // llama.cpp picks a random seed per sampler for this value
 const RANDOM_SEED: u32 = u32::MAX;
 
+// TIPO v2.1 in two sizes, both from the tipo-models release of this app's repo so the app always gets the files it
+// was tested with. 8-bit is KBlueLeaf's own file, 4-bit is quantized from his full precision one and runs about 1.5×
+// as fast on a phone's CPU for slightly rougher output
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum TipoModel {
-    #[serde(rename = "TIPO-200M-ft2")]
-    Small,
-    #[serde(rename = "TIPO-500M-ft")]
-    Large,
+pub enum TipoFile {
+    #[serde(rename = "q8_0")]
+    Q8,
+    #[serde(rename = "q4_0")]
+    Q4,
 }
 
-impl TipoModel {
+impl TipoFile {
     fn name(self) -> &'static str {
         match self {
-            Self::Small => "TIPO-200M-ft2",
-            Self::Large => "TIPO-500M-ft",
+            Self::Q8 => "TIPO-v2.1-1B-A200M-Q8_0.gguf",
+            Self::Q4 => "TIPO-v2.1-1B-A200M-Q4_0.gguf",
         }
     }
 
+    fn url(self) -> String {
+        format!("https://github.com/ikaikahub/nai-tag-parser/releases/download/tipo-models/{}", self.name())
+    }
+
     fn path(self, app: &AppHandle) -> Result<PathBuf, String> {
-        let models = app.path().app_data_dir().map_err(|error| error.to_string())?.join("models");
-        Ok(models.join(format!("{}-F16.gguf", self.name())))
+        Ok(app.path().app_data_dir().map_err(|error| error.to_string())?.join("models").join(self.name()))
     }
 }
 
+// set by tipo_cancel and checked between tokens, the generation itself holds the model's lock the whole time
+#[derive(Default)]
+pub struct TipoCancel(AtomicBool);
+
+pub const CANCELLED: &str = "cancelled";
+
 struct Llama {
     // declared before the backend so it is dropped first
-    loaded: Option<(TipoModel, LlamaModel)>,
+    loaded: Option<(TipoFile, LlamaModel)>,
     backend: LlamaBackend,
 }
 
@@ -61,25 +74,24 @@ pub struct DownloadProgress {
 }
 
 #[tauri::command]
-pub fn tipo_model_downloaded(app: AppHandle, model: TipoModel) -> Result<bool, String> {
-    Ok(model.path(&app)?.exists())
+pub fn tipo_model_downloaded(app: AppHandle, file: TipoFile) -> Result<bool, String> {
+    Ok(file.path(&app)?.exists())
 }
 
 #[tauri::command]
-pub async fn tipo_download_model(app: AppHandle, model: TipoModel, on_progress: Channel<DownloadProgress>) -> Result<(), String> {
-    let path = model.path(&app)?;
+pub async fn tipo_download_model(app: AppHandle, file: TipoFile, on_progress: Channel<DownloadProgress>) -> Result<(), String> {
+    let path = file.path(&app)?;
     // written under another name first so a cancelled download never looks finished
     let partial_path = path.with_extension("gguf.part");
     fs::create_dir_all(path.parent().expect("model path has a folder")).map_err(|error| error.to_string())?;
 
-    let url = format!("https://huggingface.co/KBlueLeaf/{0}/resolve/main/{0}-F16.gguf", model.name());
-    let mut response = reqwest::get(url).await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())?;
+    let mut response = reqwest::get(file.url()).await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())?;
     let total = response.content_length();
-    let mut file = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
+    let mut output = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
     let mut downloaded = 0;
     let mut last_reported = 0;
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        file.write_all(&chunk).map_err(|error| error.to_string())?;
+        output.write_all(&chunk).map_err(|error| error.to_string())?;
         downloaded += chunk.len() as u64;
         // every chunk would be thousands of messages, once per megabyte is plenty for a progress bar
         if downloaded - last_reported >= 1 << 20 {
@@ -87,27 +99,61 @@ pub async fn tipo_download_model(app: AppHandle, model: TipoModel, on_progress: 
             let _ = on_progress.send(DownloadProgress { downloaded, total });
         }
     }
-    file.flush().map_err(|error| error.to_string())?;
-    drop(file);
+    output.flush().map_err(|error| error.to_string())?;
+    drop(output);
     fs::rename(&partial_path, &path).map_err(|error| error.to_string())?;
     let _ = on_progress.send(DownloadProgress { downloaded, total });
     Ok(())
 }
 
-// returns each candidate's raw text, which continues the prompt's tag list and may add lines like "characters: ..."
+// a file that's loaded is unloaded first, so it isn't in use
 #[tauri::command]
-pub async fn tipo_generate(app: AppHandle, model: TipoModel, prompt: String, count: u32, seed: Option<u32>) -> Result<Vec<String>, String> {
-    let path = model.path(&app)?;
+pub async fn tipo_delete_model(app: AppHandle, file: TipoFile) -> Result<(), String> {
+    let path = file.path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<TipoState> = app.state();
         let mut llama = state.0.lock().map_err(|error| error.to_string())?;
-        generate(&mut llama, model, path, &prompt, count.clamp(1, MAX_CANDIDATES), seed)
+        if let Some(llama) = llama.as_mut() {
+            if llama.loaded.as_ref().is_some_and(|(loaded_file, _)| *loaded_file == file) {
+                llama.loaded = None;
+            }
+        }
+        fs::remove_file(path).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-fn generate(llama: &mut Option<Llama>, model: TipoModel, path: PathBuf, prompt: &str, count: u32, seed: Option<u32>) -> Result<Vec<String>, String> {
+#[tauri::command]
+pub fn tipo_cancel(cancel: State<TipoCancel>) {
+    cancel.0.store(true, Ordering::Relaxed);
+}
+
+// returns each candidate's raw text, which continues the prompt's tag list and may add lines like "characters: ...".
+// a cancel ends it with the error CANCELLED
+#[tauri::command]
+pub async fn tipo_generate(app: AppHandle, file: TipoFile, prompt: String, count: u32, seed: Option<u32>) -> Result<Vec<String>, String> {
+    let path = file.path(&app)?;
+    app.state::<TipoCancel>().0.store(false, Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<TipoState> = app.state();
+        let cancel: State<TipoCancel> = app.state();
+        let mut llama = state.0.lock().map_err(|error| error.to_string())?;
+        generate(&mut llama, file, path, &prompt, count.clamp(1, MAX_CANDIDATES), seed, &cancel.0)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn generate(
+    llama: &mut Option<Llama>,
+    file: TipoFile,
+    path: PathBuf,
+    prompt: &str,
+    count: u32,
+    seed: Option<u32>,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
     if llama.is_none() {
         let mut backend = LlamaBackend::init().map_err(|error| error.to_string())?;
         backend.void_logs();
@@ -115,13 +161,13 @@ fn generate(llama: &mut Option<Llama>, model: TipoModel, path: PathBuf, prompt: 
     }
     let llama = llama.as_mut().expect("initialised above");
 
-    if llama.loaded.as_ref().map(|(loaded_model, _)| *loaded_model) != Some(model) {
-        // free the other model first so both are never in memory together
+    if llama.loaded.as_ref().map(|(loaded_file, _)| *loaded_file) != Some(file) {
+        // free the other size first so both are never in memory together
         llama.loaded = None;
         // every layer goes on the GPU when the Vulkan backend finds one, otherwise llama.cpp keeps them on the CPU
         let params = LlamaModelParams::default().with_n_gpu_layers(1000);
         let loaded = LlamaModel::load_from_file(&llama.backend, path, &params).map_err(|error| error.to_string())?;
-        llama.loaded = Some((model, loaded));
+        llama.loaded = Some((file, loaded));
     }
     let (_, loaded) = llama.loaded.as_ref().expect("loaded above");
     let vocab = loaded.vocab();
@@ -145,17 +191,11 @@ fn generate(llama: &mut Option<Llama>, model: TipoModel, path: PathBuf, prompt: 
     }
     context.decode(&mut batch).map_err(|error| error.to_string())?;
 
-    // KGen's sampling settings, with llama-cpp-python's defaults for the penalty window and min_p
+    // the model card's sampling settings
     let mut samplers: Vec<LlamaSampler> = (0..count)
         .map(|sequence| {
-            LlamaSampler::chain_simple([
-                LlamaSampler::penalties(vocab.n_tokens(), 64, 1.17, 0.0, 0.0),
-                LlamaSampler::top_k(45),
-                LlamaSampler::top_p(0.95, 1),
-                LlamaSampler::min_p(0.05, 1),
-                LlamaSampler::temp(0.5),
-                LlamaSampler::dist(seed.map_or(RANDOM_SEED, |seed| seed.wrapping_add(sequence))),
-            ])
+            let seed = seed.map_or(RANDOM_SEED, |seed| seed.wrapping_add(sequence));
+            LlamaSampler::chain_simple([LlamaSampler::min_p(0.1, 1), LlamaSampler::temp(1.0), LlamaSampler::dist(seed)])
         })
         .collect();
 
@@ -164,6 +204,9 @@ fn generate(llama: &mut Option<Llama>, model: TipoModel, path: PathBuf, prompt: 
     let mut logits_index: Vec<Option<i32>> = vec![Some(batch.n_tokens() - 1); sequence_count];
     let mut position = prompt_tokens.len() as i32;
     for _ in 0..MAX_NEW_TOKENS {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.to_string());
+        }
         batch.clear();
         for sequence in 0..sequence_count {
             let Some(index) = logits_index[sequence] else { continue };
@@ -193,3 +236,5 @@ fn generate(llama: &mut Option<Llama>, model: TipoModel, path: PathBuf, prompt: 
         })
         .collect())
 }
+
+

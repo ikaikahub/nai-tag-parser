@@ -46,15 +46,18 @@ export async function saveGeneration(
         await db.execute(`INSERT INTO generation_tag (generation_id, tag_id) VALUES ${rows}`, [generationId, ...tagIds]);
     }
 
+    // in the order the images were given
+    const imageIds: number[] = [];
     for (const image of images) {
         const row = await db.execute('INSERT INTO images (relative_path, seed) VALUES ($1, $2)', [image.path, image.seed]);
         await db.execute('INSERT INTO generation_image (generation_id, image_id) VALUES ($1, $2)', [
             generationId,
             row.lastInsertId!,
         ]);
+        imageIds.push(row.lastInsertId!);
     }
 
-    return generationId;
+    return { generationId, imageIds };
 }
 
 export type SearchResult = {

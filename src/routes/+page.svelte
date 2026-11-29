@@ -11,35 +11,28 @@
   import { addNewestHistory, history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
   import { onMount, tick } from 'svelte';
   import { page } from '$app/state';
-  import { goto, replaceState } from '$app/navigation';
   import { MediaQuery } from 'svelte/reactivity';
   import ImageSettings from '$lib/components/ImageSettings.svelte';
   import ModelBar from '$lib/components/ModelBar.svelte';
-  import SelectMenu from '$lib/components/SelectMenu.svelte';
   import PromptPreview from '$lib/components/PromptPreview.svelte';
-  import PromptGenerator from '$lib/components/PromptGenerator.svelte';
-  import HistorySearch from '$lib/components/HistorySearch.svelte';
   import { settings } from '$lib/state/settings.svelte';
-  import { comfyPasses, restoreGenerationSettings, runGeneration, timingModel } from '$lib/generation';
-  import { getGenerationDetails } from '$lib/db/generations';
-  import type { RestoreMode } from '$lib/state/favourites.svelte';
+  import { comfyPasses, runGeneration, timingModel } from '$lib/generation';
+  import { registerMainPage } from '$lib/state/mainPage.svelte';
   import { estimateGenerationSeconds } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
-  import { maxSamples, qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, resetParams, switchLora, switchModel } from '$lib/state/generate.svelte';
+  import { maxSamples, type Resolution } from '$lib/presets';
+  import { generationSettings, prompt, resetModelSettings, switchLora, switchModel } from '$lib/state/generate.svelte';
+  import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel } from '$lib/comfy';
   import { refreshComfyOptions } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
   let previewOpen = $state(false);
-  let generatorOpen = $state(false);
-  let searchOpen = $state(false);
   let promptEditor = $state<PromptEditor>();
   let selection = $state({ start: 0, end: 0 });
 
-  const ucPresets = $derived(UC_PRESETS[generationSettings.model] ?? []);
 
   const model = $derived(resolveModel(generationSettings.model, generationSettings.effort));
   const medium = $derived(model !== generationSettings.model);
@@ -132,12 +125,9 @@
 
   onMount(() => {
     if (!isDesktop.current) settings.historyOpen = false;
-    // the favourites page's Go to image comes back here with the entry to scroll to
-    const entry = page.url.searchParams.get('entry');
-    if (entry) {
-      replaceState('/', {});
-      goToEntry(Number(entry));
-    } else if (!history.items.length) loadMoreHistory();
+    if (!history.items.length) loadMoreHistory();
+    // the Prompts and History tabs put prompts in the box through this, so Ctrl+Z can undo them
+    return registerMainPage({ overwrite: (text) => promptEditor?.overwrite(text), goToEntry });
   });
 
   let feed = $state<HTMLElement>();
@@ -204,12 +194,7 @@
     scrollFeedTo(target.getBoundingClientRect()[edge] - feed.getBoundingClientRect()[edge] + feed[feedAxis.start]);
   }
 
-  // a search result can be older than what's loaded, so history pages load until it shows up
-  async function useFromHistory(text: string, generationId: number, mode: RestoreMode) {
-    promptEditor?.overwrite(text);
-    if (mode !== 'text') restoreGenerationSettings((await getGenerationDetails(generationId)).record, mode === 'seed');
-  }
-
+  // an image picked on another tab can be older than what's loaded, so history pages load until it shows up
   async function goToEntry(id: number) {
     for (let attempt = 0; attempt < 500 && !history.done && !history.items.some((entry) => entry.id === id); attempt++) {
       if (history.loading) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -223,7 +208,35 @@
     const index = history.items.findIndex((entry) => entry.id === historySelection.entryId) + direction;
     const next = history.items[index];
     if (next) scrollToEntry(next.id);
+    // above the first entry is the generation in progress
+    else if (index < 0 && pending) scrollFeedTo(0);
     if (index >= history.items.length - 5) loadMoreHistory();
+  }
+
+  // how far the wheel has to turn for one image, a mouse notch is about 100 and a touchpad sends many small ones
+  const WHEEL_STEP = 50;
+
+  // on PC the wheel steps one image per turn with the same animation as the arrow keys. left to the browser, scroll
+  // snapping only moves once the wheel stops, which looks like a jump, a pause and a slide when Windows' smooth
+  // scrolling is off. a touchpad's momentum after a step is let go, so one flick is one image
+  function stepOnWheel(element: HTMLElement) {
+    let turned = 0;
+    let steppedAt = 0;
+    const onwheel = (e: WheelEvent) => {
+      // Ctrl+wheel zooms the image
+      if (!isDesktop.current || e.ctrlKey) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now - steppedAt < ANIMATION_MS * 2) return;
+      turned += e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 40 : e.deltaY;
+      if (Math.abs(turned) < WHEEL_STEP) return;
+      stepHistory(turned > 0 ? 1 : -1);
+      turned = 0;
+      steppedAt = now;
+    };
+    // passive: false so the browser's own scrolling can be stopped, which Svelte's handlers can't set
+    element.addEventListener('wheel', onwheel, { passive: false });
+    return () => element.removeEventListener('wheel', onwheel);
   }
 
 
@@ -317,26 +330,9 @@
     <PromptEditor bind:this={promptEditor} bind:value={prompt.text} bind:selection placeholder="Tags" />
 
     <div class="flex items-center gap-1">
-      <SelectMenu
-        bind:value={generationSettings.quality}
-        options={[
-          { value: 'standard', label: 'Quality: Standard' },
-          { value: 'none', label: 'Quality: None' },
-        ]}
-        buttonClass="btn-ghost btn-xs"
-        title={generationSettings.quality === 'standard' ? qualityTags(generationSettings.model) : 'No quality tags'}
-      />
-      <SelectMenu
-        bind:value={generationSettings.ucPreset}
-        options={ucPresets.map((preset) => ({ value: preset.id, label: `UC: ${preset.label}` }))}
-        buttonClass="btn-ghost btn-xs"
-        title={ucPresets.find((preset) => preset.id === generationSettings.ucPreset)?.tags || 'No UC preset tags'}
-      />
-      <button class="btn btn-ghost btn-xs btn-square ml-auto" title="Generate a prompt" onclick={() => (generatorOpen = true)}>
-        🍆
-      </button>
+      <PresetMenus model={generationSettings.model} bind:quality={generationSettings.quality} bind:ucPreset={generationSettings.ucPreset} />
       <button
-        class="cursor-pointer text-xs underline decoration-dotted opacity-50 hover:opacity-80"
+        class="ml-auto cursor-pointer text-xs underline decoration-dotted opacity-50 hover:opacity-80"
         onclick={() => (previewOpen = true)}
       >
         show full prompt
@@ -354,7 +350,7 @@
       {medium}
       {comfy}
       lastSeed={history.items[0]?.images[0]?.seed}
-      onreset={resetParams}
+      onreset={resetModelSettings}
     />
     {#snippet footer()}
       <div class="flex gap-2">
@@ -392,6 +388,7 @@
             isDesktop.current ? 'snap-y flex-col gap-[10dvh] overflow-y-auto' : 'snap-x gap-4 overflow-x-auto',
           ]}
           onscroll={onFeedScroll}
+          {@attach stepOnWheel}
         >
           {#if pending}
             <div class="h-full w-full shrink-0 snap-start snap-always">
@@ -435,8 +432,6 @@
       >
         🕘
       </CollapseTab>
-      <CollapseTab side="left" class="mt-9" title="Search history" onclick={() => (searchOpen = true)}>🔍</CollapseTab>
-      <CollapseTab side="left" class="mt-18" title="Favourites" onclick={() => goto('/favourites')}>💖</CollapseTab>
       {#if settings.historyOpen}
         <div class="h-full" transition:slide={{ axis: 'x', duration: ANIMATION_MS }}>
           <HistoryPanel onselect={scrollToEntry} />
@@ -447,5 +442,3 @@
 </div>
 
 <PromptPreview bind:open={previewOpen} />
-<PromptGenerator bind:open={generatorOpen} onapply={(text) => promptEditor?.overwrite(text)} />
-<HistorySearch bind:open={searchOpen} onuse={useFromHistory} ongoto={goToEntry} />

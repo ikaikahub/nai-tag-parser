@@ -2,12 +2,12 @@ import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel } from '$lib/napi';
 import { addEasyCache, addLoras, ANIMA_MODELS, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
 import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
-import { qualityTags, UC_PRESETS, type Resolution } from '$lib/presets';
+import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
 import { buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { joinTags, parseTags } from '$lib/tags';
-import { generationSettings, modelSettingsFor, prompt, switchLora, switchModel } from '$lib/state/generate.svelte';
+import { generationSettings, prompt, setupFor, switchLora, switchModel, type GenerationSetup } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
-import { recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
+import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
 const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
 
@@ -16,6 +16,19 @@ export const timingModel = (model: string, effort: 'high' | 'medium') => (animaM
 
 // ComfyUI skips the negative prompt's pass when CFG is exactly 1
 export const comfyPasses = (cfg: number) => (cfg === 1 ? 1 : 2);
+
+// how long a generation with this setup should take, null until its model has been timed. medium effort always runs
+// with its own steps
+export function estimateSetupSeconds(setup: GenerationSetup, size: Resolution, samples: number) {
+  const anima = !!animaModel(setup.model);
+  const medium = !anima && resolveModel(setup.model, setup.effort) !== setup.model;
+  return estimateGenerationSeconds(timingModel(setup.model, setup.effort), {
+    steps: medium ? MEDIUM_PARAMS.steps : setup.params.steps,
+    ...size,
+    samples,
+    passes: anima ? comfyPasses(setup.params.scale) : 1,
+  });
+}
 
 function workOf(record: GenerationRecord): GenerationWork {
   if (isComfyRecord(record)) {
@@ -33,27 +46,29 @@ function workOf(record: GenerationRecord): GenerationWork {
   return { steps, width, height, samples: n_samples, passes: 1 };
 }
 
-// the prompt generator's previews pass their own prompt, size and model, anything left out follows the main settings
+// the prompt generator's previews pass their own prompt, size and setup, anything left out follows the sidebar
 export type GenerationOptions = {
   readonly promptText?: string;
   readonly size?: Resolution;
   readonly samples?: number;
-  readonly model?: string;
-  readonly effort?: 'high' | 'medium';
+  readonly setup?: GenerationSetup;
   // a promise for generations queued together before the first one has a history entry
   readonly groupId?: number | null | Promise<number | null>;
 };
+
+// NovelAI reads artists as artist:name, the prompts here write them the Anima way as @name. a tag only counts
+// when a letter or digit follows the @, so emoticon tags like @_@ stay as they are
+const novelAiArtists = (text: string) => text.replace(/(^|,\s*|\n\s*)@(?=[\p{L}\p{N}])/gu, '$1artist:');
 
 export function buildGeneration({
   promptText = prompt.text,
   size = generationSettings.size,
   samples = generationSettings.samples,
-  model: baseModel = generationSettings.model,
-  effort = generationSettings.effort,
+  setup = setupFor(generationSettings.model),
 }: GenerationOptions = {}): GenerationRecord {
-  const { params, ucPreset: ucPresetId, lora, loraStrength } = modelSettingsFor(baseModel);
-  const ucPreset = UC_PRESETS[baseModel]?.find((preset) => preset.id === ucPresetId);
-  const quality = generationSettings.quality === 'standard' ? qualityTags(baseModel) : '';
+  const { model: baseModel, effort, mode, params, lora, loraStrength } = setup;
+  const ucPreset = findPreset(ucPresets(baseModel), setup.ucPreset);
+  const quality = findPreset(qualityPresets(baseModel), setup.quality)?.tags ?? '';
   const seed = params.seed ?? Math.floor(Math.random() * 2 ** 32);
 
   const anima = animaModel(baseModel);
@@ -81,13 +96,13 @@ export function buildGeneration({
     };
   }
 
-  const built = buildPrompt(promptText);
+  const built = buildPrompt(novelAiArtists(promptText));
   const model = resolveModel(baseModel, effort);
   return buildRequest({
     ...params,
     ...(model !== baseModel ? MEDIUM_PARAMS : {}),
     model,
-    prompt: joinTags(MODES[generationSettings.mode].prefix, built.base, quality),
+    prompt: joinTags(MODES[mode].prefix, built.base, quality),
     undesired: joinTags(ucPreset?.tags ?? '', built.undesired),
     characters: built.characters,
     ...size,
@@ -183,7 +198,8 @@ export type GenerationListeners = ComfyListeners;
 
 export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
   const promptText = options.promptText ?? prompt.text;
-  const record = buildGeneration(options);
+  const setup = options.setup ?? setupFor(generationSettings.model);
+  const record = buildGeneration({ ...options, setup });
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 
@@ -232,7 +248,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     const stepMs = firstStepAt !== null && lastStep > 1 ? (lastStepAt - firstStepAt) / (lastStep - 1) : 0;
     const firstStepLoadingMs = firstStepAt !== null && stepMs > 0 ? Math.max(firstStepAt - samplingSince - 2 * stepMs, 0) : 0;
     recordGenerationTime(
-      timingModel(options.model ?? generationSettings.model, options.effort ?? generationSettings.effort),
+      timingModel(setup.model, setup.effort),
       workOf(record),
       (performance.now() - (runningSince ?? startedAt) - loadingMs - firstStepLoadingMs) / 1000,
     );
@@ -250,6 +266,6 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
 
   const built = buildPrompt(promptText);
   const tags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
-  const generationId = await saveGeneration(record, promptText, size, tags, saved, (await options.groupId) ?? null);
-  return { generationId, images: saved };
+  const { generationId, imageIds } = await saveGeneration(record, promptText, size, tags, saved, (await options.groupId) ?? null);
+  return { generationId, images: saved.map((image, index) => ({ ...image, id: imageIds[index] })) };
 }

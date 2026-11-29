@@ -15,7 +15,7 @@ const withSrc = async <T extends { relative_path: string }>(image: T) => ({ ...i
 
 const fileName = (path: string) => path.split('/').pop() ?? path;
 
-function pagedFeed<T>(fetchPage: (offset: number, limit: number) => Promise<T[]>) {
+export function pagedFeed<T>(fetchPage: (offset: number, limit: number) => Promise<T[]>) {
     const feed = $state({ items: [] as T[], loading: false, done: false });
 
     let version = 0;

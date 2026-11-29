@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import SliderField from './SliderField.svelte';
   import { ANIMA_SAMPLERS, ANIMA_SCHEDULERS } from '$lib/comfy';
@@ -28,18 +29,7 @@
   <div class="flex gap-2">
     <div class="flex min-w-0 flex-1 flex-col gap-1">
       <span class="text-sm font-semibold">Seed</span>
-      <div class="join">
-        <input class="input input-sm join-item w-full" type="number" name="seed" placeholder="Random" bind:value={params.seed} />
-        <button
-          type="button"
-          class={['btn btn-sm join-item', params.seed !== null && 'btn-active']}
-          title={params.seed !== null ? 'Back to a random seed' : "Use last generation's seed"}
-          disabled={params.seed === null && lastSeed === undefined}
-          onclick={() => (params.seed = params.seed !== null ? null : (lastSeed ?? null))}
-        >
-          🌱
-        </button>
-      </div>
+      <SeedField bind:seed={params.seed} {lastSeed} name="seed" />
     </div>
     {#if !medium}
       <div class="flex min-w-0 flex-1 flex-col gap-1">

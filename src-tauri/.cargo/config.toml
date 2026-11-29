@@ -5,5 +5,7 @@ linker = "rust-lld.exe"
 [env]
 # llama.cpp wraps its compiler in sccache/ccache when it finds one on PATH, and sccache breaks MSVC's shared .pdb files
 GGML_CCACHE = "OFF"
-# MSBuild runs the Vulkan shader tool's build steps out of order, Ninja doesn't (Windows only, needs ninja on PATH)
+# MSBuild runs the Vulkan shader tool's build steps out of order, Ninja doesn't (needs ninja on PATH)
 CMAKE_GENERATOR_x86_64-pc-windows-msvc = "Ninja"
+# CMake's default on a Windows machine is Visual Studio, which can't build for Android with the NDK
+CMAKE_GENERATOR_aarch64-linux-android = "Ninja"

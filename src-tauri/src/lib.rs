@@ -469,6 +469,20 @@ pub fn run() {
                     fetched_at INTEGER NOT NULL -- unix seconds
                 );",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 9,
+        description: "prompt_candidates",
+        sql: "-- the prompt generator's candidates, the tags are a column of their own so search can look inside them
+                CREATE TABLE prompt_candidates (
+                    id           INTEGER PRIMARY KEY,
+                    batch        INTEGER NOT NULL, -- the Generate or Regenerate press it came from
+                    tags_json    TEXT NOT NULL CHECK (json_valid(tags_json)),
+                    preview_json TEXT NULL CHECK (preview_json IS NULL OR json_valid(preview_json)),
+                    expanded     INTEGER NOT NULL DEFAULT 0 CHECK (expanded IN (0, 1)),
+                    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+                );",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default();
@@ -494,6 +508,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .manage(tipo::TipoState::default())
+        .manage(tipo::TipoCancel::default())
         .invoke_handler(tauri::generate_handler![
             greet,
             storage::storage_usage,
@@ -502,6 +517,8 @@ pub fn run() {
             tipo::tipo_model_downloaded,
             tipo::tipo_download_model,
             tipo::tipo_generate,
+            tipo::tipo_cancel,
+            tipo::tipo_delete_model,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

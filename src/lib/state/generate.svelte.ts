@@ -19,18 +19,26 @@ export type EasyCacheSettings = { enabled: boolean; reuseThreshold: number; star
 
 const EASY_CACHE_DEFAULTS: EasyCacheSettings = { enabled: false, reuseThreshold: 0.2, startPercent: 0.15, endPercent: 0.95 };
 
-type ModelSettings = { params: GenerationParams; ucPreset: string };
+// quality and ucPreset are preset ids, see qualityPresets and ucPresets
+type ModelSettings = { params: GenerationParams; quality: string; ucPreset: string };
 
 // the LoRA file picked for an Anima model, '' for none
 type LoraChoice = { lora: string; loraStrength: number };
 
 const NO_LORA: LoraChoice = { lora: '', loraStrength: 1 };
 
-// what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo
-function modelDefaults(model: string, lora = ''): ModelSettings {
+// everything one generation runs with, the sidebar's settings or the prompt generator's own for its previews
+export type GenerationSetup = ModelSettings & LoraChoice & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
+
+const isTurbo = (model: string, lora: string) => model === 'anima-turbo' || /turbo/i.test(lora);
+
+// what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo.
+// distilled Turbo already looks polished, quality and UC tags only push it further into the AI look
+export function modelDefaults(model: string, lora = ''): ModelSettings {
     const anima = animaModel(model);
     if (anima) {
         const turbo = /turbo/i.test(lora);
+        const presets = isTurbo(model, lora) ? 'none' : null;
         return {
             params: {
                 steps: turbo ? 8 : anima.steps,
@@ -42,7 +50,8 @@ function modelDefaults(model: string, lora = ''): ModelSettings {
                 scheduler: 'simple',
                 easyCache: { ...EASY_CACHE_DEFAULTS },
             },
-            ucPreset: 'recommended',
+            quality: presets ?? 'standard',
+            ucPreset: presets ?? 'recommended',
         };
     }
     return {
@@ -55,6 +64,7 @@ function modelDefaults(model: string, lora = ''): ModelSettings {
             scheduler: 'simple',
             easyCache: { ...EASY_CACHE_DEFAULTS },
         },
+        quality: 'standard',
         ucPreset: 'heavy',
     };
 }
@@ -63,7 +73,7 @@ export const generationSettings = await persisted('generation.json', {
     model: 'nai-diffusion-5-full',
     effort: 'high' as 'high' | 'medium',
     mode: 'anime' as 'anime' | 'furry',
-    quality: 'standard' as 'standard' | 'none',
+    quality: 'standard',
     ucPreset: 'heavy',
     size: { width: 832, height: 1216 },
     samples: 1,
@@ -82,24 +92,37 @@ generationSettings.params = withDefaultParams(generationSettings.model, generati
 // settings are kept per model and LoRA together, so the Turbo LoRA on Aesthetic remembers its own steps and CFG.
 // each model also remembers which LoRA it had
 const savedModelSettings = await persisted('model-settings.json', {
-    byModel: {} as Record<string, ModelSettings>,
+    // quality is missing from settings saved before it was kept per model
+    byModel: {} as Record<string, Omit<ModelSettings, 'quality'> & { quality?: string }>,
     loraByModel: {} as Record<string, LoraChoice>,
 });
 
 const settingsKey = (model: string, lora: string) => (lora ? `${model}|${lora}` : model);
 
+// settings saved before quality was per model take the model's default quality, and for Turbo its default UC too
+function savedSettings(model: string, lora: string): ModelSettings {
+    const defaults = modelDefaults(model, lora);
+    const saved = savedModelSettings.byModel[settingsKey(model, lora)];
+    if (!saved) return defaults;
+    const fromBefore = saved.quality === undefined;
+    return {
+        params: { ...defaults.params, ...saved.params },
+        quality: saved.quality ?? defaults.quality,
+        ucPreset: fromBefore && isTurbo(model, lora) ? defaults.ucPreset : saved.ucPreset,
+    };
+}
+
 function saveCurrent() {
     savedModelSettings.byModel[settingsKey(generationSettings.model, generationSettings.lora)] = {
         params: $state.snapshot(generationSettings.params),
+        quality: generationSettings.quality,
         ucPreset: generationSettings.ucPreset,
     };
     savedModelSettings.loraByModel[generationSettings.model] = { lora: generationSettings.lora, loraStrength: generationSettings.loraStrength };
 }
 
 function load(model: string, lora: LoraChoice) {
-    const defaults = modelDefaults(model, lora.lora);
-    const saved = savedModelSettings.byModel[settingsKey(model, lora.lora)] ?? defaults;
-    Object.assign(generationSettings, { model, ...lora, params: { ...defaults.params, ...saved.params }, ucPreset: saved.ucPreset });
+    Object.assign(generationSettings, { model, ...lora, ...savedSettings(model, lora.lora) });
 }
 
 export function switchModel(model: string) {
@@ -116,21 +139,31 @@ export function switchLora(lora: string) {
 }
 
 // back to what the model and LoRA start with, the seed is kept since it's picked per image rather than per model
-export function resetParams() {
-    const { params } = modelDefaults(generationSettings.model, generationSettings.lora);
-    generationSettings.params = { ...params, seed: generationSettings.params.seed };
+export function resetModelSettings() {
+    const { params, quality, ucPreset } = modelDefaults(generationSettings.model, generationSettings.lora);
+    Object.assign(generationSettings, { params: { ...params, seed: generationSettings.params.seed }, quality, ucPreset });
 }
 
-// the settings another model would generate with, for the prompt generator's previews
-export function modelSettingsFor(model: string): ModelSettings & LoraChoice {
-    if (model === generationSettings.model) {
-        const { params, ucPreset, lora, loraStrength } = generationSettings;
-        return { params, ucPreset, lora, loraStrength };
+// what a model would generate with: the sidebar's settings for its own model, otherwise what the model last had.
+// passing a LoRA picks that LoRA's saved settings instead of the LoRA the model last had
+export function setupFor(model: string, lora?: string): GenerationSetup {
+    const { effort, mode } = generationSettings;
+    if (model === generationSettings.model && (lora === undefined || lora === generationSettings.lora)) {
+        const { params, quality, ucPreset, lora: current, loraStrength } = $state.snapshot(generationSettings);
+        return { model, effort, mode, params, quality, ucPreset, lora: current, loraStrength };
     }
-    const lora = animaModel(model) ? (savedModelSettings.loraByModel[model] ?? NO_LORA) : NO_LORA;
-    const defaults = modelDefaults(model, lora.lora);
-    const saved = savedModelSettings.byModel[settingsKey(model, lora.lora)] ?? defaults;
-    return { ...saved, params: { ...defaults.params, ...saved.params }, ...lora };
+    const lastLora = savedModelSettings.loraByModel[model] ?? NO_LORA;
+    // NovelAI models have no LoRAs
+    const choice = !animaModel(model) ? NO_LORA : lora === undefined ? lastLora : { lora, loraStrength: lastLora.loraStrength };
+    return { model, effort, mode, ...savedSettings(model, choice.lora), ...choice };
+}
+
+// puts a whole setup into the sidebar, like the one a prompt generator preview ran with
+export function useSetup(setup: GenerationSetup, size: { width: number; height: number }, seed: number | null) {
+    switchModel(setup.model);
+    switchLora(setup.lora);
+    const { effort, mode, loraStrength, quality, ucPreset, params } = setup;
+    Object.assign(generationSettings, { effort, mode, loraStrength, quality, ucPreset, size: { ...size }, params: { ...params, seed } });
 }
 
 export const prompt = await persisted('prompt.json', { text: '' });

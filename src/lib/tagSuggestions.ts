@@ -128,7 +128,82 @@ function suggestFromDanbooru(query: string): Promise<TagSuggestion[]> {
   });
 }
 
+// the same tag written with spaces or underscores, in any case, is the same key
+export const tagKey = (tag: string) => tag.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
+
+const CATEGORY_BATCH_SIZE = 100;
+
+// Danbooru's category for each tag, fetched in one request per hundred tags that aren't cached yet, and cached like
+// the suggestions. a tag Danbooru doesn't have, like natural language, counts as general, and so does every
+// uncached tag when Danbooru can't be reached
+export async function tagCategories(tags: readonly string[]): Promise<Map<string, TagCategory>> {
+  const categories = new Map<string, TagCategory>();
+  const cacheKey = (key: string) => `category|${key}`;
+  let missing = [...new Set(tags.map(tagKey).filter(Boolean))].filter((key) => {
+    const remembered = memoryCache.get(cacheKey(key)) as TagCategory | undefined;
+    if (remembered) categories.set(key, remembered);
+    return !remembered;
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    const rows = await db.select<{ key: string; value_json: string }[]>(
+      'SELECT key, value_json FROM suggestion_cache WHERE key IN (SELECT value FROM json_each($1)) AND fetched_at >= $2',
+      [JSON.stringify(missing.map(cacheKey)), now - CACHE_MAX_AGE_SECONDS],
+    );
+    for (const row of rows) {
+      const category: TagCategory = JSON.parse(row.value_json);
+      const key = row.key.slice('category|'.length);
+      categories.set(key, category);
+      memoryCache.set(row.key, category);
+    }
+    missing = missing.filter((key) => !categories.has(key));
+  } catch (error) {
+    console.warn('[tag-categories] cache read failed', error);
+  }
+
+  for (let start = 0; start < missing.length; start += CATEGORY_BATCH_SIZE) {
+    const batch = missing.slice(start, start + CATEGORY_BATCH_SIZE);
+    const url = new URL('https://danbooru.donmai.us/tags.json');
+    url.searchParams.set('search[name_comma]', batch.map(toApiTag).join(','));
+    url.searchParams.set('only', 'name,category');
+    url.searchParams.set('limit', String(CATEGORY_BATCH_SIZE));
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`danbooru tags ${res.status}`);
+      const found = new Map(((await res.json()) as { name: string; category: number }[]).map((tag) => [tagKey(tag.name), danbooruCategory(tag.category)]));
+      for (const key of batch) {
+        const category = found.get(key) ?? 'tag';
+        categories.set(key, category);
+        memoryCache.set(cacheKey(key), category);
+        db.execute('INSERT OR REPLACE INTO suggestion_cache (key, value_json, fetched_at) VALUES ($1, $2, $3)', [
+          cacheKey(key),
+          JSON.stringify(category),
+          now,
+        ]).catch((error) => console.warn('[tag-categories] cache write failed', error));
+      }
+    } catch (error) {
+      console.warn('[tag-categories] Danbooru failed, treating the rest as general', error);
+      break;
+    }
+  }
+  return categories;
+}
+
 export const RELATED_TAG_TYPES = ['general', 'character', 'copyright', 'artist', 'meta'] as const;
+
+// a type button's category, Danbooru calls general tags plain tags
+export const typeCategory = (type: RelatedTagType): TagCategory => (type === 'general' ? 'tag' : type);
+
+// Danbooru's dark theme colours for each tag category, ratings aren't Danbooru tags and stay plain
+export const TAG_COLOURS: Readonly<Record<TagCategory, string | undefined>> = {
+  tag: '#009be6',
+  artist: '#ff8a8b',
+  copyright: '#c797ff',
+  character: '#35c64a',
+  meta: '#ead084',
+  rating: undefined,
+};
 export type RelatedTagType = (typeof RELATED_TAG_TYPES)[number];
 
 // how dbtagger ranks a tag against the searched one, every sort option is one of these

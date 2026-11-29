@@ -11,8 +11,26 @@
   import { generationSettings } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { page } from '$app/state';
+  import GeneratePage from './+page.svelte';
+  import PromptsPage from './prompts/+page.svelte';
+  import HistoryPage from './history/+page.svelte';
 
   let { children } = $props();
+
+  const TABS = [
+    { href: '/', label: 'Generate', emoji: '🖌️', component: GeneratePage },
+    { href: '/prompts', label: 'Prompts', emoji: '🍆', component: PromptsPage },
+    { href: '/history', label: 'History', emoji: '🖼️', component: HistoryPage },
+  ];
+
+  const openedTabs = new SvelteSet<string>();
+  const onTab = $derived(TABS.some((tab) => tab.href === page.route.id));
+
+  $effect(() => {
+    if (onTab) openedTabs.add(page.route.id!);
+  });
 
   let settingsOpen = $state(false);
   let helpOpen = $state(false);
@@ -91,8 +109,25 @@ more base tags
 
 <div class="flex h-dvh flex-col">
   <header class="flex h-10 shrink-0 items-center gap-4 border-b border-base-300 bg-base-200 px-3 md:h-12">
-    <div class="flex items-center gap-2 text-sm font-semibold">
-      <img src={asset('/favicon.png')} alt="" class="size-6" />Bocchi Tagger
+    <div class="flex h-full min-w-0 items-center gap-2 text-sm font-semibold">
+      <img src={asset('/favicon.png')} alt="" class="size-6" /><span class="max-md:hidden">Bocchi Tagger</span>
+      <nav class="flex h-full min-w-0 gap-1 font-normal">
+        {#each TABS as tab (tab.href)}
+          {@const active = page.route.id === tab.href}
+          <a
+            href={tab.href}
+            draggable="false"
+            title={tab.label}
+            aria-current={active ? 'page' : undefined}
+            class={[
+              'flex h-full shrink-0 items-center gap-1 border-b-2 px-1.5 text-xs whitespace-nowrap transition-colors md:gap-2 md:px-3 md:text-sm',
+              active ? 'border-primary text-primary' : 'border-transparent opacity-70 hover:opacity-100',
+            ]}
+          >
+            <span>{tab.emoji}</span><span class="max-sm:hidden">{tab.label}</span>
+          </a>
+        {/each}
+      </nav>
       <button class="btn btn-ghost btn-sm btn-square" title="Help" onclick={() => (helpOpen = true)}>❓</button>
     </div>
     {#if account.usage}
@@ -114,7 +149,17 @@ more base tags
   </header>
 
   <main class="relative min-h-0 min-w-0 flex-1">
-    {@render children()}
+    <!-- a tab's page stays mounted once it's been opened, hidden while another tab shows, so it keeps what was going on -->
+    {#each TABS as tab (tab.href)}
+      {#if openedTabs.has(tab.href) || page.route.id === tab.href}
+        <div class={['absolute inset-0', page.route.id !== tab.href && 'invisible']} inert={page.route.id !== tab.href}>
+          <tab.component />
+        </div>
+      {/if}
+    {/each}
+    {#if !onTab}
+      {@render children()}
+    {/if}
   </main>
 </div>
 
@@ -183,6 +228,40 @@ more base tags
         qwen_image_vae in vae.
       </span>
     </label>
+
+    {#snippet presetList(title: string, presets: string[])}
+      <div class="flex flex-col gap-1">
+        <span class="text-xs opacity-60">{title}</span>
+        <form
+          class="join w-full"
+          onsubmit={(event) => {
+            event.preventDefault();
+            const field = event.currentTarget.elements.namedItem('preset') as HTMLInputElement;
+            const tags = field.value.trim();
+            if (tags && !presets.includes(tags)) presets.push(tags);
+            field.value = '';
+          }}
+        >
+          <input class="input input-sm join-item w-full" name="preset" autocomplete="off" placeholder="tags, separated by commas" />
+          <button class="btn btn-sm join-item" title="Add preset">➕</button>
+        </form>
+        {#each presets as tags, index (tags)}
+          <div class="flex items-center gap-2 rounded-box bg-base-200 px-2 py-1 text-sm">
+            <span class="min-w-0 flex-1 break-words">{tags}</span>
+            <button class="btn btn-ghost btn-xs btn-square" title="Delete preset" onclick={() => presets.splice(index, 1)}>🗑️</button>
+          </div>
+        {/each}
+      </div>
+    {/snippet}
+
+    <div class="flex flex-col gap-2">
+      <span class="text-sm">🏷️ Custom presets</span>
+      <span class="text-xs opacity-60">Picked from the Quality and UC menus after the built-in presets</span>
+      {@render presetList('NovelAI quality', settings.customPresets.novelai.quality)}
+      {@render presetList('NovelAI UC', settings.customPresets.novelai.uc)}
+      {@render presetList('Anima quality', settings.customPresets.comfyui.quality)}
+      {@render presetList('Anima UC', settings.customPresets.comfyui.uc)}
+    </div>
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">💾 Backup</span>

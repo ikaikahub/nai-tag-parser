@@ -2,29 +2,13 @@
   import { untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import SelectMenu from './SelectMenu.svelte';
+  import TagTypeToggles from './TagTypeToggles.svelte';
   import { RELATED_TAG_SORTS, settings, type RelatedTagSort } from '$lib/state/settings.svelte';
-  import { RELATED_TAG_TYPES, suggestRelatedTags, type RelatedTag, type RelatedTagType, type TagCategory } from '$lib/tagSuggestions';
+  import { suggestRelatedTags, TAG_COLOURS, type RelatedTag, type RelatedTagType } from '$lib/tagSuggestions';
 
   let { visible, initialQuery }: { visible: boolean; initialQuery: string } = $props();
 
   const SEARCH_DELAY_MS = 300;
-  const TYPE_LABELS: Record<RelatedTagType, string> = {
-    general: 'General',
-    character: 'Character',
-    copyright: 'Copyright',
-    artist: 'Artist',
-    meta: 'Meta',
-  };
-  // the same colours dbtagger uses for each tag type
-  const TYPE_COLOURS: Record<TagCategory, { button: string; text: string }> = {
-    tag: { button: 'btn-success', text: 'text-success' },
-    character: { button: 'btn-error', text: 'text-error' },
-    copyright: { button: 'btn-info', text: 'text-info' },
-    artist: { button: 'btn-warning', text: 'text-warning' },
-    meta: { button: 'btn-neutral', text: '' },
-    rating: { button: 'btn-neutral', text: '' },
-  };
-  const typeCategory = (type: RelatedTagType): TagCategory => (type === 'general' ? 'tag' : type);
   const SCORE_LABELS: Record<RelatedTagSort, string> = {
     balance: 'Balance',
     focus: 'Focus',
@@ -87,10 +71,6 @@
     return () => clearTimeout(timer);
   });
 
-  function toggleType(type: RelatedTagType) {
-    types = types.includes(type) ? types.filter((selected) => selected !== type) : [...types, type];
-  }
-
   function formatScore(sort: RelatedTagSort, value: number) {
     if (sort === 'common') return value.toLocaleString();
     // affinity and novelty are lift, how many times more often the tags meet than chance
@@ -127,18 +107,7 @@
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">Types</span>
-      <div class="flex flex-wrap gap-1">
-        {#each RELATED_TAG_TYPES as type (type)}
-          {@const selected = types.includes(type)}
-          <button
-            class={['btn btn-xs', selected && ['btn-soft', TYPE_COLOURS[typeCategory(type)].button]]}
-            aria-pressed={selected}
-            onclick={() => toggleType(type)}
-          >
-            {selected ? '✓ ' : ''}{TYPE_LABELS[type]}
-          </button>
-        {/each}
-      </div>
+      <TagTypeToggles bind:types />
     </div>
 
     <div class="flex flex-col gap-1">
@@ -178,7 +147,7 @@
           title={statsTooltip(tag)}
           onclick={() => copy(promptTag(tag), tag.value)}
         >
-          <span class={['truncate', TYPE_COLOURS[tag.category].text]}>{copiedKey === tag.value ? '✅ Copied' : tag.label}</span>
+          <span class="truncate" style:color={TAG_COLOURS[tag.category]}>{copiedKey === tag.value ? '✅ Copied' : tag.label}</span>
           <span class="text-right tabular-nums opacity-70">{tag.postCount.toLocaleString()}</span>
           <span class="opacity-70">{tag.category === 'tag' ? 'general' : tag.category}</span>
           <span class="text-right tabular-nums">{formatScore(settings.relatedTagSort, tag.scores[settings.relatedTagSort])}</span>
