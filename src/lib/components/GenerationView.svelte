@@ -3,8 +3,10 @@
   import type { Resolution } from '$lib/presets';
   import { settings } from '$lib/state/settings.svelte';
   import { saveImage } from '$lib/images';
+  import { toggleFavourite } from '$lib/db/images';
 
-  type Image = { id: number; src: string | null; fileName?: string; relative_path?: string };
+  // saved images have a favourite flag, the previews of a generation in progress don't
+  type Image = { id: number; src: string | null; fileName?: string; relative_path?: string; favourite?: 0 | 1 };
   type Box = { left: number; top: number; width: number; height: number };
 
   let { images, size, pending = false }: { images: Image[]; size: Resolution; pending?: boolean } = $props();
@@ -104,16 +106,30 @@
             onzoomstart={() => images.length > 1 && (focusedId = image.id)}
           />
         </div>
-        <button
-          class={[
-            'absolute right-2 bottom-2 z-10 text-lg leading-none transition-opacity',
-            showsOne ? 'opacity-80' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-80',
-          ]}
-          title="Download"
-          onclick={() => image.relative_path && image.fileName && saveImage(image.relative_path, image.fileName)}
-        >
-          💾
-        </button>
+        <div class="absolute right-2 bottom-2 z-10 flex gap-2 text-lg leading-none">
+          {#if image.favourite !== undefined}
+            <!-- a favourite's heart always shows, so favourites stand out in a batch -->
+            <button
+              class={[
+                'transition-opacity',
+                image.favourite
+                  ? 'opacity-100'
+                  : ['grayscale', showsOne ? 'opacity-60' : 'opacity-0 group-hover:opacity-60 focus-visible:opacity-60'],
+              ]}
+              title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
+              onclick={() => toggleFavourite(image as Image & { favourite: 0 | 1 })}
+            >
+              💖
+            </button>
+          {/if}
+          <button
+            class={['transition-opacity', showsOne ? 'opacity-80' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-80']}
+            title="Download"
+            onclick={() => image.relative_path && image.fileName && saveImage(image.relative_path, image.fileName)}
+          >
+            💾
+          </button>
+        </div>
       {/if}
     </div>
   {/each}

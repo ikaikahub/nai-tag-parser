@@ -3,8 +3,10 @@
   import { tick, untrack } from 'svelte';
   import Modal from './Modal.svelte';
   import PromptText from './PromptText.svelte';
+  import ResolutionPicker from './ResolutionPicker.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagSuggester from './TagSuggester.svelte';
+  import { animaModel } from '$lib/comfy';
   import { runGeneration } from '$lib/generation';
   import { imageUrl } from '$lib/images';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
@@ -50,11 +52,6 @@
     { value: 'long', label: 'Long' },
     { value: 'very_long', label: 'Very long' },
   ] as const;
-  const ORIENTATIONS: readonly { readonly id: Orientation; readonly label: string }[] = [
-    { id: 'landscape', label: 'H' },
-    { id: 'portrait', label: 'V' },
-    { id: 'square', label: 'S' },
-  ];
   // previews are quick checks of each candidate, so only the fast models are offered
   const PREVIEW_MODELS = [
     { value: 'none', label: 'None', model: null, effort: 'high' },
@@ -82,7 +79,8 @@
   let characters = $state('');
   let copyrights = $state('');
   let artist = $state('');
-  let orientation = $state<Orientation>('portrait');
+  // the previews' size, its aspect ratio also tells TIPO the shape of the picture
+  let previewSize = $state<Resolution>({ ...RESOLUTIONS.Small.portrait! });
   let length = $state<(typeof LENGTHS)[number]['value']>('long');
   let count = $state(4);
   let seed = $state<number | null>(null);
@@ -100,7 +98,6 @@
   let previewQueue = Promise.resolve();
 
   const modelLabel = $derived(TIPO_MODELS.find((model) => model.value === settings.tipoModel)?.label ?? settings.tipoModel);
-  const previewSize = $derived(RESOLUTIONS.Normal[orientation]!);
 
   // the first time the window opens it starts from the current prompt and image size, after that it keeps what was left
   let prefilled = false;
@@ -112,8 +109,10 @@
       prefilled = true;
       const built = buildPrompt(prompt.text);
       tags = formatTags(parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt))));
+      // previews start small for speed, in the same shape as the main image
       const { width, height } = generationSettings.size;
-      orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
+      const orientation: Orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
+      previewSize = { ...RESOLUTIONS.Small[orientation]! };
       suggestQuery = tagNearCursor();
     });
   });
@@ -179,29 +178,52 @@
     return [formatTags(baseTags), ...characterBlocks].join('\n\n');
   }
 
-  // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history
+  // one request per image keeps each one free on NovelAI Opus, and the batch shows as one entry in history.
+  // NovelAI only takes one request at a time so its previews go one by one. ComfyUI queues them itself, so all of
+  // them are sent at once and the GPU never waits between them
   async function generatePreviews(batch: Candidate[]) {
-    let groupId: number | null = null;
+    // the first preview's history entry, which the rest of the batch joins once it's saved
+    let groupId: Promise<number | null> | null = null;
+    const queued: Promise<void>[] = [];
     for (const candidate of batch) {
-      if (!candidate.preview) continue;
-      try {
-        const { generationId, images } = await runGeneration({}, {
-          promptText: candidate.text,
-          size: candidate.preview.size,
-          samples: 1,
-          model: candidate.preview.model,
-          effort: candidate.preview.effort,
-          groupId,
-        });
-        groupId ??= generationId;
-        candidate.preview.src = await imageUrl(images[0].path);
-        refreshHistory();
-      } catch (previewError) {
-        candidate.preview.failed = true;
-        error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
-      }
+      const preview = candidate.preview;
+      if (!preview) continue;
+      const run = runGeneration({}, {
+        promptText: candidate.text,
+        size: preview.size,
+        samples: 1,
+        model: preview.model,
+        effort: preview.effort,
+        groupId,
+      });
+      groupId ??= run.then(
+        ({ generationId }) => generationId,
+        () => null,
+      );
+      const shown = run.then(
+        async ({ images }) => {
+          preview.src = await imageUrl(images[0].path);
+          refreshHistory();
+        },
+        (previewError) => {
+          preview.failed = true;
+          error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
+        },
+      );
+      if (animaModel(preview.model)) queued.push(shown);
+      else await shown;
     }
+    await Promise.all(queued);
     refreshAccount();
+  }
+
+  const canGenerate = $derived(!!downloaded && !generating && count >= 1);
+
+  function generateOnEnter(event: KeyboardEvent) {
+    const isField = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement;
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !isField) return;
+    event.preventDefault();
+    if (canGenerate) generate();
   }
 
   async function generate() {
@@ -209,8 +231,8 @@
     error = '';
     try {
       const outputs = await invoke<string[]>('tipo_generate', { model: settings.tipoModel, prompt: tipoPrompt(), count, seed });
-      const size = { ...previewSize };
       const { model, effort } = PREVIEW_MODELS.find((option) => option.value === previewChoice)!;
+      const size = { ...previewSize };
       candidates = [
         ...outputs.map((output) => ({
           id: nextId++,
@@ -267,7 +289,8 @@
     <TagSuggester visible={open && mode === 'suggest'} initialQuery={suggestQuery} />
   </div>
   <div class={['flex flex-col gap-4 md:flex-row', mode !== 'generate' && 'hidden']}>
-    <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
+    <!-- Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
+    <div class="flex flex-col gap-3 md:w-80 md:shrink-0" onkeydown={generateOnEnter} role="presentation">
       <div class="flex flex-col gap-1">
         <span class="text-sm">Model</span>
         <SelectMenu bind:value={settings.tipoModel} options={TIPO_MODELS} buttonClass="btn-sm w-full" />
@@ -299,21 +322,6 @@
           <span class="text-sm">Artist</span>
           <input class="input input-sm w-full" bind:value={artist} />
         </label>
-        <div class="flex flex-col gap-1">
-          <span class="text-sm">Orientation</span>
-          <div class="join w-full">
-            {#each ORIENTATIONS as option (option.id)}
-              <button
-                class="btn btn-sm join-item flex-1"
-                class:btn-primary={orientation === option.id}
-                title={option.id}
-                onclick={() => (orientation = option.id)}
-              >
-                {option.label}
-              </button>
-            {/each}
-          </div>
-        </div>
         <label class="flex flex-col gap-1">
           <span class="text-sm">Candidates</span>
           <input class="input input-sm w-full" type="number" min="1" max="16" bind:value={count} />
@@ -323,6 +331,8 @@
           <input class="input input-sm w-full" type="number" bind:value={seed} placeholder="Random" />
         </label>
       </div>
+
+      <ResolutionPicker bind:size={() => previewSize, (size) => size && (previewSize = size)} />
 
       <div class="flex flex-col gap-1">
         <span class="text-sm">🖼️ Image previews</span>
@@ -342,7 +352,7 @@
           {/if}
         </div>
       {:else}
-        <button class="btn btn-primary" disabled={!downloaded || generating || count < 1} onclick={generate}>
+        <button class="btn btn-primary" disabled={!canGenerate} onclick={generate}>
           {generating ? 'Generating…' : `Generate ${count}`}
         </button>
       {/if}

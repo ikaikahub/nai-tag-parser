@@ -4,11 +4,16 @@ import { settings } from './settings.svelte';
 // the samplers and schedulers the ComfyUI server offers, loaded while an Anima model is picked
 export const comfyOptions = $state<ComfyOptions & { error: string }>({ models: [], samplers: [], schedulers: [], loras: [], error: '' });
 
+// bumped by each refresh, so an address typed halfway that fails slowly can't overwrite the newer answer
+let refreshVersion = 0;
+
 export async function refreshComfyOptions() {
+  const version = ++refreshVersion;
   try {
-    Object.assign(comfyOptions, await getComfyOptions(settings.comfyAddress, ANIMA_WORKFLOW, findNodes(ANIMA_WORKFLOW)), { error: '' });
+    const options = await getComfyOptions(settings.comfyAddress, ANIMA_WORKFLOW, findNodes(ANIMA_WORKFLOW));
+    if (version === refreshVersion) Object.assign(comfyOptions, options, { error: '' });
   } catch (e) {
-    comfyOptions.error = e instanceof Error ? e.message : String(e);
+    if (version === refreshVersion) comfyOptions.error = e instanceof Error ? e.message : String(e);
   }
 }
 

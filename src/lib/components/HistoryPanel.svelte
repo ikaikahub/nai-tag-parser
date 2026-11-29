@@ -29,6 +29,9 @@
       {#if entry.images.length > 1}
         <span class="badge badge-sm absolute right-0.5 bottom-0.5">x{entry.images.length}</span>
       {/if}
+      {#if entry.images.some((image) => image.favourite)}
+        <span class="absolute top-0.5 right-0.5 text-xs leading-none" title="Has a favourite">💖</span>
+      {/if}
     </button>
   {/each}
   {#if history.loading}

@@ -11,6 +11,7 @@
   import { addNewestHistory, history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
   import { onMount, tick } from 'svelte';
   import { page } from '$app/state';
+  import { goto, replaceState } from '$app/navigation';
   import { MediaQuery } from 'svelte/reactivity';
   import ImageSettings from '$lib/components/ImageSettings.svelte';
   import ModelBar from '$lib/components/ModelBar.svelte';
@@ -84,14 +85,15 @@
   let generationEstimate = $state<number | null>(null);
   let estimatedStepSeconds = $state<number | null>(null);
   let samplingSince = $state(0);
-  // time spent loading, which the estimate leaves out, so the bar and countdown wait while it happens
-  let loadingMs = $state(0);
+  // time spent loading or waiting behind other jobs, which the estimate leaves out, so the bar and countdown wait
+  let waitingMs = $state(0);
   let now = $state(0);
 
   // a model whose loader is cached can still have to move back onto the GPU, which happens inside the sampler
   // before its first step. a first step taking over two steps' time is that
-  const loading = $derived(
+  const waiting = $derived(
     !!stage?.startsWith('Loading') ||
+      stage === 'Waiting in queue' ||
       (stage === 'Sampling' &&
         stepProgress?.stage !== 'Sampling' &&
         estimatedStepSeconds !== null &&
@@ -102,13 +104,13 @@
     if (!generating) return;
     const timer = setInterval(() => {
       const time = performance.now();
-      if (loading) loadingMs += time - now;
+      if (waiting) waitingMs += time - now;
       now = time;
     }, 100);
     return () => clearInterval(timer);
   });
 
-  const elapsedSeconds = $derived((now - generationStart - loadingMs) / 1000);
+  const elapsedSeconds = $derived((now - generationStart - waitingMs) / 1000);
 
   // the bar moves smoothly with the time against the estimate, the same as the countdown, and stops short of
   // full so a slow run doesn't look finished. a model's first run has no estimate yet, so it follows the steps
@@ -117,9 +119,10 @@
     return stepProgress ? stepProgress.step / stepProgress.steps : null;
   });
 
-  // ComfyUI's current node and its step, then the estimate counting down, which waits while a model loads
+  // ComfyUI's current node and its step, then the estimate counting down, which waits while a model loads or the
+  // job waits in the queue
   const status = $derived.by(() => {
-    if (loading) return stage?.startsWith('Loading') ? stage : 'Loading model';
+    if (waiting) return stage === 'Sampling' ? 'Loading model' : stage;
     const steps = stepProgress && stepProgress.stage === stage ? `${stepProgress.step}/${stepProgress.steps}` : null;
     const remaining = generationEstimate === null ? null : generationEstimate - elapsedSeconds;
     const countdown = remaining === null ? null : remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
@@ -129,7 +132,12 @@
 
   onMount(() => {
     if (!isDesktop.current) settings.historyOpen = false;
-    if (!history.items.length) loadMoreHistory();
+    // the favourites page's Go to image comes back here with the entry to scroll to
+    const entry = page.url.searchParams.get('entry');
+    if (entry) {
+      replaceState('/', {});
+      goToEntry(Number(entry));
+    } else if (!history.items.length) loadMoreHistory();
   });
 
   let feed = $state<HTMLElement>();
@@ -237,7 +245,7 @@
     stage = null;
     generationEstimate = estimatedSeconds;
     estimatedStepSeconds = comfy && estimatedSeconds !== null ? estimatedSeconds / generationSettings.params.steps : null;
-    loadingMs = 0;
+    waitingMs = 0;
     generationStart = now = performance.now();
     tick().then(() => scrollFeedTo(0));
     const cancelled = (generationController = new AbortController()).signal;
@@ -428,6 +436,7 @@
         🕘
       </CollapseTab>
       <CollapseTab side="left" class="mt-9" title="Search history" onclick={() => (searchOpen = true)}>🔍</CollapseTab>
+      <CollapseTab side="left" class="mt-18" title="Favourites" onclick={() => goto('/favourites')}>💖</CollapseTab>
       {#if settings.historyOpen}
         <div class="h-full" transition:slide={{ axis: 'x', duration: ANIMATION_MS }}>
           <HistoryPanel onselect={scrollToEntry} />

@@ -40,7 +40,8 @@ export type GenerationOptions = {
   readonly samples?: number;
   readonly model?: string;
   readonly effort?: 'high' | 'medium';
-  readonly groupId?: number | null;
+  // a promise for generations queued together before the first one has a history entry
+  readonly groupId?: number | null | Promise<number | null>;
 };
 
 export function buildGeneration({
@@ -96,8 +97,9 @@ export function buildGeneration({
 }
 
 // puts back the settings a past generation ran with, for using its prompt again. its quality tags, UC preset and
-// furry mode were merged into the prompt it sent, so those stay as they are now
-export function restoreGenerationSettings(record: GenerationRecord, withSeed: boolean) {
+// furry mode were merged into the prompt it sent, so those stay as they are now. a single image of a NovelAI
+// batch has its own seed, which it passes in place of the batch's
+export function restoreGenerationSettings(record: GenerationRecord, withSeed: boolean, imageSeed?: number) {
   if (isComfyRecord(record)) {
     const { workflow } = record;
     const nodes = findNodes(workflow);
@@ -121,7 +123,7 @@ export function restoreGenerationSettings(record: GenerationRecord, withSeed: bo
       scale: sampler.cfg as number,
       sampler: sampler.sampler_name as string,
       scheduler: sampler.scheduler as string,
-      seed: withSeed ? (sampler.seed as number) : params.seed,
+      seed: withSeed ? (imageSeed ?? (sampler.seed as number)) : params.seed,
       easyCache: easyCacheNode
         ? {
             enabled: true,
@@ -149,7 +151,7 @@ export function restoreGenerationSettings(record: GenerationRecord, withSeed: bo
     scale: parameters.scale,
     // medium effort always runs with its own steps and sampler, so the high effort ones are kept
     ...(medium ? {} : { steps: parameters.steps, sampler: parameters.sampler, cfg_rescale: parameters.cfg_rescale }),
-    seed: withSeed ? parameters.seed : params.seed,
+    seed: withSeed ? (imageSeed ?? parameters.seed) : params.seed,
   };
 }
 
@@ -186,7 +188,9 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const startedAt = performance.now();
 
   let images: { bytes: Uint8Array; extension: string; seed: number }[];
-  // the estimate is the time of a run with everything loaded, so ComfyUI's loading is taken out of the timing
+  // the estimate is the time of a run with everything loaded, so ComfyUI's loading is taken out of the timing,
+  // and so is the wait behind other jobs in its queue, it starts once the first node runs
+  let runningSince: number | null = null;
   let loadingMs = 0;
   let loadingSince: number | null = null;
   let samplingSince = 0;
@@ -198,6 +202,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     const seed = record.workflow[ANIMA_NODES.sampler].inputs.seed as number;
     const onstage = (stage: string) => {
       const now = performance.now();
+      if (stage !== 'Waiting in queue') runningSince ??= now;
       if (loadingSince !== null) loadingMs += now - loadingSince;
       loadingSince = stage.startsWith('Loading') ? now : null;
       if (stage === 'Sampling') samplingSince = now;
@@ -229,7 +234,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     recordGenerationTime(
       timingModel(options.model ?? generationSettings.model, options.effort ?? generationSettings.effort),
       workOf(record),
-      (performance.now() - startedAt - loadingMs - firstStepLoadingMs) / 1000,
+      (performance.now() - (runningSince ?? startedAt) - loadingMs - firstStepLoadingMs) / 1000,
     );
   }
 
@@ -245,6 +250,6 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
 
   const built = buildPrompt(promptText);
   const tags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
-  const generationId = await saveGeneration(record, promptText, size, tags, saved, options.groupId ?? null);
+  const generationId = await saveGeneration(record, promptText, size, tags, saved, (await options.groupId) ?? null);
   return { generationId, images: saved };
 }
