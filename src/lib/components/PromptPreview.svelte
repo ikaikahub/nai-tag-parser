@@ -18,12 +18,14 @@
     return () => (current = false);
   });
 
-  const preview = $derived.by(() => {
-    if (!open) return null;
+  // kept while the window closes, so it fades out with its content instead of collapsing first
+  let preview = $state<{ blocks: ReturnType<typeof recordTexts>; error: string } | null>(null);
+  $effect(() => {
+    if (!open) return;
     try {
-      return { blocks: recordTexts(buildGeneration({ categories })), error: '' };
+      preview = { blocks: recordTexts(buildGeneration({ categories })), error: '' };
     } catch (e) {
-      return { blocks: [], error: e instanceof Error ? e.message : String(e) };
+      preview = { blocks: [], error: e instanceof Error ? e.message : String(e) };
     }
   });
 </script>

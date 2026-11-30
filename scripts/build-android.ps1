@@ -29,6 +29,9 @@ if (-not (Test-Path $adbPath)) {
   Write-Host 'adb not found, skipping install'
   exit 0
 }
+# adb's server keeps running after the build, and when adb devices starts it, it holds this script's output open,
+# so whatever is reading it never sees the build end. started here, it gets no handles from this script
+(Start-Process -FilePath $adbPath -ArgumentList 'start-server' -WindowStyle Hidden -PassThru).WaitForExit()
 $connectedDevices = & $adbPath devices | Select-String "`tdevice$"
 if (-not $connectedDevices) {
   Write-Host 'no device connected, skipping install'

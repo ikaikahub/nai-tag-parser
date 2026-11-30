@@ -11,8 +11,44 @@ export type usageRemaining = {
 }
 
 
+// a connection that drops mid-request never errors on its own, so requests give up once they hear nothing for a while
+const CONNECT_TIMEOUT_MS = 10_000;
+const ACCOUNT_TIMEOUT_MS = 15_000;
+// the plain endpoint is silent until the images are done, the streamed one sends a step every second or so
+const SILENT_GENERATION_MS = 180_000;
+const STREAM_STALL_MS = 30_000;
+const LOST_CONNECTION = 'Lost the connection to NovelAI, check your network';
+
+// fails what it watches once nothing has arrived for too long, each watched step that finishes resets the clock.
+// left running after the request is done it does nothing, its failure is caught and the abort has nothing to stop
+function stallGuard(timeoutMs: number) {
+  const controller = new AbortController();
+  let fail: (error: Error) => void = () => {};
+  const stalled = new Promise<never>((_, reject) => (fail = reject));
+  stalled.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reset = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      fail(new Error(LOST_CONNECTION));
+      controller.abort();
+    }, timeoutMs);
+  };
+  reset();
+  return {
+    signal: controller.signal,
+    watch: async <T>(step: Promise<T>) => {
+      const result = await Promise.race([step, stalled]);
+      reset();
+      return result;
+    },
+  };
+}
+
 export async function getAnlas(apiKey: string) {
   const res = await fetch(`${BASE_URL}/user/subscription`, {
+    connectTimeout: CONNECT_TIMEOUT_MS,
+    signal: AbortSignal.timeout(ACCOUNT_TIMEOUT_MS),
     method: 'GET',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -132,8 +168,10 @@ type StreamEvent = {
   message?: string;
 };
 
-async function postGenerate(apiKey: string, path: string, accept: string, body: unknown) {
-  const res = await fetch(`${BASE_URL}${path}`, {
+async function postGenerate(apiKey: string, path: string, accept: string, body: unknown, guard: ReturnType<typeof stallGuard>) {
+  const res = await guard.watch(fetch(`${BASE_URL}${path}`, {
+    connectTimeout: CONNECT_TIMEOUT_MS,
+    signal: guard.signal,
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -141,11 +179,11 @@ async function postGenerate(apiKey: string, path: string, accept: string, body: 
       Accept: accept,
     },
     body: JSON.stringify(body),
-  });
+  }));
 
   if (res.status === 401) throw new Error('Invalid API key');
   if (!res.ok) {
-    const error = await res.json().catch(() => null);
+    const error = await guard.watch(res.json()).catch(() => null);
     throw new Error(error?.message ?? `NovelAI error ${res.status}`);
   }
   return res;
@@ -158,20 +196,22 @@ export async function generateImages(
   onprogress?: (step: number, steps: number) => void,
 ): Promise<GeneratedImage[]> {
   if (!onpreview) {
-    const res = await postGenerate(apiKey, '/ai/generate-image', 'application/json', request);
-    const data: { images: GeneratedImage[] } = await res.json();
+    const guard = stallGuard(SILENT_GENERATION_MS);
+    const res = await postGenerate(apiKey, '/ai/generate-image', 'application/json', request, guard);
+    const data: { images: GeneratedImage[] } = await guard.watch(res.json());
     return data.images;
   }
 
+  const guard = stallGuard(STREAM_STALL_MS);
   const res = await postGenerate(apiKey, '/ai/generate-image-stream', 'text/event-stream', {
     ...request,
     parameters: { ...request.parameters, stream: 'sse' },
-  });
+  }, guard);
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   const images: GeneratedImage[] = [];
   let buffer = '';
 
-  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+  for (let chunk = await guard.watch(reader.read()); !chunk.done; chunk = await guard.watch(reader.read())) {
     buffer += chunk.value;
     const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop()!;

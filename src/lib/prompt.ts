@@ -9,6 +9,8 @@ const UNDESIRED = '/u';
 const BLOCK_END = '/';
 const MARKER = /\/\/|\/c|\/u/g;
 const MARKER_RUN = /^(?:\/\/|\/c|\/u)+/;
+// a line of its own that names the overlay the block below it came from. the name isn't sent
+const OVERLAY_HEADER = /^\s*\/o\s+(\S.*?)\s*$/;
 
 // NovelAI emphasis: { ] multiply by 1.05, } [ divide, 1.5:: sets a weight and :: resets it
 const EMPHASIS = /(-?\d*\.?\d+::|::|[{}[\]])/;
@@ -29,6 +31,11 @@ export type Block = {
   readonly character: boolean;
   readonly positive: string;
   readonly undesired: string;
+  // the overlay's name when the block is under a /o line
+  readonly overlay: string | null;
+  // where the block starts, and whether nothing from another block comes before it on that line
+  readonly startLine: number;
+  readonly startsAtLineStart: boolean;
 };
 
 export type BuiltPrompt = {
@@ -42,7 +49,15 @@ export type BuiltPrompt = {
 export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[] } {
   const lines: Segment[][] = [];
   const blocks: Block[] = [];
-  let block = { character: false, positive: '', undesired: '' };
+  const emptyBlock = () => ({
+    character: false,
+    positive: '',
+    undesired: '',
+    overlay: null as string | null,
+    startLine: -1,
+    startsAtLineStart: false,
+  });
+  let block = emptyBlock();
   let inUndesired = false;
   let disabled = false;
   let numericWeight = 1;
@@ -53,7 +68,7 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
 
   const finishBlock = () => {
     if (block.positive.trim() || block.undesired.trim()) blocks.push(block);
-    block = { character: false, positive: '', undesired: '' };
+    block = emptyBlock();
     inUndesired = disabled = false;
     numericWeight = bracketWeight = 1;
     numericSet = false;
@@ -66,15 +81,26 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     else block.positive += content;
   };
 
-  for (const line of text.split('\n')) {
+  for (const [lineIndex, line] of text.split('\n').entries()) {
     const segments: Segment[] = [];
     lines.push(segments);
     if (!line.trim()) {
       finishBlock();
       continue;
     }
+    const overlay = line.match(OVERLAY_HEADER)?.[1];
+    if (overlay) {
+      finishBlock();
+      Object.assign(block, { overlay, startLine: lineIndex, startsAtLineStart: true });
+      segments.push({ text: line, kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
+      continue;
+    }
 
     const emit = (segmentText: string, kind: Segment['kind']) => {
+      if (block.startLine === -1 && segmentText.trim()) {
+        block.startLine = lineIndex;
+        block.startsAtLineStart = !segments.some((segment) => segment.text.trim());
+      }
       const weight = kind === 'text' ? numericWeight * bracketWeight : 1;
       const emphasised = kind === 'text' && (numericSet || openBrackets > 0);
       const characterNumber = block.character ? characterCount - 1 : null;
@@ -301,8 +327,95 @@ export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: st
   return { positive, negative };
 }
 
-export function insertChunk(text: string, position: number, chunk: string) {
-  const before = text.slice(0, position).trimEnd();
-  const after = text.slice(position).trimStart();
-  return [before, chunk.trim(), after].filter(Boolean).join('\n\n');
+export type Gender = 'female' | 'male';
+
+const FEMALE_TAGS = new Set(['girl', '1girl', 'woman', 'female']);
+const MALE_TAGS = new Set(['boy', '1boy', 'man', 'male']);
+
+// only when the tags say one and not the other
+export function genderOf(tags: readonly string[]): Gender | null {
+  const keys = tags.map(tagKey);
+  const female = keys.some((key) => FEMALE_TAGS.has(key));
+  const male = keys.some((key) => MALE_TAGS.has(key));
+  return female === male ? null : female ? 'female' : 'male';
+}
+
+// the gender every character shares when the base prompt's count tags only name one, like 2girls
+export function baseGender(blocks: readonly Block[]): Gender | null {
+  const words = blocks
+    .filter((block) => !block.character)
+    .flatMap((block) => parseTags(block.positive))
+    .flatMap((tag) => tagKey(tag).match(COUNT_TAG)?.[2] ?? []);
+  if (words.length && words.every((word) => word === 'girl')) return 'female';
+  if (words.length && words.every((word) => word === 'boy')) return 'male';
+  return null;
+}
+
+// a /c block written back out on one line, the way an overlay saves it
+export function characterBlockText(block: Block) {
+  const positive = formatTags(parseTags(block.positive));
+  const undesired = formatTags(parseTags(block.undesired));
+  return [CHARACTER, positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
+}
+
+// an overlay's block runs from its /o line to a blank line, the next /o line or a /c starting the next character
+function overlayLines(lines: readonly string[], name: string) {
+  const start = lines.findIndex((line) => line.match(OVERLAY_HEADER)?.[1] === name);
+  if (start === -1) return null;
+  let end = start + 1;
+  const endsBlock = (line: string, index: number) => !line.trim() || OVERLAY_HEADER.test(line) || (index > start + 1 && /^\s*\/c/.test(line));
+  while (end < lines.length && !endsBlock(lines[end], end)) end++;
+  return { start, end };
+}
+
+export const overlayNames = (text: string) => new Set(text.split('\n').flatMap((line) => line.match(OVERLAY_HEADER)?.[1] ?? []));
+
+export function withOverlay(text: string, overlay: { readonly name: string; readonly text: string }) {
+  return [text.trimEnd(), `/o ${overlay.name}\n${overlay.text.trim()}`].filter(Boolean).join('\n\n');
+}
+
+export function withoutOverlay(text: string, name: string) {
+  const lines = text.split('\n');
+  const range = overlayLines(lines, name);
+  if (!range) return text;
+  // the blank line that separated it goes too
+  const blankAfter = range.end < lines.length && !lines[range.end].trim();
+  const blankBefore = range.start === 0 || !lines[range.start - 1].trim();
+  lines.splice(range.start, range.end - range.start + (blankAfter && blankBefore ? 1 : 0));
+  return lines.join('\n').trimEnd();
+}
+
+export function withOverlayRenamed(text: string, oldName: string, newName: string) {
+  return text
+    .split('\n')
+    .map((line) => (line.match(OVERLAY_HEADER)?.[1] === oldName ? `/o ${newName}` : line))
+    .join('\n');
+}
+
+// puts a /o line above a block that's already in the prompt, in a paragraph of its own
+export function withOverlayHeader(text: string, startLine: number, name: string) {
+  const lines = text.split('\n');
+  const header = startLine > 0 && lines[startLine - 1].trim() ? ['', `/o ${name}`] : [`/o ${name}`];
+  lines.splice(startLine, 0, ...header);
+  return lines.join('\n');
+}
+
+const countTag = (count: number, word: string) => (count >= 6 ? `6+${word}s` : count === 1 ? `1${word}` : `${count}${word}s`);
+
+// swaps the count tags in the prompt's first paragraph for these, like 1girl, 1boy. a prompt that starts with a
+// character or an overlay gets a line of its own for them
+export function withCountTags(text: string, girls: number, boys: number) {
+  const count = [girls && countTag(girls, 'girl'), boys && countTag(boys, 'boy')].filter(Boolean).join(', ');
+  const lines = text.split('\n');
+  const startsBlock = (line: string) => /^\s*\/[ocu/]/.test(line);
+  if (!lines[0]?.trim() || startsBlock(lines[0])) return [count, text.trim()].filter(Boolean).join('\n\n');
+  for (let index = 0; index < lines.length && lines[index].trim() && !startsBlock(lines[index]); index++) {
+    lines[index] = lines[index]
+      .split(',')
+      .filter((piece) => !COUNT_TAG.test(tagKey(piece)))
+      .join(',')
+      .replace(/^\s*,\s*/, '');
+  }
+  lines[0] = [count, lines[0].trim()].filter(Boolean).join(', ');
+  return lines.join('\n');
 }

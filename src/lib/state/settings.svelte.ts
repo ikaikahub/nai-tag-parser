@@ -15,10 +15,10 @@ export const RELATED_TAG_SORTS = [
 
 export type RelatedTagSort = (typeof RELATED_TAG_SORTS)[number]['value'];
 
-// the two sizes of TIPO v2.1, 4-bit runs about 1.5× as fast on a CPU like a phone's
+// the two sizes of TIPO v2.1. with the dot-product kernels 8-bit runs as fast as 4-bit on a phone, so 4-bit only saves space
 export const TIPO_FILES = [
   { value: 'q8_0', label: 'TIPO v2.1 · 8-bit', hint: '1.07 GB, best' },
-  { value: 'q4_0', label: 'TIPO v2.1 · 4-bit', hint: '556 MB, faster on phones' },
+  { value: 'q4_0', label: 'TIPO v2.1 · 4-bit', hint: '556 MB, smaller download' },
 ] as const;
 
 export type TipoFile = (typeof TIPO_FILES)[number]['value'];
@@ -32,8 +32,9 @@ export const settings = await persisted('settings.json', {
   blurStreamed: true,
   relatedTagSort: 'balance' as RelatedTagSort,
   comfyAddress: 'http://127.0.0.1:8188',
-  // phones run TIPO on the CPU, where the smaller file is noticeably faster
-  tipoFile: (/android/i.test(navigator.userAgent) ? 'q4_0' : 'q8_0') as TipoFile,
+  // tags the 🍆 page leaves out of the prompts it makes
+  promptBlacklist: [] as string[],
+  tipoFile: 'q8_0' as TipoFile,
   // the user's own quality and UC tags, offered after the built-in presets. NovelAI and Anima read different tags
   customPresets: {
     novelai: { quality: [] as string[], uc: [] as string[] },

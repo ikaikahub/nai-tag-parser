@@ -4,6 +4,7 @@ import { BaseDirectory, exists, remove } from '@tauri-apps/plugin-fs';
 import { imageUrl } from '$lib/images';
 import type { Resolution } from '$lib/presets';
 import { parseTags } from '$lib/tags';
+import { persisted } from './persisted.svelte';
 
 const PAGE_SIZE = 30;
 
@@ -11,7 +12,11 @@ export type GalleryItem = ImageRow & { src: string };
 export type HistoryImage = GenerationImage & { src: string; fileName: string };
 export type HistoryEntry = Omit<GenerationRow, 'images'> & { images: HistoryImage[] };
 
-const withSrc = async <T extends { relative_path: string }>(image: T) => ({ ...image, src: await imageUrl(image.relative_path) });
+// an empty path is an old favourite prompt that never had an image
+const withSrc = async <T extends { relative_path: string }>(image: T) => ({
+    ...image,
+    src: image.relative_path ? await imageUrl(image.relative_path) : '',
+});
 
 const fileName = (path: string) => path.split('/').pop() ?? path;
 
@@ -102,6 +107,9 @@ const defaultGalleryFilter = () => ({
 
 export const galleryFilter = $state(defaultGalleryFilter());
 
+// one image per row instead of cards, and rows with the same tags merged into one
+export const galleryView = await persisted('gallery-view.json', { rows: false, merge: false });
+
 export const resetGalleryFilter = () => Object.assign(galleryFilter, defaultGalleryFilter());
 
 export function galleryQuery(): ImageFilter {
@@ -121,7 +129,8 @@ export async function deleteImages(selection: ImageSelection) {
     const images = await selectedImages(selection, galleryQuery());
     await deleteImageRows(images.map((image) => image.id));
     for (const { relative_path } of images) {
-        if (await exists(relative_path, { baseDir: BaseDirectory.AppData })) {
+        // an empty path would point at the app's whole data folder
+        if (relative_path && await exists(relative_path, { baseDir: BaseDirectory.AppData })) {
             await remove(relative_path, { baseDir: BaseDirectory.AppData });
         }
     }

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
+  import PromptEditor from './PromptEditor.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagTypeToggles from './TagTypeToggles.svelte';
+  import { promptPage } from '$lib/state/promptGenerator.svelte';
   import { RELATED_TAG_SORTS, settings, type RelatedTagSort } from '$lib/state/settings.svelte';
   import { suggestRelatedTags, TAG_COLOURS, type RelatedTag, type RelatedTagType } from '$lib/tagSuggestions';
 
@@ -22,8 +24,9 @@
   };
 
 
-  let query = $state('');
-  let types = $state<RelatedTagType[]>(['general', 'character', 'copyright', 'artist']);
+  let query = $state(promptPage.suggestQuery);
+  let querySelection = $state({ start: 0, end: 0 });
+  let types = $state<RelatedTagType[]>($state.snapshot(promptPage.suggestTypes));
   let results = $state<RelatedTag[]>([]);
   let hasMore = $state(false);
   let loading = $state(false);
@@ -32,13 +35,18 @@
   // bumped by each new search so a slower older one can't overwrite its results
   let searchVersion = 0;
 
-  // the first time it's shown it starts from the parent's pick, after that it keeps what was typed
+  // an empty Tag starts from the parent's pick the first time it's shown, after that it keeps what was typed
   let prefilled = false;
   $effect(() => {
     if (!visible || prefilled) return;
     prefilled = true;
-    const startingQuery = untrack(() => initialQuery);
-    query = startingQuery;
+    untrack(() => !query.trim() && (query = initialQuery));
+  });
+
+  // kept between launches with the rest of the Prompts page
+  $effect(() => {
+    promptPage.suggestQuery = query;
+    promptPage.suggestTypes = [...types];
   });
 
   async function load(replace: boolean) {
@@ -100,10 +108,10 @@
 
 <div class="flex flex-col gap-4 md:flex-row">
   <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
-    <label class="flex flex-col gap-1">
+    <div class="flex flex-col gap-1">
       <span class="text-sm">Tag</span>
-      <input class="input w-full" bind:value={query} placeholder="1girl" data-autofocus />
-    </label>
+      <PromptEditor bind:value={query} bind:selection={querySelection} placeholder="1girl" singleTag />
+    </div>
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">Types</span>
@@ -122,10 +130,10 @@
     {#if results.length}
       <div class="flex gap-1 text-xs font-semibold opacity-60">
         <span class="w-6 shrink-0"></span>
-        <div class="grid flex-1 grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] gap-2 px-2">
+        <div class="grid flex-1 grid-cols-[minmax(0,1fr)_4.5rem_4rem] gap-2 px-2 md:grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem]">
           <span>Tag</span>
           <span class="text-right">Posts</span>
-          <span>Type</span>
+          <span class="max-md:hidden">Type</span>
           <span class="text-right">{SCORE_LABELS[settings.relatedTagSort]}</span>
         </div>
         <span class="w-13 shrink-0"></span>
@@ -143,13 +151,13 @@
           {copiedKey === upToKey ? '✅' : '📋'}
         </button>
         <button
-          class="grid min-w-0 flex-1 cursor-pointer grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] items-center gap-2 px-2 py-1 text-left text-sm"
+          class="grid min-w-0 flex-1 cursor-pointer grid-cols-[minmax(0,1fr)_4.5rem_4rem] items-center md:grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] gap-2 px-2 py-1 text-left text-sm"
           title={statsTooltip(tag)}
           onclick={() => copy(promptTag(tag), tag.value)}
         >
           <span class="truncate" style:color={TAG_COLOURS[tag.category]}>{copiedKey === tag.value ? '✅ Copied' : tag.label}</span>
           <span class="text-right tabular-nums opacity-70">{tag.postCount.toLocaleString()}</span>
-          <span class="opacity-70">{tag.category === 'tag' ? 'general' : tag.category}</span>
+          <span class="opacity-70 max-md:hidden">{tag.category === 'tag' ? 'general' : tag.category}</span>
           <span class="text-right tabular-nums">{formatScore(settings.relatedTagSort, tag.scores[settings.relatedTagSort])}</span>
         </button>
         <button

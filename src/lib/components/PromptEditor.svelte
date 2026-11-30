@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
@@ -7,14 +8,35 @@
     value = $bindable(),
     selection = $bindable(),
     placeholder,
+    completes = true,
+    singleTag = false,
   }: {
     value: string;
     selection: { start: number; end: number };
     placeholder: string;
+    // off for text that isn't tags, like a caption
+    completes?: boolean;
+    // one tag on one line, a completion replaces it without the comma
+    singleTag?: boolean;
   } = $props();
 
-  // textarea and the styled copy behind it must lay text out identically
-  const TEXT_LAYOUT = 'px-3 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
+  // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
+  const TEXT_LAYOUT = 'pl-3 pr-16 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
+  const COPIED_MS = 1500;
+
+  let copied = $state(false);
+
+  async function copy() {
+    await writeText(value);
+    copied = true;
+    setTimeout(() => (copied = false), COPIED_MS);
+  }
+
+  // replaces everything as one edit, so Ctrl+Z brings back what was there
+  async function paste() {
+    const text = await readText();
+    if (text) overwrite(singleTag ? text.trim() : text);
+  }
   // matches leading-6, so the list starts on the line below the caret
   const LINE_HEIGHT = 24;
   const LOOKUP_DELAY_MS = 180;
@@ -63,6 +85,7 @@
   }
 
   function oninput() {
+    if (!completes) return;
     clearTimeout(lookupTimer);
     lookupTimer = setTimeout(lookUp, LOOKUP_DELAY_MS);
   }
@@ -112,7 +135,7 @@
     // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
     const tag = /[a-z0-9]{2}/i.test(item.value) ? item.value.replaceAll('_', ' ') : item.value;
     // editing a tag mid-prompt already has a comma after it
-    const insert = /^\s*,/.test(text.slice(query.end)) ? tag : `${tag}, `;
+    const insert = singleTag || /^\s*,/.test(text.slice(query.end)) ? tag : `${tag}, `;
     // a tag that's already written out needs no edit, which would only add an empty undo step
     if (text.slice(query.start, query.end) !== insert) replaceText(query.start, query.end, insert, query.start + insert.length);
     closePopup();
@@ -139,6 +162,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    if (singleTag && e.key === 'Enter' && !popup) e.preventDefault();
     if (!popup) return;
     const count = popup.items.length;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -161,7 +185,7 @@
 <svelte:document {onselectionchange} />
 
 <div class="relative rounded-field border border-base-content/20 bg-base-100 focus-within:border-base-content/50">
-  <div class={[TEXT_LAYOUT, 'pointer-events-none min-h-32']} aria-hidden="true">
+  <div class={[TEXT_LAYOUT, 'pointer-events-none', singleTag ? 'min-h-10' : 'min-h-32']} aria-hidden="true">
     <PromptText text={value} />{' '}
   </div>
 
@@ -185,6 +209,13 @@
     onclick={closePopup}
     onblur={closePopup}
   ></textarea>
+
+  <div class="absolute top-2 right-2 flex gap-0.5">
+    <button type="button" class="btn btn-xs btn-square" title="Copy field to clipboard" onclick={copy}>{copied ? '✅' : '📋'}</button>
+    <button type="button" class="btn btn-xs btn-square" title="Replace field with clipboard" onclick={paste}>
+      📥
+    </button>
+  </div>
 
   {#if popup}
     <!-- mousedown is cancelled so clicking a row or dragging the scrollbar keeps focus in the textarea -->

@@ -3,6 +3,8 @@ import WebSocket from '@tauri-apps/plugin-websocket';
 import type { Resolution } from '$lib/presets';
 
 export class ComfyError extends Error {}
+// the server didn't answer at all, shown as a popup rather than an error message
+export class ComfyUnreachableError extends ComfyError {}
 
 type ComfyNode = { class_type: string; inputs: Record<string, unknown> };
 export type ComfyWorkflow = Record<string, ComfyNode>;
@@ -325,17 +327,44 @@ function comfyBase(address: string) {
   return base;
 }
 
+// a connection that drops mid-request never errors on its own, so every request gives up after this long.
+// the slowest is downloading a finished image, polling covers a long generation with many short requests
+const REQUEST_TIMEOUT_MS = 30_000;
+
 async function comfyFetch(address: string, path: string, init: RequestInit = {}) {
   const base = comfyBase(address);
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   try {
-    return await fetch(new URL(path, base), { ...init, headers: { ...init.headers, Origin: base.origin } });
+    return await fetch(new URL(path, base), { ...init, signal, headers: { ...init.headers, Origin: base.origin } });
   } catch (e) {
-    throw new ComfyError(`Couldn't reach ComfyUI at ${base.origin}`, { cause: e });
+    throw new ComfyUnreachableError(`Couldn't reach ComfyUI at ${base.origin}`, { cause: e });
+  }
+}
+
+const REACH_TIMEOUT_MS = 3000;
+
+// a quick check before sending work, an address that doesn't answer would otherwise hang until the OS gives up
+export async function comfyReachable(address: string) {
+  try {
+    const response = await comfyFetch(address, 'system_stats', { signal: AbortSignal.timeout(REACH_TIMEOUT_MS) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// the body arrives after the response does, so the connection can still drop or time out while reading it
+async function readBody<T>(read: Promise<T>) {
+  try {
+    return await read;
+  } catch (e) {
+    throw new ComfyUnreachableError('Lost the connection to ComfyUI', { cause: e });
   }
 }
 
 async function readJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
+  const text = await readBody(response.text());
   try {
     return JSON.parse(text);
   } catch {
@@ -515,7 +544,7 @@ async function downloadResult(address: string, entry: HistoryEntry): Promise<Com
       const response = await comfyFetch(address, `view?${query}`);
       if (!response.ok) throw new ComfyError(`Couldn't download ${image.filename} from ComfyUI (${response.status})`);
       return {
-        bytes: new Uint8Array(await response.arrayBuffer()),
+        bytes: new Uint8Array(await readBody(response.arrayBuffer())),
         extension: image.filename.slice(image.filename.lastIndexOf('.') + 1),
       };
     }),

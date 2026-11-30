@@ -1,7 +1,7 @@
 <script lang="ts">
   import BaseSidebar from '$lib/components/BaseSidebar.svelte';
   import PromptEditor from '$lib/components/PromptEditor.svelte';
-  import FavouritesBar from '$lib/components/FavouritesBar.svelte';
+  import OverlayBox from '$lib/components/OverlayBox.svelte';
   import GenerationSettings from '$lib/components/GenerationSettings.svelte';
   import HistoryPanel from '$lib/components/HistoryPanel.svelte';
   import { fade, slide } from 'svelte/transition';
@@ -16,16 +16,17 @@
   import ModelBar from '$lib/components/ModelBar.svelte';
   import PromptPreview from '$lib/components/PromptPreview.svelte';
   import { settings } from '$lib/state/settings.svelte';
-  import { comfyPasses, runGeneration, timingModel } from '$lib/generation';
+  import { comfyPasses, runGeneration, timingModel, type GenerationOptions } from '$lib/generation';
   import { registerMainPage } from '$lib/state/mainPage.svelte';
-  import { estimateGenerationSeconds } from '$lib/state/generationTimes.svelte';
+  import { estimateGenerationSeconds, formatSeconds, GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, resetModelSettings, switchLora, switchModel } from '$lib/state/generate.svelte';
+  import { generationSettings, prompt, resetModelSettings, setupFor, switchLora, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
-  import { animaModel } from '$lib/comfy';
-  import { refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { animaModel, comfyReachable } from '$lib/comfy';
+  import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { suggestOverlays } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -64,64 +65,40 @@
     }),
   );
 
-  const formatSeconds = (seconds: number) =>
-    seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${(seconds % 60).toFixed(1)}s`;
-
   const estimate = $derived(estimatedSeconds === null ? '' : ` · ~${formatSeconds(estimatedSeconds)}`);
 
-  // steps reported by the backend, and while there are none (NovelAI without streaming) the time against the estimate
-  // the stage the steps came from, so the step count goes away once ComfyUI moves on to decoding
-  let stepProgress = $state<{ step: number; steps: number; stage: string | null } | null>(null);
-  // the node ComfyUI is running, NovelAI never sends one
-  let stage = $state<string | null>(null);
-  let generationStart = $state(0);
-  let generationEstimate = $state<number | null>(null);
-  let estimatedStepSeconds = $state<number | null>(null);
-  let samplingSince = $state(0);
-  // time spent loading or waiting behind other jobs, which the estimate leaves out, so the bar and countdown wait
-  let waitingMs = $state(0);
+  // each Generate press is a job with the prompt and settings as they were then. ComfyUI jobs are sent right away
+  // and wait in ComfyUI's own queue, NovelAI ones wait here since it takes one request at a time
+  type Job = {
+    readonly id: number;
+    readonly options: GenerationOptions;
+    readonly comfy: boolean;
+    readonly size: Resolution;
+    readonly controller: AbortController;
+    readonly progress: GenerationProgress;
+    previews: (string | null)[];
+  };
+
+  // oldest first
+  let jobs = $state<Job[]>([]);
+  let nextJobId = 0;
+  let novelAiQueue = Promise.resolve();
   let now = $state(0);
 
-  // a model whose loader is cached can still have to move back onto the GPU, which happens inside the sampler
-  // before its first step. a first step taking over two steps' time is that
-  const waiting = $derived(
-    !!stage?.startsWith('Loading') ||
-      stage === 'Waiting in queue' ||
-      (stage === 'Sampling' &&
-        stepProgress?.stage !== 'Sampling' &&
-        estimatedStepSeconds !== null &&
-        (now - samplingSince) / 1000 > 2 * estimatedStepSeconds),
-  );
-
   $effect(() => {
-    if (!generating) return;
+    if (!jobs.length) return;
     const timer = setInterval(() => {
-      const time = performance.now();
-      if (waiting) waitingMs += time - now;
-      now = time;
+      now = performance.now();
+      for (const job of jobs) job.progress.tick(now);
     }, 100);
     return () => clearInterval(timer);
   });
 
-  const elapsedSeconds = $derived((now - generationStart - waitingMs) / 1000);
-
-  // the bar moves smoothly with the time against the estimate, the same as the countdown, and stops short of
-  // full so a slow run doesn't look finished. a model's first run has no estimate yet, so it follows the steps
-  const progressFraction = $derived.by(() => {
-    if (generationEstimate !== null) return Math.min(elapsedSeconds / generationEstimate, 0.95);
-    return stepProgress ? stepProgress.step / stepProgress.steps : null;
-  });
-
-  // ComfyUI's current node and its step, then the estimate counting down, which waits while a model loads or the
-  // job waits in the queue
-  const status = $derived.by(() => {
-    if (waiting) return stage === 'Sampling' ? 'Loading model' : stage;
-    const steps = stepProgress && stepProgress.stage === stage ? `${stepProgress.step}/${stepProgress.steps}` : null;
-    const remaining = generationEstimate === null ? null : generationEstimate - elapsedSeconds;
-    const countdown = remaining === null ? null : remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
-    return [[stage, steps].filter(Boolean).join(' '), countdown].filter(Boolean).join(' · ') || null;
-  });
-
+  // the button follows the oldest job, the one that finishes first
+  const currentJob = $derived(jobs[0]);
+  const newestJob = $derived(jobs.at(-1));
+  // a running NovelAI request can't be stopped, everything else can be taken back
+  const canCancel = $derived(!!newestJob && (newestJob.comfy || !newestJob.progress.running));
 
   onMount(() => {
     if (!isDesktop.current) settings.historyOpen = false;
@@ -209,7 +186,7 @@
     const next = history.items[index];
     if (next) scrollToEntry(next.id);
     // above the first entry is the generation in progress
-    else if (index < 0 && pending) scrollFeedTo(0);
+    else if (index < 0 && jobs.length) scrollFeedTo(0);
     if (index >= history.items.length - 5) loadMoreHistory();
   }
 
@@ -242,52 +219,81 @@
 
 
   let drawerOpen = $state(false);
-
-  let generating = $state(false);
-  // only ComfyUI can stop a job, NovelAI has no cancel
-  let generationController: AbortController | null = null;
   let error = $state('');
 
-  async function generateImage() {
-    if (generating || !canGenerate) return;
+  // queues a job with everything as it is now, so changing the prompt or settings afterwards only affects the next one
+  function generateImage() {
+    if (!canGenerate) return;
     drawerOpen = false;
-    generating = true;
     error = '';
-    pending = { size: { ...generationSettings.size }, previews: Array.from({ length: generationSettings.samples }, () => null) };
-    stepProgress = null;
-    stage = null;
-    generationEstimate = estimatedSeconds;
-    estimatedStepSeconds = comfy && estimatedSeconds !== null ? estimatedSeconds / generationSettings.params.steps : null;
-    waitingMs = 0;
-    generationStart = now = performance.now();
+    const size = { ...generationSettings.size };
+    const job: Job = {
+      id: nextJobId++,
+      options: { promptText: prompt.text, size, samples: generationSettings.samples, setup: setupFor(generationSettings.model) },
+      comfy,
+      size,
+      controller: new AbortController(),
+      progress: new GenerationProgress(estimatedSeconds, generationSettings.params.steps),
+      previews: Array.from({ length: generationSettings.samples }, () => null),
+    };
+    jobs.push(job);
+    // the reactive copy, so progress shows up as it comes in
+    const queued = jobs[jobs.length - 1];
     tick().then(() => scrollFeedTo(0));
-    const cancelled = (generationController = new AbortController()).signal;
+    if (queued.comfy) runJob(queued);
+    else novelAiQueue = novelAiQueue.then(() => runJob(queued));
+  }
+
+  async function runJob(job: Job) {
+    const signal = job.controller.signal;
+    // a NovelAI job taken back while it was waiting never starts
+    if (signal.aborted) return removeJob(job);
+    // an address that doesn't answer would otherwise leave the job waiting until the connection gives up
+    if (job.comfy && !(await comfyReachable(settings.comfyAddress))) {
+      comfyUnavailable.open = true;
+      return removeJob(job);
+    }
+    job.progress.start((now = performance.now()));
     try {
-      await runGeneration({
-        signal: cancelled,
-        onpreview: settings.streamGeneration ? showPreview : undefined,
-        onprogress: (step, steps) => (stepProgress = { step, steps, stage }),
-        onstage: (current) => {
-          if (current === 'Sampling') samplingSince = performance.now();
-          stage = current;
+      await runGeneration(
+        {
+          signal,
+          onpreview: settings.streamGeneration ? (image, index) => (job.previews[index] = `data:${imageMime(image)};base64,${image}`) : undefined,
+          onprogress: job.progress.onprogress,
+          onstage: job.progress.onstage,
         },
-      });
+        job.options,
+      );
       refreshAccount();
       await addNewestHistory();
+      if (job.options.promptText) suggestOverlays(job.options.promptText);
     } catch (e) {
       // a cancelled job fails as interrupted, which is what was asked for
-      if (!cancelled.aborted) error = e instanceof Error ? e.message : String(e);
+      if (!signal.aborted && !handleUnreachable(e)) error = e instanceof Error ? e.message : String(e);
     } finally {
-      generationController = null;
-      generating = false;
-      pending = null;
+      removeJob(job);
     }
   }
 
-  let pending = $state<{ size: Resolution; previews: (string | null)[] } | null>(null);
+  // undoable on a computer, a phone would pop up its keyboard for the focus that takes
+  function editPrompt(text: string) {
+    if (text === prompt.text) return;
+    if (isDesktop.current && promptEditor) promptEditor.overwrite(text);
+    else prompt.text = text;
+  }
 
-  function showPreview(image: string, index: number) {
-    if (pending) pending.previews[index] = `data:${imageMime(image)};base64,${image}`;
+  function removeJob(job: Job) {
+    const index = jobs.findIndex((queued) => queued.id === job.id);
+    if (index !== -1) jobs.splice(index, 1);
+  }
+
+  // takes back the newest job: one still waiting here goes at once, a ComfyUI one is taken out of ComfyUI's queue or
+  // interrupted and goes once that's done
+  function cancelNewest() {
+    const job = newestJob;
+    if (!job || !canCancel) return;
+    job.controller.abort();
+    if (!job.progress.running) removeJob(job);
   }
 
   const imageMime = (base64: string) =>
@@ -303,7 +309,8 @@
     const generatesFromHere = isField ? isDesktop.current : !target.closest('button, a, [role="button"]');
     if (e.key === 'Enter' && !e.shiftKey && generatesFromHere) {
       e.preventDefault();
-      generateImage();
+      // holding Enter repeats the key, which would queue a job for every repeat
+      if (!e.repeat) generateImage();
     } else if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key) && !isField) {
       e.preventDefault();
       stepHistory(e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1);
@@ -315,17 +322,7 @@
 
 <div class="flex h-full">
   <BaseSidebar bind:open={drawerOpen} icon="🪶" title="prompt">
-    <ModelBar
-      model={generationSettings.model}
-      bind:effort={generationSettings.effort}
-      bind:mode={generationSettings.mode}
-      lora={generationSettings.lora}
-      bind:loraStrength={generationSettings.loraStrength}
-      onmodelchange={switchModel}
-      onlorachange={switchLora}
-    />
-
-    <FavouritesBar bind:value={prompt.text} bind:selection />
+    <OverlayBox text={prompt.text} onedit={editPrompt} />
 
     <PromptEditor bind:this={promptEditor} bind:value={prompt.text} bind:selection placeholder="Tags" />
 
@@ -338,6 +335,16 @@
         show full prompt
       </button>
     </div>
+
+    <ModelBar
+      model={generationSettings.model}
+      bind:effort={generationSettings.effort}
+      bind:mode={generationSettings.mode}
+      lora={generationSettings.lora}
+      bind:loraStrength={generationSettings.loraStrength}
+      onmodelchange={switchModel}
+      onlorachange={switchLora}
+    />
 
     <ImageSettings
       bind:size={generationSettings.size}
@@ -354,13 +361,23 @@
     />
     {#snippet footer()}
       <div class="flex gap-2">
-        <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={generating || !canGenerate} onclick={generateImage}>
-          {#if generating && progressFraction !== null}
-            <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progressFraction * 100}%"></span>
-          {/if}
-          {#if generating}<span class="loading loading-spinner loading-sm relative"></span>{/if}
-          {#if generating}
-            <span class="relative">Generating{status ? ` · ${status}` : '…'}</span>
+        <!-- while jobs run it shows the oldest one, and pressing it queues another with what's set now -->
+        <button
+          class="btn btn-primary relative min-w-0 flex-1 overflow-hidden"
+          disabled={!canGenerate}
+          title={currentJob ? 'Queue another generation with the prompt and settings as they are now' : undefined}
+          onclick={generateImage}
+        >
+          {#if currentJob}
+            {@const progress = currentJob.progress.fraction(now)}
+            {@const status = currentJob.progress.status(now)}
+            {#if progress !== null}
+              <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progress * 100}%"></span>
+            {/if}
+            <span class="loading loading-spinner loading-sm relative"></span>
+            <span class="relative">
+              Generating{status ? ` · ${status}` : '…'}{jobs.length > 1 ? ` · +${jobs.length - 1} queued` : ''}
+            </span>
           {:else if comfy}
             {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
           {:else if !settings.apiKey}
@@ -369,8 +386,9 @@
             Generate · {cost === null ? 'Too large' : `${cost === 0 ? 'Free' : `${cost} Anlas`}${estimate}`}
           {/if}
         </button>
-        {#if comfy}
-          <button class="btn btn-error" title="Cancel generation" disabled={!generating} onclick={() => generationController?.abort()}>
+        <!-- NovelAI can't stop a request it's already working on, so its Cancel only shows while one could be taken back -->
+        {#if comfy || canCancel}
+          <button class="btn btn-error" title="Cancel the most recently queued generation" disabled={!canCancel} onclick={cancelNewest}>
             Cancel
           </button>
         {/if}
@@ -380,7 +398,7 @@
 
   <section class="flex h-full min-w-0 flex-1 max-md:pb-15">
     <div class="relative min-w-0 flex-1">
-      {#if history.items.length || pending}
+      {#if history.items.length || jobs.length}
         <div
           bind:this={feed}
           class={[
@@ -390,15 +408,16 @@
           onscroll={onFeedScroll}
           {@attach stepOnWheel}
         >
-          {#if pending}
-            <div class="h-full w-full shrink-0 snap-start snap-always">
-              <GenerationView
-                pending
-                size={pending.size}
-                images={pending.previews.map((src, index) => ({ id: index, src }))}
-              />
+          <!-- every job has a card of its own, the newest on top like the history under them -->
+          {#each jobs.toReversed() as job (job.id)}
+            {@const status = job.progress.status(now)}
+            <div class="relative h-full w-full shrink-0 snap-start snap-always">
+              <GenerationView pending size={job.size} images={job.previews.map((src, index) => ({ id: index, src }))} />
+              {#if status}
+                <span class="badge absolute top-3 left-1/2 -translate-x-1/2 bg-base-300/80 text-sm whitespace-nowrap">{status}</span>
+              {/if}
             </div>
-          {/if}
+          {/each}
           {#each history.items as entry (entry.id)}
             <div class="h-full w-full shrink-0 snap-start snap-always" data-id={entry.id} {@attach observeFeedItem}>
               <GenerationView images={entry.images} size={entry} />

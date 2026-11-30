@@ -47,6 +47,8 @@
     "dialog:allow-open",
     "fs:allow-appdata-read-recursive",
     "fs:allow-applocaldata-read-recursive",
-    "core:webview:allow-clear-all-browsing-data"
+    "core:webview:allow-clear-all-browsing-data",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text"
   ]
 }

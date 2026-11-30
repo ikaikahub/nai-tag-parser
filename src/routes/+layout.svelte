@@ -10,19 +10,22 @@
   import { settings } from '$lib/state/settings.svelte';
   import { generationSettings } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
+  import { comfyUnavailable } from '$lib/state/comfy.svelte';
+  import { moveFavouritePrompts } from '$lib/state/favourites.svelte';
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import GeneratePage from './+page.svelte';
   import PromptsPage from './prompts/+page.svelte';
   import HistoryPage from './history/+page.svelte';
+  import { parseTags, tagKey } from '$lib/tags';
 
   let { children } = $props();
 
   const TABS = [
     { href: '/', label: 'Generate', emoji: '🖌️', component: GeneratePage },
     { href: '/prompts', label: 'Prompts', emoji: '🍆', component: PromptsPage },
-    { href: '/history', label: 'History', emoji: '🖼️', component: HistoryPage },
+    { href: '/history', label: 'Gallery', emoji: '🖼️', component: HistoryPage },
   ];
 
   const openedTabs = new SvelteSet<string>();
@@ -84,6 +87,7 @@ more base tags
   let backupMessage = $state('');
 
   onMount(refreshAccount);
+  onMount(() => void moveFavouritePrompts());
 
   // the app has started, so the plain HTML loading screen from app.html can fade away
   onMount(() => {
@@ -97,7 +101,7 @@ more base tags
     backupMessage = '📂 Choose a backup file…';
     try {
       const imported = await importBackup();
-      backupMessage = imported ? `✅ Imported ${imported.chunks} saved chunks and ${imported.prompts} favourites` : '';
+      backupMessage = imported ? `✅ Imported ${imported.overlays} overlays and ${imported.prompts} favourites` : '';
       if (imported) refreshAccount();
     } catch (error) {
       backupMessage = `⚠️ ${error instanceof Error ? error.message : String(error)}`;
@@ -203,6 +207,12 @@ more base tags
   </div>
 </Modal>
 
+<Modal bind:open={comfyUnavailable.open} title="🖥️ ComfyUI unavailable">
+  <p class="text-sm opacity-80">
+    Couldn't reach ComfyUI at {settings.comfyAddress}. Check that it's running and that the address in ⚙️ Settings is right.
+  </p>
+</Modal>
+
 <Modal bind:open={settingsOpen} title="Settings">
   <div class="flex flex-col gap-4">
     <label class="flex flex-col gap-1">
@@ -262,6 +272,36 @@ more base tags
       </div>
     {/snippet}
 
+    <div class="flex flex-col gap-1">
+      <span class="text-sm">🚫 Prompt blacklist</span>
+      <span class="text-xs opacity-60">Left out of the prompts 🍆 makes. Clicking a tag there adds or removes it too</span>
+      <form
+        class="join w-full"
+        onsubmit={(event) => {
+          event.preventDefault();
+          const field = event.currentTarget.elements.namedItem('blacklist') as HTMLInputElement;
+          const listed = new Set(settings.promptBlacklist.map(tagKey));
+          for (const tag of parseTags(field.value)) if (!listed.has(tagKey(tag))) settings.promptBlacklist.push(tag);
+          field.value = '';
+        }}
+      >
+        <input class="input input-sm join-item w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium)" />
+        <button class="btn btn-sm join-item" title="Add to the blacklist">➕</button>
+      </form>
+      {#if settings.promptBlacklist.length}
+        <div class="flex flex-wrap gap-1">
+          {#each settings.promptBlacklist as tag, index (tag)}
+            <span class="badge gap-1 pr-0">
+              {tag}
+              <button class="btn btn-ghost btn-xs btn-square" title="Remove from the blacklist" onclick={() => settings.promptBlacklist.splice(index, 1)}>
+                🗑️
+              </button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
     <div class="flex flex-col gap-2">
       <span class="text-sm">🏷️ Custom presets</span>
       <span class="text-xs opacity-60">Picked from the Quality and UC menus after the built-in presets</span>
@@ -273,7 +313,7 @@ more base tags
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">💾 Backup</span>
-      <span class="text-xs opacity-60">Saved chunks, favourites, prompt, settings and API key</span>
+      <span class="text-xs opacity-60">Overlays, favourites, prompt, settings and API key</span>
       <div class="flex gap-2">
         <button class="btn btn-sm flex-1" onclick={exportFile}>Export</button>
         <button class="btn btn-sm flex-1" onclick={importFile}>Import</button>

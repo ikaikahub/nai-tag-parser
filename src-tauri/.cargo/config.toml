@@ -9,3 +9,7 @@ GGML_CCACHE = "OFF"
 CMAKE_GENERATOR_x86_64-pc-windows-msvc = "Ninja"
 # CMake's default on a Windows machine is Visual Studio, which can't build for Android with the NDK
 CMAKE_GENERATOR_aarch64-linux-android = "Ninja"
+# llama.cpp builds for plain armv8-a on Android, which skips the int8 dot-product kernels TIPO's quantized model
+# runs much faster with. every Snapdragon since the 845 has them (only the Android build reads this). cargo doesn't
+# rebuild llama.cpp when this changes, so after changing it run: cargo clean -p llama-cpp-sys-2 --target aarch64-linux-android --release
+GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+fp16"

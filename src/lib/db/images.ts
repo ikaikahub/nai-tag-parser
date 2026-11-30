@@ -12,6 +12,9 @@ export type ImageRow = {
     prompt_text: string;
     // the history entry it shows up in, which differs for a grouped generation
     entry_id: number;
+    created_at: string;
+    // the request or workflow it ran with, as JSON
+    parameters_json: string;
 };
 
 export type ImageFilter = {
@@ -48,7 +51,7 @@ const filterParams = (filter: ImageFilter) => [
 export function listImages(filter: ImageFilter, offset: number, limit: number) {
     return db.select<ImageRow[]>(
         `SELECT i.id, gi.generation_id, i.relative_path, i.seed, i.favourite, g.width, g.height, g.prompt_text,
-                COALESCE(g.group_id, g.id) AS entry_id
+                COALESCE(g.group_id, g.id) AS entry_id, g.created_at, g.parameters_json
          ${FILTERED_IMAGES}
          ORDER BY i.id DESC
          LIMIT $6 OFFSET $7`,

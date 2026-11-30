@@ -1,36 +1,42 @@
 <script lang="ts">
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { untrack } from 'svelte';
+  import { MediaQuery, SvelteMap } from 'svelte/reactivity';
   import GenerationSettings from './GenerationSettings.svelte';
+  import GenerationCard from './GenerationCard.svelte';
+  import GenerationRow from './GenerationRow.svelte';
+  import Modal from './Modal.svelte';
   import ModelBar from './ModelBar.svelte';
   import PresetMenus from './PresetMenus.svelte';
+  import PromptEditor from './PromptEditor.svelte';
   import ResolutionPicker from './ResolutionPicker.svelte';
   import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagSuggester from './TagSuggester.svelte';
   import ToggleButton from './ToggleButton.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { animaModel, comfyReachable } from '$lib/comfy';
   import { toggleFavourite } from '$lib/db/images';
-  import { estimateSetupSeconds, runGeneration } from '$lib/generation';
+  import { estimateSetupSeconds, runGeneration, setupSettings } from '$lib/generation';
   import { imageUrl } from '$lib/images';
   import { resolveModel } from '$lib/napi';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { generationSettings, modelDefaults, prompt, setupFor, useSetup, type GenerationSetup } from '$lib/state/generate.svelte';
   import { history, refreshHistory } from '$lib/state/history.svelte';
   import { usePrompt } from '$lib/state/mainPage.svelte';
   import { settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
-  import { estimateTime, recordTime } from '$lib/state/generationTimes.svelte';
+  import { estimateTime, formatSeconds, GenerationProgress, recordTime } from '$lib/state/generationTimes.svelte';
   import {
     addCandidates,
     batches,
     loadMoreCandidates,
     newBatch,
     promptHistory,
+    promptPage,
     promptSearch,
     reloadCandidates,
     saveCandidate,
@@ -38,7 +44,7 @@
     type CandidateTag,
     type Preview,
   } from '$lib/state/promptGenerator.svelte';
-  import { formatTags, joinTags, parseTags } from '$lib/tags';
+  import { formatTags, groupSameTags, parseTags } from '$lib/tags';
   import { TAG_COLOURS, tagCategories, tagKey, type TagCategory } from '$lib/tagSuggestions';
 
   // the Prompts tab, which stays mounted while another tab shows
@@ -49,13 +55,13 @@
     { id: 'suggest', label: 'Suggest tags' },
   ] as const;
 
-  let mode = $state<(typeof MODES)[number]['id']>('generate');
-  let tagsField = $state<HTMLTextAreaElement>();
+  let mode = $state(MODES.find((option) => option.id === promptPage.mode)?.id ?? 'generate');
+  let tagsSelection = $state({ start: 0, end: 0 });
   let suggestQuery = $state('');
 
   // Suggest tags starts from the tag next to the cursor in the Input box, or the last tag when it's not on screen
   function tagNearCursor() {
-    const cursor = tagsField?.selectionStart ?? tags.length;
+    const cursor = tagsSelection.start;
     return getTagQuery(tags, cursor)?.query ?? getLastCompletedTag(tags, cursor) ?? '';
   }
 
@@ -73,6 +79,8 @@
   const LENGTHS = [
     { value: 'very_short', label: 'Very short' },
     { value: 'short', label: 'Short' },
+    // TIPO's own length token, which comes out about as long as Short
+    { value: 'empty', label: 'Empty' },
     { value: 'long', label: 'Long' },
     { value: 'very_long', label: 'Very long' },
   ] as const;
@@ -89,7 +97,7 @@
     | 'short_to_tag_to_long'
     | 'short_to_long_to_tag';
   const TASKS: readonly { value: TaskValue; label: string; fields: readonly TaskField[] }[] = [
-    { value: 'none', label: 'Continue the tags', fields: ['tag'] },
+    { value: 'none', label: 'Add more tags', fields: ['tag'] },
     { value: 'tag_to_long', label: 'Tags → long caption', fields: ['tag', 'long'] },
     { value: 'tag_to_short_to_long', label: 'Tags → short → long', fields: ['tag', 'short', 'long'] },
     { value: 'short_to_tag', label: 'Short caption → tags', fields: ['short', 'tag'] },
@@ -135,12 +143,16 @@
     explicit: 'explicit',
   };
 
-  let tags = $state('');
-  let task = $state<TaskValue>('none');
+  // a saved choice that's no longer in its list, from an older version, goes back to the default
+  const savedChoice = <T extends string>(options: readonly { value: T }[], saved: string, fallback: T) =>
+    options.find((option) => option.value === saved)?.value ?? fallback;
+
+  let tags = $state(promptPage.tags);
+  let task = $state(savedChoice(TASKS, promptPage.task, 'none'));
   // gen_meta also lets the model write quality, rating, artist, characters, copyrights and meta lines
-  let predictMeta = $state(false);
+  let predictMeta = $state(promptPage.predictMeta);
   // a caption written from tags can follow those tags instead of replacing them
-  let appendCaption = $state(false);
+  let appendCaption = $state(promptPage.appendCaption);
   const activeTask = $derived(TASKS.find((option) => option.value === task) ?? TASKS[0]);
   // a caption-first task reads the whole Input box as a short or long caption rather than as tags
   const tagInput = $derived(activeTask.fields[0] === 'tag');
@@ -150,46 +162,60 @@
   const canAppend = $derived(tagInput && !tagOutput);
   // the Metadata button only shows for tasks that write tags, a hidden one stays off
   const usesMeta = $derived(predictMeta && tagOutput);
-  let rating = $state<(typeof RATINGS)[number]['value']>('general');
-  // tags left out of new candidates and struck out of the ones already made
-  let blacklist = $state<string[]>([]);
+  let rating = $state(savedChoice(RATINGS, promptPage.rating, 'general'));
+  // tags left out of new candidates and struck out of the ones already made, kept in ⚙️ Settings where they can be edited
+  const blacklist = $derived(settings.promptBlacklist);
   const isBlacklisted = (value: string) => blacklist.some((tag) => tagKey(tag) === tagKey(value));
 
   function toggleBlacklist(value: string) {
-    blacklist = isBlacklisted(value) ? blacklist.filter((tag) => tagKey(tag) !== tagKey(value)) : [...blacklist, value];
+    settings.promptBlacklist = isBlacklisted(value) ? blacklist.filter((tag) => tagKey(tag) !== tagKey(value)) : [...blacklist, value];
   }
 
   // a caption candidate made from tags keeps the Input's tags, which Append puts in front of the caption
   const showsCaptionTags = (candidate: Candidate) => candidate.text !== null && appendCaption && candidate.tags.length > 0;
 
-  // characters become /c blocks and artists get the @ Anima needs, NovelAI generations turn it into artist:.
-  // an appended caption goes on its own line after the tags and before the /c blocks, so it stays in the base prompt
+  // one tag list, characters included in their spot of the order, and artists get the @ Anima needs, NovelAI
+  // generations turn it into artist:. an appended caption goes on its own line after the tags
   function candidateText(candidate: Candidate) {
     if (candidate.text !== null && !showsCaptionTags(candidate)) return candidate.text;
     const kept = candidate.tags.filter((tag) => !isBlacklisted(tag.value));
-    const base = kept.filter((tag) => tag.category !== 'character').map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value));
-    const characterBlocks = kept.filter((tag) => tag.category === 'character').map((tag) => `/c ${tag.value}`);
-    const baseText = [formatTags(base), candidate.text].filter(Boolean).join('\n');
-    return [baseText, ...characterBlocks].join('\n\n');
+    const tags = kept.map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value));
+    return [formatTags(tags), candidate.text].filter(Boolean).join('\n');
   }
-  // the previews' size, its aspect ratio also tells TIPO the shape of the picture
-  let previewSize = $state<Resolution>({ ...RESOLUTIONS.Small.portrait! });
-  let length = $state<(typeof LENGTHS)[number]['value']>('long');
-  let count = $state(4);
+  // the previews' size, its aspect ratio also tells TIPO the shape of the picture. it starts small for speed, in
+  // the same shape as the main image
+  function mainShapeSmall(): Resolution {
+    const { width, height } = generationSettings.size;
+    const orientation: Orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
+    return { ...RESOLUTIONS.Small[orientation]! };
+  }
+  let previewSize = $state($state.snapshot(promptPage.previewSize) ?? mainShapeSmall());
+  let length = $state(savedChoice(LENGTHS, promptPage.length, 'long'));
+  let count = $state(promptPage.count);
   // TIPO's own seed, the image seed is in the preview settings. a random one is picked here rather than in TIPO,
   // so 🌱 can fix the seed of the last run
   let seed = $state<number | null>(null);
   let lastSeed = $state<number | undefined>();
-  let columns = $state(3);
-  let previewsOn = $state(false);
-  // the previews' own settings. they start from what the picked model last used and never change the sidebar
-  let previewSetup = $state<GenerationSetup>(setupFor(generationSettings.model));
+  let columns = $state(promptPage.columns);
+  // every new candidate gets a preview, otherwise only the ones whose button is pressed
+  let previewsOn = $state(promptPage.previewsOn);
+  // the previews' own settings. they start from what the main page's model last used and never change the sidebar
+  let previewSetup = $state<GenerationSetup>($state.snapshot(promptPage.previewSetup) ?? setupFor(generationSettings.model));
   const previewComfy = $derived(!!animaModel(previewSetup.model));
   const previewMedium = $derived(resolveModel(previewSetup.model, previewSetup.effort) !== previewSetup.model);
+  let previewSettingsOpen = $state(false);
 
   // the LoRAs, samplers and schedulers come from ComfyUI, which the sidebar only asks while it has an Anima model
   $effect(() => {
-    if (visible && previewsOn && previewComfy) refreshComfyOptions();
+    if (visible && previewComfy) refreshComfyOptions();
+  });
+
+  // saved as it changes, so the page comes back the same next launch
+  $effect(() => {
+    Object.assign(
+      promptPage,
+      $state.snapshot({ mode, tags, task, predictMeta, appendCaption, rating, length, count, columns, previewsOn, previewSize, previewSetup }),
+    );
   });
 
   function resetPreviewSetup() {
@@ -211,12 +237,21 @@
   let previewsPending = $state(0);
   const canCancel = $derived(generating || previewsPending > 0);
 
-  // regenerating only makes sense for the newest batch's candidates that lost a tag to the blacklist since
-  // or that were made with previews off, which get theirs in place
+  // regenerating only makes sense for the newest batch's candidates that lost a tag to the blacklist since or whose
+  // preview used other settings, which get a new copy, and ones made with previews off or whose preview failed,
+  // which get theirs in place
   const latestCandidates = $derived(promptHistory.items.filter((candidate) => candidate.batch === batches.newest));
-  const unpreviewedInLatestBatch = $derived(latestCandidates.filter((candidate) => !candidate.preview));
+  const unpreviewedInLatestBatch = $derived(latestCandidates.filter((candidate) => !candidate.preview || candidate.preview.failed));
+  // both sides are snapshots of the same settings object, so their keys come in the same order
+  const currentSettings = $derived(JSON.stringify({ size: previewSize, setup: previewSetup }));
   const changedInLatestBatch = $derived(
-    latestCandidates.filter((candidate) => candidate.preview && candidate.tags.some((tag) => isBlacklisted(tag.value))),
+    latestCandidates.filter(
+      (candidate) =>
+        candidate.preview &&
+        !candidate.preview.failed &&
+        (candidate.tags.some((tag) => isBlacklisted(tag.value)) ||
+          JSON.stringify({ size: candidate.preview.size, setup: candidate.preview.setup }) !== currentSettings),
+    ),
   );
   const canRegenerate = $derived(unpreviewedInLatestBatch.length > 0 || changedInLatestBatch.length > 0);
 
@@ -229,9 +264,9 @@
     seed: previewSetup.params.seed,
     entryId: null,
     image: null,
-    estimate: estimateSetupSeconds(previewSetup, previewSize, 1),
-    startedAt: null,
   });
+  // the previews queued or running, by candidate
+  const previewProgress = new SvelteMap<number, GenerationProgress>();
 
   // TIPO is timed per candidate, apart for each file, task, length and metadata setting since each changes how much
   // a candidate writes
@@ -246,14 +281,14 @@
   let now = $state(performance.now());
   $effect(() => {
     if (!generating && !previewsPending) return;
-    const timer = setInterval(() => (now = performance.now()), 100);
+    const timer = setInterval(() => {
+      now = performance.now();
+      for (const progress of previewProgress.values()) progress.tick(now);
+    }, 100);
     return () => clearInterval(timer);
   });
 
-  const formatSeconds = (seconds: number) =>
-    seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${(seconds % 60).toFixed(1)}s`;
-
-  // the time left out of an estimate, short of full so a slow run doesn't look finished
+  // TIPO's time left, short of full so a slow run doesn't look finished
   const countdown = (estimate: number, startedAt: number) => {
     const remaining = estimate - (now - startedAt) / 1000;
     return remaining > 0 ? `~${formatSeconds(remaining)} left` : 'almost done';
@@ -263,11 +298,10 @@
   // every preview still to finish, the waiting ones at their whole estimate. null when one has no estimate yet
   const previewsSecondsLeft = $derived.by(() => {
     let total = 0;
-    for (const candidate of promptHistory.items) {
-      const preview = candidate.preview;
-      if (!preview || preview.src || preview.failed) continue;
-      if (preview.estimate == null) return null;
-      total += preview.startedAt ? Math.max(preview.estimate - (now - preview.startedAt) / 1000, 0) : preview.estimate;
+    for (const progress of previewProgress.values()) {
+      const left = progress.secondsLeft(now);
+      if (left === null) return null;
+      total += left;
     }
     return total;
   });
@@ -304,13 +338,16 @@
       error = '';
       if (prefilled) return;
       prefilled = true;
-      const built = buildPrompt(prompt.text);
-      tags = formatTags(parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt))));
-      // previews start small for speed, in the same shape as the main image
-      const { width, height } = generationSettings.size;
-      const orientation: Orientation = width > height ? 'landscape' : width < height ? 'portrait' : 'square';
-      previewSize = { ...RESOLUTIONS.Small[orientation]! };
-      previewSetup = setupFor(generationSettings.model);
+      // an empty Input starts from the main prompt, keeping its line breaks with each line tidied on its own
+      if (!tags.trim()) {
+        tags = buildPrompt(prompt.text)
+          .blocks.flatMap((block) => block.split('\n'))
+          .map((line) => formatTags(parseTags(line)))
+          .filter(Boolean)
+          .join('\n');
+      }
+      // the caret starts after the text, so Suggest starts from its last tag
+      tagsSelection = { start: tags.length, end: tags.length };
       suggestQuery = tagNearCursor();
     });
   });
@@ -398,19 +435,24 @@
     const pickedRating = sorted?.rating ?? job.rating;
     // v2.1 was trained with safe where Danbooru says general
     const ratingLine: [string, string] = ['rating', pickedRating === 'general' ? 'safe' : pickedRating];
+    // Danbooru tags are lowercase, which is how the model saw them in training
+    const tagList = (tags: readonly string[]) => tags.join(', ').toLowerCase();
     const meta: [string, string][] = sorted
       ? [
-          ['meta', sorted.fields.meta.join(', ')],
+          ['meta', tagList(sorted.fields.meta)],
           ratingLine,
-          ['artist', sorted.fields.artist.join(', ')],
-          ['characters', sorted.fields.characters.join(', ')],
-          ['copyrights', sorted.fields.copyrights.join(', ')],
-          ['quality', sorted.fields.quality.join(', ')],
+          ['artist', tagList(sorted.fields.artist)],
+          ['characters', tagList(sorted.fields.characters)],
+          ['copyrights', tagList(sorted.fields.copyrights)],
+          ['quality', tagList(sorted.fields.quality)],
           ['aspect_ratio', job.aspectRatio],
         ]
       : [ratingLine, ['aspect_ratio', job.aspectRatio]];
     const target = [`<|${job.length}|>`, job.task === 'none' ? null : `<|${job.task}|>`, job.predictMeta ? '<|gen_meta|>' : null];
-    const content = [`${job.fields[0]}: ${sorted ? sorted.fields.tag.join(', ') : job.input}`];
+    // a comma after the last tag makes the model start a new one. without it, it sometimes carries on the last tag
+    // like slugbox (artist), and with ", " it starts oddly
+    const typedTags = sorted ? tagList(sorted.fields.tag) : '';
+    const content = [`${job.fields[0]}: ${sorted ? (typedTags ? `${typedTags},` : '') : job.input}`];
     if (job.fields.length > 1) content.push(`${job.fields[1]}:`);
     const lines = meta.filter(([, value]) => value).map(([key, value]) => `${key}: ${value}`);
     return [...lines, `target: ${target.filter(Boolean).join(' ')}`, ...content].join('\n');
@@ -470,26 +512,26 @@
   // NovelAI only takes one request at a time so its previews go one by one. ComfyUI queues them itself, so all of
   // them are sent at once and the GPU never waits between them
   async function generatePreviews(batch: Candidate[], signal: AbortSignal) {
+    if (!signal.aborted) await skipUnreachableComfy(batch);
     // the first preview's history entry, which the rest of the batch joins once it's saved
     let groupId: Promise<number | null> | null = null;
     const queued: Promise<void>[] = [];
     for (const candidate of batch) {
       const preview = candidate.preview;
-      if (!preview) continue;
+      if (!preview || preview.failed) continue;
       if (signal.aborted) {
         preview.failed = 'Cancelled';
         previewsPending--;
+        previewProgress.delete(candidate.id);
         saveCandidate(candidate);
         continue;
       }
       const entryOfBatch = groupId;
-      // a ComfyUI preview starts once ComfyUI runs its first node, a NovelAI one when it's sent
-      if (!animaModel(preview.setup.model)) preview.startedAt = performance.now();
-      const onstage = (stage: string) => {
-        if (stage !== 'Waiting in queue') preview.startedAt ??= performance.now();
-      };
+      // queuePreviews made it, a ComfyUI one then waits in ComfyUI's queue, which the progress leaves out
+      const progress = previewProgress.get(candidate.id)!;
+      progress.start(performance.now());
       const run = runGeneration(
-        { signal, onstage },
+        { signal, onstage: progress.onstage, onprogress: progress.onprogress },
         { promptText: candidateText(candidate), size: preview.size, samples: 1, setup: preview.setup, groupId },
       );
       groupId ??= run.then(
@@ -507,11 +549,12 @@
           },
           (previewError) => {
             preview.failed = signal.aborted ? 'Cancelled' : '⚠️ No preview';
-            if (!signal.aborted) error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
+            if (!signal.aborted && !handleUnreachable(previewError)) error = `Preview failed: ${previewError instanceof Error ? previewError.message : previewError}`;
           },
         )
         .finally(() => {
           previewsPending--;
+          previewProgress.delete(candidate.id);
           saveCandidate(candidate);
         });
       if (animaModel(preview.setup.model)) queued.push(shown);
@@ -521,16 +564,41 @@
     refreshAccount();
   }
 
+  // a ComfyUI that can't be reached would leave its previews waiting until the connection gives up, so they're
+  // dropped at once and the popup says why
+  async function skipUnreachableComfy(batch: Candidate[]) {
+    const onComfy = batch.filter((candidate) => candidate.preview && animaModel(candidate.preview.setup.model));
+    if (!onComfy.length || (await comfyReachable(settings.comfyAddress))) return;
+    comfyUnavailable.open = true;
+    for (const candidate of onComfy) {
+      candidate.preview!.failed = '⚠️ No preview';
+      previewsPending--;
+      previewProgress.delete(candidate.id);
+      saveCandidate(candidate);
+    }
+  }
+
+  const progressFor = (preview: Preview) =>
+    new GenerationProgress(estimateSetupSeconds(preview.setup, preview.size, 1), preview.setup.params.steps);
+
+  // each row with the candidates merged into it, every candidate on its own unless merging is on
+  const candidateRows = $derived(
+    promptPage.rows && promptPage.merge
+      ? groupSameTags(promptHistory.items, (candidate) => [...candidate.tags.map((tag) => tag.value), candidate.text ?? ''])
+      : promptHistory.items.map((item) => [{ item, reordered: false }]),
+  );
+
   // the reactive candidates, so previews show up as they finish
   function queuePreviews(batch: Candidate[]) {
     const signal = previewController.signal;
+    for (const candidate of batch) if (candidate.preview) previewProgress.set(candidate.id, progressFor(candidate.preview));
     previewsPending += batch.filter((candidate) => candidate.preview).length;
     previewQueue = previewQueue.then(() => generatePreviews(batch, signal));
   }
 
-  // copies of the newest batch's changed candidates without their blacklisted tags, previewed as a new batch
+  // copies of the newest batch's changed candidates without their blacklisted tags, previewed as a new batch with the current settings
   async function regeneratePreviews() {
-    // a candidate without a preview has no image to keep, its struck tags are already left out of its text
+    // a candidate without a working preview has no image to keep, its struck tags are already left out of its text
     const unpreviewed = unpreviewedInLatestBatch;
     for (const candidate of unpreviewed) {
       candidate.preview = newPreview();
@@ -583,10 +651,13 @@
 
   const canGenerate = $derived(!!downloaded && !generating && count >= 1);
 
+  // on a phone Enter makes a new line like it does on the main page, there's a button to press instead
+  const isDesktop = new MediaQuery('min-width: 768px');
+
   function generateOnEnter(event: KeyboardEvent) {
     const isField = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement;
-    // Enter in a form, like the blacklist's, submits that form instead
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !isField || event.target.closest('form')) return;
+    // Enter in a form submits that form instead
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !isField || !isDesktop.current || event.target.closest('form')) return;
     event.preventDefault();
     if (canGenerate) generate();
   }
@@ -678,25 +749,104 @@
   >
 {/snippet}
 
-<!-- characters get a line each like the /c blocks they become, unless the prompt is shown as one line -->
-{#snippet candidateTagList(candidate: Candidate, oneLine: boolean)}
-  {#each candidate.tags.filter((tag) => tag.category !== 'character') as tag, index (tag.value)}{index ? ', ' : ''}{@render candidateTag(
+<!-- the tags in one list, the same as the text that gets applied -->
+{#snippet candidateTagList(candidate: Candidate)}
+  {#each candidate.tags as tag, index (tag.value)}{index ? ', ' : ''}{@render candidateTag(
       tag,
       tag.category === 'artist' ? `@${tag.value}` : tag.value,
-    )}{/each}{#each candidate.tags.filter((tag) => tag.category === 'character') as tag (tag.value)}{#if oneLine}{' '}{@render candidateTag(
-        tag,
-        `/c ${tag.value}`,
-      )}{:else}<span class="mt-2 block">{@render candidateTag(tag, `/c ${tag.value}`)}</span>{/if}{/each}
+    )}{/each}
 {/snippet}
 
 <!-- a caption shows as plain text, after the Input's tags when Append puts them in front of it -->
 {#snippet candidateBody(candidate: Candidate, oneLine: boolean)}
   {#if candidate.text !== null}
-    {#if showsCaptionTags(candidate)}{@render candidateTagList(candidate, oneLine)}{oneLine ? ' ' : ''}{/if}<span
+    {#if showsCaptionTags(candidate)}{@render candidateTagList(candidate)}{oneLine ? ' ' : ''}{/if}<span
       class={[!oneLine && 'whitespace-pre-line', !oneLine && showsCaptionTags(candidate) && 'mt-2 block']}>{candidate.text}</span
     >
   {:else}
-    {@render candidateTagList(candidate, oneLine)}
+    {@render candidateTagList(candidate)}
+  {/if}
+{/snippet}
+
+<!-- a card, or a row with the rows merged into it under it -->
+{#snippet entry(candidate: Candidate, reordered: boolean, others: readonly { item: Candidate; reordered: boolean }[], nested = false)}
+  {@const preview = candidate.preview}
+  {@const image = preview?.image}
+  {@const onfavourite = image
+    ? async () => {
+        await toggleFavourite(image);
+        saveCandidate(candidate);
+        refreshHistory();
+      }
+    : undefined}
+  {#snippet tags()}{@render candidateBody(candidate, false)}{/snippet}
+  {#snippet placeholder()}
+    {#if preview?.failed}
+      <span class={['opacity-60', promptPage.rows ? 'text-xs' : 'text-sm']}>{preview.failed}</span>
+    {:else if promptPage.rows}
+      <span class="loading loading-spinner loading-sm opacity-70"></span>
+    {:else}
+      <!-- the same status as a Generate page card, the bar holds still while it waits or a model loads -->
+      {@const progress = previewProgress.get(candidate.id)}
+      {@const status = progress?.status(now)}
+      {@const done = progress?.fraction(now)}
+      <div class="flex flex-col items-center gap-2 px-2 text-center text-sm opacity-70">
+        <span class="loading loading-spinner"></span>
+        {#if status}<span>{status}</span>{/if}
+      </div>
+      {#if done != null}
+        <span class="absolute bottom-0 left-0 h-1 bg-primary/60 transition-[width] duration-100 ease-linear" style:width="{done * 100}%"></span>
+      {/if}
+    {/if}
+  {/snippet}
+  {#snippet merged()}
+    {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
+  {/snippet}
+  {#snippet actions()}
+    {#if !preview}
+      <button class="btn btn-ghost btn-xs" title="Uses the preview settings showing now" onclick={() => generatePreview(candidate)}>
+        🖼️ Generate preview
+      </button>
+    {/if}
+    <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
+      {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
+    </button>
+    <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate, 'text')}>
+      Text
+    </button>
+    <!-- only a preview knows the settings it ran with, and its seed once it's done -->
+    {#if preview}
+      <button class="btn btn-xs" onclick={() => apply(candidate, 'settings')}>Text + settings</button>
+      <button class="btn btn-xs" disabled={preview.seed === null} onclick={() => apply(candidate, 'seed')}>
+        Text + settings + seed
+      </button>
+    {/if}
+  {/snippet}
+  {#if promptPage.rows}
+    <GenerationRow
+      src={preview?.src ?? null}
+      date={new Date(candidate.createdAt)}
+      settings={preview ? setupSettings(preview.setup, preview.size, preview.seed) : null}
+      favourite={image?.favourite ?? null}
+      {onfavourite}
+      placeholder={preview ? placeholder : undefined}
+      {reordered}
+      mergedCount={others.length}
+      mergedReordered={others.some((other) => other.reordered)}
+      merged={others.length ? merged : undefined}
+      tags={nested ? undefined : tags}
+      {actions}
+    />
+  {:else}
+    <GenerationCard
+      src={preview?.src ?? null}
+      size={preview?.size ?? null}
+      favourite={image?.favourite ?? null}
+      {onfavourite}
+      {placeholder}
+      {tags}
+      {actions}
+    />
   {/if}
 {/snippet}
 
@@ -721,176 +871,130 @@
     <TagSuggester visible={visible && mode === 'suggest'} initialQuery={suggestQuery} />
   </div>
   <div class={['flex flex-col gap-4 md:min-h-0 md:flex-1 md:flex-row', mode !== 'generate' && 'hidden']}>
-    <!-- Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
+    <!-- on desktop Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
     <div
       class="flex flex-col gap-3 md:w-80 md:shrink-0 md:overflow-y-auto md:pr-1 md:[scrollbar-width:thin]"
       onkeydown={generateOnEnter}
       role="presentation"
     >
-      <div class="flex flex-col gap-1">
-        <span class="text-sm">Model</span>
-        <div class="flex gap-1">
-          <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} buttonClass="btn-sm min-w-0 flex-1" />
-          <button
-            class={['btn btn-sm', deleteArmed && 'btn-error']}
-            title="Delete this model's download"
-            disabled={!downloaded || generating}
-            onclick={deleteModel}
-          >
-            {deleteArmed ? 'Delete?' : '🗑️'}
-          </button>
-        </div>
-      </div>
-
-      <label class="flex flex-col gap-1">
-        <span class="text-sm">Input</span>
-        <textarea
-          bind:this={tagsField}
-          class="textarea min-h-24 w-full"
-          bind:value={tags}
-          placeholder={tagInput ? 'Empty lets the model come up with everything' : `The ${activeTask.fields[0]} caption to work from`}
-        ></textarea>
-      </label>
-
-      <div class="flex flex-col gap-1">
-        <span class="text-sm">Task</span>
-        <div class="flex gap-1">
-          <SelectMenu bind:value={task} options={TASKS} buttonClass="btn-sm min-w-0 flex-1" />
-          {#if canAppend}
-            <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
-              Append
-            </ToggleButton>
-          {/if}
-          <!-- the extra lines are tags, which a caption has no use for -->
-          {#if tagOutput}
-            <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
-              Metadata
-            </ToggleButton>
-          {/if}
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-2">
-        <div class="flex flex-col gap-1">
-          <span class="text-sm">Rating</span>
-          <SelectMenu bind:value={rating} options={RATINGS} buttonClass="btn-sm w-full" />
-        </div>
-        <div class="flex flex-col gap-1">
-          <span class="text-sm">Length</span>
-          <SelectMenu bind:value={length} options={LENGTHS} buttonClass="btn-sm w-full" />
-        </div>
-        <label class="flex flex-col gap-1">
-          <span class="text-sm">Candidates</span>
-          <input class="input input-sm w-full" type="number" min="1" max="16" bind:value={count} />
-        </label>
-        <div class="flex flex-col gap-1">
-          <span class="text-sm">Prompt seed</span>
-          <SeedField bind:seed {lastSeed} name="promptSeed" />
-        </div>
-      </div>
-
-      <!-- a caption is free text with no tags to leave out, so the blacklist only shows for tasks that write tags -->
-      <div class={['flex flex-col gap-1', !tagOutput && 'hidden']}>
-        <span class="text-sm">Blacklist</span>
-        <form
-          class="join w-full"
-          onsubmit={(event) => {
-            event.preventDefault();
-            const field = event.currentTarget.elements.namedItem('blacklist') as HTMLInputElement;
-            for (const tag of parseTags(field.value)) if (!isBlacklisted(tag)) blacklist.push(tag);
-            field.value = '';
-          }}
+      <div class="flex gap-1">
+        <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} buttonClass="btn-sm min-w-0 flex-1" title="Model" />
+        <button
+          class={['btn btn-sm', deleteArmed && 'btn-error']}
+          title="Delete this model's download"
+          disabled={!downloaded || generating}
+          onclick={deleteModel}
         >
-          <input class="input input-sm join-item w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium), or click a tag" />
-          <button class="btn btn-sm join-item" title="Add to the blacklist">➕</button>
-        </form>
-        {#if blacklist.length}
-          <div class="flex flex-wrap gap-1">
-            {#each blacklist as tag (tag)}
-              <span class="badge gap-1 pr-0">
-                {tag}
-                <button class="btn btn-ghost btn-xs btn-square" title="Remove from the blacklist" onclick={() => toggleBlacklist(tag)}>🗑️</button>
-              </span>
-            {/each}
-          </div>
+          {deleteArmed ? 'Delete?' : '🗑️'}
+        </button>
+      </div>
+
+      <PromptEditor
+        bind:value={tags}
+        bind:selection={tagsSelection}
+        completes={tagInput}
+        placeholder={tagInput ? 'Input tags, empty lets the model come up with everything' : `The ${activeTask.fields[0]} caption to work from`}
+      />
+
+      <div class="flex gap-1">
+        <SelectMenu bind:value={task} options={TASKS} buttonClass="btn-sm min-w-0 flex-1" title="Task" />
+        {#if canAppend}
+          <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
+            Append
+          </ToggleButton>
         {/if}
+        <!-- the extra lines are tags, which a caption has no use for -->
+        {#if tagOutput}
+          <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
+            Metadata
+          </ToggleButton>
+        {/if}
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <SelectMenu bind:value={rating} options={RATINGS} buttonClass="btn-sm w-full min-w-0" title="Rating" />
+        <SelectMenu bind:value={length} options={LENGTHS} buttonClass="btn-sm w-full min-w-0" title="Length" />
+        <SeedField bind:seed {lastSeed} name="promptSeed" placeholder="Seed" />
       </div>
 
       <ResolutionPicker bind:size={() => previewSize, (size) => size && (previewSize = size)} />
 
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-sm">🖼️ Image previews</span>
+      <div class="flex items-center gap-2">
+        <span class="flex-1 text-sm">🖼️ Automatically generate previews</span>
+        <button class="btn btn-ghost btn-sm btn-square" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</button>
         <ToggleButton bind:checked={previewsOn}>{previewsOn ? 'On' : 'Off'}</ToggleButton>
       </div>
-      {#if previewsOn}
-        <ModelBar
-          model={previewSetup.model}
-          bind:effort={previewSetup.effort}
-          bind:mode={previewSetup.mode}
-          lora={previewSetup.lora}
-          bind:loraStrength={previewSetup.loraStrength}
-          onmodelchange={(model) => (previewSetup = setupFor(model))}
-          onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
-        />
-        <details class="collapse-arrow collapse rounded-box bg-base-200">
-          <summary class="collapse-title min-h-0 py-2 text-sm font-semibold">Preview settings</summary>
-          <div class="collapse-content flex flex-col gap-3">
-            <div class="flex flex-wrap items-center gap-1">
-              <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
-            </div>
-            <GenerationSettings
-              bind:params={previewSetup.params}
-              medium={previewMedium}
-              comfy={previewComfy}
-              lastSeed={history.items[0]?.images[0]?.seed}
-              onreset={resetPreviewSetup}
-            />
+      <!-- shown either way, a preview button on a single candidate uses these too -->
+      <ModelBar
+        model={previewSetup.model}
+        bind:effort={previewSetup.effort}
+        bind:mode={previewSetup.mode}
+        lora={previewSetup.lora}
+        bind:loraStrength={previewSetup.loraStrength}
+        onmodelchange={(model) => (previewSetup = setupFor(model))}
+        onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
+      />
+      <Modal bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
+        <div class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-center gap-1">
+            <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
           </div>
-        </details>
-      {/if}
+          <GenerationSettings
+            bind:params={previewSetup.params}
+            medium={previewMedium}
+            comfy={previewComfy}
+            lastSeed={history.items[0]?.images[0]?.seed}
+            onreset={resetPreviewSetup}
+          />
+        </div>
+      </Modal>
 
-      {#if downloaded === false}
-        <div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
-          <span>{modelLabel} needs to be downloaded once.</span>
-          {#if download}
-            <progress class="progress w-full" value={download.downloaded} max={download.total ?? undefined}></progress>
-            <span class="text-xs opacity-60">
-              {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
-            </span>
-          {:else}
-            <button class="btn btn-sm btn-primary" onclick={downloadModel}>⬇️ Download</button>
-          {/if}
-        </div>
-      {:else}
-        <div class="flex gap-2">
-          <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
-            {#if generating && tipoEstimateNow !== null}
-              <span
-                class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
-                style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
-              ></span>
+      <!-- stays in reach at the bottom while the settings above scroll -->
+      <div class="sticky bottom-0 z-10 bg-base-100 py-2">
+        {#if downloaded === false}
+          <div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
+            <span>{modelLabel} needs to be downloaded once.</span>
+            {#if download}
+              <progress class="progress w-full" value={download.downloaded} max={download.total ?? undefined}></progress>
+              <span class="text-xs opacity-60">
+                {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
+              </span>
+            {:else}
+              <button class="btn btn-sm btn-primary" onclick={downloadModel}>⬇️ Download</button>
             {/if}
-            <span class="relative">
-              {#if generating}
-                Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
-              {:else}
-                Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
+          </div>
+        {:else}
+          <div class="flex gap-2">
+            <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
+              {#if generating && tipoEstimateNow !== null}
+                <span
+                  class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
+                  style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
+                ></span>
               {/if}
-            </span>
-          </button>
-          <button
-            class="btn"
-            title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted get a new copy without them"
-            disabled={!canRegenerate}
-            onclick={regeneratePreviews}
-          >
-            🔄
-          </button>
-          <button class="btn btn-error" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
-            ❌
-          </button>
-        </div>
-      {/if}
+              <span class="relative">
+                {#if generating}
+                  Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
+                {:else}
+                  Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
+                {/if}
+              </span>
+            </button>
+            <input class="input w-16 shrink-0" type="number" min="1" max="16" title="Candidates" aria-label="Candidates" bind:value={count} />
+            <button
+              class="btn"
+              title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted or used other preview settings get a new copy"
+              disabled={!canRegenerate}
+              onclick={regeneratePreviews}
+            >
+              🔄
+            </button>
+            <button class="btn btn-error" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
+              ❌
+            </button>
+          </div>
+        {/if}
+      </div>
 
       {#if previewsPending}
         <span class="text-sm opacity-70">
@@ -912,107 +1016,33 @@
           bind:value={promptSearch.query}
           placeholder="Search tags, separated by commas, parts of tags work too"
         />
-        <label class="flex items-center gap-2 text-sm">
-          Columns
-          <input class="range range-xs w-32" type="range" name="columns" min="1" max="6" bind:value={columns} />
-          <span class="w-3 tabular-nums">{columns}</span>
-        </label>
+        {#if promptPage.rows}
+          <button
+            class={['btn btn-sm', promptPage.merge && 'btn-primary']}
+            aria-pressed={promptPage.merge}
+            title="Shows candidates with the same tags in any order as one row"
+            onclick={() => (promptPage.merge = !promptPage.merge)}
+          >
+            🔗 Merge same prompts
+          </button>
+        {:else}
+          <label class="flex items-center gap-2 text-sm">
+            Columns
+            <input class="range range-xs w-32" type="range" name="columns" min="1" max="6" bind:value={columns} />
+            <span class="w-3 tabular-nums">{columns}</span>
+          </label>
+        {/if}
+        <button class="btn btn-sm" onclick={() => (promptPage.rows = !promptPage.rows)}>
+          {promptPage.rows ? '▦ Cards' : '☰ Rows'}
+        </button>
       </div>
-      <!-- each card keeps its own height, so an expanded prompt doesn't leave a gap under its neighbours -->
-      <div class="grid content-start items-start gap-3" style:grid-template-columns="repeat({columns}, minmax(0, 1fr))">
-        {#each promptHistory.items as candidate (candidate.id)}
-          <div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
-            {#if candidate.preview}
-              {@const preview = candidate.preview}
-              <div class="flex items-start gap-1">
-                <div
-                  class={[
-                    'min-w-0 flex-1 text-sm leading-6',
-                    candidate.expanded ? 'break-words' : 'truncate',
-                  ]}
-                >
-                  {@render candidateBody(candidate, !candidate.expanded)}
-                </div>
-                <button
-                  class="btn btn-ghost btn-xs btn-square shrink-0"
-                  title={candidate.expanded ? 'Show one line' : 'Show the whole prompt'}
-                  onclick={() => {
-                    candidate.expanded = !candidate.expanded;
-                    saveCandidate(candidate);
-                  }}
-                >
-                  {candidate.expanded ? '▴' : '▾'}
-                </button>
-              </div>
-              <div
-                class="group relative grid w-full place-items-center overflow-hidden rounded-box bg-base-300"
-                style:aspect-ratio="{preview.size.width} / {preview.size.height}"
-              >
-                {#if preview.src}
-                  <img src={preview.src} alt="" class="size-full object-cover" />
-                  {#if preview.image}
-                    {@const image = preview.image}
-                    <!-- the same favourite as on the main view, a favourite's heart always shows -->
-                    <button
-                      class={[
-                        'absolute right-2 bottom-2 text-lg leading-none transition-opacity',
-                        !image.favourite && 'opacity-0 pointer-coarse:opacity-60 grayscale group-hover:opacity-60 focus-visible:opacity-60',
-                      ]}
-                      title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
-                      onclick={async () => {
-                        await toggleFavourite(image);
-                        saveCandidate(candidate);
-                        refreshHistory();
-                      }}
-                    >
-                      💖
-                    </button>
-                  {/if}
-                {:else if preview.failed}
-                  <span class="text-sm opacity-60">{preview.failed}</span>
-                {:else}
-                  <div class="flex flex-col items-center gap-2 text-sm opacity-70">
-                    <span class="loading loading-spinner"></span>
-                    {#if preview.estimate != null}
-                      <span>{preview.startedAt ? countdown(preview.estimate, preview.startedAt) : `~${formatSeconds(preview.estimate)}`}</span>
-                    {/if}
-                  </div>
-                  {#if preview.estimate != null && preview.startedAt}
-                    <span
-                      class="absolute bottom-0 left-0 h-1 bg-primary/60 transition-[width] duration-100 ease-linear"
-                      style:width="{fraction(preview.estimate, preview.startedAt) * 100}%"
-                    ></span>
-                  {/if}
-                {/if}
-              </div>
-            {:else}
-              <div class="text-sm leading-6 break-words">{@render candidateBody(candidate, false)}</div>
-            {/if}
-            <div class="mt-auto flex flex-wrap justify-end gap-1">
-              {#if !candidate.preview}
-                <button class="btn btn-ghost btn-xs" title="Uses the preview settings showing now" onclick={() => generatePreview(candidate)}>
-                  🖼️ Generate preview
-                </button>
-              {/if}
-              <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
-                {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
-              </button>
-              <button
-                class="btn btn-xs"
-                title="Replaces the prompt, Ctrl+Z brings the old one back"
-                onclick={() => apply(candidate, 'text')}
-              >
-                Text
-              </button>
-              <!-- only a preview knows the settings it ran with, and its seed once it's done -->
-              {#if candidate.preview}
-                <button class="btn btn-xs" onclick={() => apply(candidate, 'settings')}>Text + settings</button>
-                <button class="btn btn-xs" disabled={candidate.preview.seed === null} onclick={() => apply(candidate, 'seed')}>
-                  Text + settings + seed
-                </button>
-              {/if}
-            </div>
-          </div>
+      <!-- each card keeps its own height, so a long prompt doesn't leave a gap under its neighbours -->
+      <div
+        class={['content-start gap-3', promptPage.rows ? 'flex flex-col' : 'grid items-start']}
+        style:grid-template-columns={promptPage.rows ? undefined : `repeat(${columns}, minmax(0, 1fr))`}
+      >
+        {#each candidateRows as [{ item: first }, ...others] (first.id)}
+          {@render entry(first, false, others)}
         {:else}
           {#if !promptHistory.loading}
             <p class="col-span-full text-sm opacity-50">

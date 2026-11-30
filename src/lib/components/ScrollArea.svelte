@@ -9,10 +9,10 @@
     onscroll,
     children,
   }: {
-    viewport: HTMLElement | undefined;
-    class: ClassValue;
+    viewport?: HTMLElement;
+    class?: ClassValue;
     viewportClass: ClassValue;
-    onscroll: (e: Event & { currentTarget: HTMLElement }) => void;
+    onscroll?: (e: Event & { currentTarget: HTMLElement }) => void;
     children: Snippet;
   } = $props();
 
@@ -73,7 +73,7 @@
     class={['overflow-y-auto [scrollbar-width:none]', viewportClass]}
     onscroll={(e) => {
       measure();
-      onscroll(e);
+      onscroll?.(e);
     }}
   >
     {@render children()}

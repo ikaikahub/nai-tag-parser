@@ -1,5 +1,5 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel } from '$lib/napi';
+import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel, SAMPLERS } from '$lib/napi';
 import { addEasyCache, addLoras, ANIMA_MODELS, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
 import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
@@ -45,6 +45,43 @@ function workOf(record: GenerationRecord): GenerationWork {
   }
   const { steps, width, height, n_samples } = record.parameters;
   return { steps, width, height, samples: n_samples, passes: 1 };
+}
+
+// one line like "V5 Full · 832×1216 · 28 steps · CFG 5 · Euler", for showing what a generation ran with
+function formatSettings(model: string, size: Resolution, steps: number, scale: number, sampler: string, seed: number | null) {
+  const samplerLabel = SAMPLERS.find((option) => option.value === sampler)?.label ?? sampler;
+  const parts = [model, `${size.width}×${size.height}`, `${steps} steps`, `CFG ${scale}`, samplerLabel, seed !== null && `seed ${seed}`];
+  return parts.filter(Boolean).join(' · ');
+}
+
+const novelAiLabel = (id: string) => {
+  const model = MODELS.find((novelai) => novelai.id === id || novelai.mediumId === id);
+  return model ? `${model.label}${id === model.mediumId ? ' Medium' : ''}` : id;
+};
+
+export function recordSettings(record: GenerationRecord, seed: number) {
+  if (isComfyRecord(record)) {
+    const { workflow } = record;
+    const nodes = findNodes(workflow);
+    const sampler = workflow[nodes.sampler].inputs;
+    const latent = workflow[nodes.latent].inputs;
+    const file = Object.values(workflow).find((node) => node.inputs.unet_name)?.inputs.unet_name;
+    const model = ANIMA_MODELS.find((anima) => anima.file === file)?.label ?? String(file ?? 'ComfyUI');
+    const size = { width: latent.width as number, height: latent.height as number };
+    return formatSettings(model, size, sampler.steps as number, sampler.cfg as number, sampler.sampler_name as string, seed);
+  }
+  const { parameters } = record;
+  const size = { width: parameters.width, height: parameters.height };
+  return formatSettings(novelAiLabel(record.model), size, parameters.steps, parameters.scale, parameters.sampler, seed);
+}
+
+// medium effort runs with its own steps and sampler, whatever the setup has
+export function setupSettings(setup: GenerationSetup, size: Resolution, seed: number | null) {
+  const anima = animaModel(setup.model);
+  const model = anima ? anima.label : novelAiLabel(resolveModel(setup.model, setup.effort));
+  const medium = !anima && resolveModel(setup.model, setup.effort) !== setup.model;
+  const { steps, sampler } = medium ? MEDIUM_PARAMS : setup.params;
+  return formatSettings(model, size, steps, setup.params.scale, sampler, seed);
 }
 
 // the prompt generator's previews pass their own prompt, size and setup, anything left out follows the sidebar

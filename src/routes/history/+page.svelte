@@ -1,11 +1,15 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import GenerationCard from '$lib/components/GenerationCard.svelte';
+  import GenerationRow from '$lib/components/GenerationRow.svelte';
   import PromptText from '$lib/components/PromptText.svelte';
   import { getGenerationDetails } from '$lib/db/generations';
   import { toggleFavourite } from '$lib/db/images';
-  import { restoreGenerationSettings } from '$lib/generation';
+  import { recordSettings, restoreGenerationSettings } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
-  import { gallery, galleryFilter, refreshHistory, type GalleryItem } from '$lib/state/history.svelte';
+  import { gallery, galleryFilter, galleryView, refreshHistory, type GalleryItem } from '$lib/state/history.svelte';
+  import { buildPrompt } from '$lib/prompt';
+  import { groupSameTags, joinTags, parseTags } from '$lib/tags';
   import { usePrompt } from '$lib/state/mainPage.svelte';
 
   const SEARCH_DELAY_MS = 200;
@@ -31,8 +35,30 @@
   // every way of using an image's prompt also goes to it on the Generate tab
   async function use(image: GalleryItem, mode: RestoreMode) {
     if (mode !== 'text') restoreGenerationSettings((await getGenerationDetails(image.generation_id)).record, mode === 'seed', image.seed);
-    usePrompt(image.prompt_text, image.entry_id);
+    // one without an image isn't in the Generate tab's history
+    usePrompt(image.prompt_text, image.src ? image.entry_id : null);
   }
+
+  let copiedId = $state<number | null>(null);
+
+  async function copy(image: GalleryItem) {
+    await navigator.clipboard.writeText(image.prompt_text);
+    copiedId = image.id;
+    setTimeout(() => {
+      if (copiedId === image.id) copiedId = null;
+    }, 1500);
+  }
+
+  // what merging compares, the tags that get sent without the markers
+  function promptTags(image: GalleryItem) {
+    const built = buildPrompt(image.prompt_text);
+    return parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
+  }
+
+  // each row with the images merged into it, every image on its own unless merging is on
+  const rows = $derived(
+    galleryView.merge ? groupSameTags(images.items, promptTags) : images.items.map((item) => [{ item, reordered: false }]),
+  );
 
   function loadWhenVisible(sentinel: HTMLElement) {
     const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && gallery.loadMore());
@@ -40,6 +66,39 @@
     return () => observer.disconnect();
   }
 </script>
+
+<!-- a card, or a row with the rows merged into it under it -->
+{#snippet entry(image: GalleryItem, reordered: boolean, others: readonly { item: GalleryItem; reordered: boolean }[], nested = false)}
+  {#snippet tags()}<PromptText text={image.prompt_text} />{/snippet}
+  {#snippet actions()}
+    <button class="btn btn-ghost btn-xs" onclick={() => copy(image)}>
+      {copiedId === image.id ? '✅ Copied' : '📋 Copy'}
+    </button>
+    <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => use(image, 'text')}>Text</button>
+    <button class="btn btn-xs" onclick={() => use(image, 'settings')}>Text + settings</button>
+    <button class="btn btn-xs" onclick={() => use(image, 'seed')}>Text + settings + seed</button>
+  {/snippet}
+  {#snippet merged()}
+    {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
+  {/snippet}
+  {#if galleryView.rows}
+    <GenerationRow
+      src={image.src || null}
+      date={new Date(image.created_at)}
+      settings={recordSettings(JSON.parse(image.parameters_json), image.seed)}
+      favourite={image.favourite}
+      onfavourite={() => toggle(image)}
+      {reordered}
+      mergedCount={others.length}
+      mergedReordered={others.some((other) => other.reordered)}
+      merged={others.length ? merged : undefined}
+      tags={nested ? undefined : tags}
+      {actions}
+    />
+  {:else}
+    <GenerationCard src={image.src || null} size={image} favourite={image.favourite} onfavourite={() => toggle(image)} {tags} {actions} />
+  {/if}
+{/snippet}
 
 <div class="flex h-full flex-col">
   <div class="flex flex-wrap items-center gap-2 border-b border-base-300 p-2">
@@ -56,40 +115,30 @@
     >
       💖 Favourites only
     </button>
+    {#if galleryView.rows}
+      <button
+        class={['btn btn-sm', galleryView.merge && 'btn-primary']}
+        aria-pressed={galleryView.merge}
+        title="Shows images with the same tags in any order as one row"
+        onclick={() => (galleryView.merge = !galleryView.merge)}
+      >
+        🔗 Merge same prompts
+      </button>
+    {/if}
+    <button class="btn btn-sm" onclick={() => (galleryView.rows = !galleryView.rows)}>
+      {galleryView.rows ? '▦ Cards' : '☰ Rows'}
+    </button>
   </div>
 
   <div class="flex-1 overflow-y-auto p-3 [scrollbar-width:thin]">
-    <div class="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] items-start gap-3">
-      {#each images.items as image (image.id)}
-        <div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
-          <div class="relative">
-            <img
-              src={image.src}
-              alt=""
-              loading="lazy"
-              width={image.width}
-              height={image.height}
-              class="h-auto w-full rounded-box"
-            />
-            <button
-              class={['absolute right-2 bottom-2 text-lg leading-none', !image.favourite && 'opacity-60 grayscale']}
-              title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
-              onclick={() => toggle(image)}
-            >
-              💖
-            </button>
-          </div>
-          <div class="max-h-24 overflow-y-auto text-sm leading-6 break-words whitespace-pre-wrap [scrollbar-width:thin]">
-            <PromptText text={image.prompt_text} />
-          </div>
-          <div class="mt-auto flex flex-wrap gap-1">
-            <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => use(image, 'text')}>
-              Text
-            </button>
-            <button class="btn btn-xs" onclick={() => use(image, 'settings')}>Text + settings</button>
-            <button class="btn btn-xs" onclick={() => use(image, 'seed')}>Text + settings + seed</button>
-          </div>
-        </div>
+    <div
+      class={[
+        'gap-3',
+        galleryView.rows ? 'flex flex-col' : 'grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] items-start',
+      ]}
+    >
+      {#each rows as [{ item: first }, ...others] (first.id)}
+        {@render entry(first, false, others)}
       {:else}
         {#if !images.loading}
           <p class="text-sm opacity-50">

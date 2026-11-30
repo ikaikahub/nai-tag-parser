@@ -1,7 +1,7 @@
 import { db } from '$lib/db';
 import type { Resolution } from '$lib/presets';
 import { parseTags } from '$lib/tags';
-import { tagKey, type TagCategory } from '$lib/tagSuggestions';
+import { tagKey, type RelatedTagType, type TagCategory } from '$lib/tagSuggestions';
 import type { GenerationSetup } from './generate.svelte';
 import { pagedFeed } from './history.svelte';
 import { persisted } from './persisted.svelte';
@@ -26,9 +26,6 @@ export type Preview = {
   seed: number | null;
   entryId: number | null;
   image: { id: number; favourite: 0 | 1 } | null;
-  // seconds it should take, null before its model has been timed, and when it started running, null while waiting
-  estimate?: number | null;
-  startedAt?: number | null;
 };
 
 export type Candidate = {
@@ -42,9 +39,20 @@ export type Candidate = {
   preview: Preview | null;
   // preview cards show the prompt on one line until it's expanded
   expanded: boolean;
+  // as an ISO date
+  readonly createdAt: string;
 };
 
-type CandidateRow = { id: number; batch: number; tags_json: string; text: string | null; preview_json: string | null; expanded: 0 | 1 };
+type CandidateRow = {
+  id: number;
+  batch: number;
+  tags_json: string;
+  text: string | null;
+  preview_json: string | null;
+  expanded: 0 | 1;
+  // SQLite's datetime, UTC without the T and Z
+  created_at: string;
+};
 
 const fromRow = (row: CandidateRow): Candidate => ({
   id: row.id,
@@ -53,6 +61,7 @@ const fromRow = (row: CandidateRow): Candidate => ({
   text: row.text,
   preview: row.preview_json ? JSON.parse(row.preview_json) : null,
   expanded: !!row.expanded,
+  createdAt: `${row.created_at.replace(' ', 'T')}Z`,
 });
 
 // comma-separated terms, a candidate matches when every term is part of one of its tags, or of its caption for a
@@ -62,7 +71,7 @@ export const promptSearch = $state({ query: '' });
 async function fetchCandidates(offset: number, limit: number) {
   const terms = parseTags(promptSearch.query).map((term) => tagKey(term).replace(/[\\%_]/g, '\\$&'));
   const rows = await db.select<CandidateRow[]>(
-    `SELECT id, batch, tags_json, text, preview_json, expanded FROM prompt_candidates candidate
+    `SELECT id, batch, tags_json, text, preview_json, expanded, created_at FROM prompt_candidates candidate
      WHERE NOT EXISTS (
          SELECT 1 FROM json_each($1) term
          WHERE NOT EXISTS (
@@ -86,7 +95,7 @@ export const reloadCandidates = feed.reload;
 // the newest batch, kept apart from the loaded pages since a search can hide it
 export const batches = $state({ newest: -1 });
 
-async function insert(candidate: Omit<Candidate, 'id'>) {
+async function insert(candidate: Omit<Candidate, 'id' | 'createdAt'>) {
   const result = await db.execute('INSERT INTO prompt_candidates (batch, tags_json, text, preview_json, expanded) VALUES ($1, $2, $3, $4, $5)', [
     candidate.batch,
     JSON.stringify(candidate.tags),
@@ -94,14 +103,14 @@ async function insert(candidate: Omit<Candidate, 'id'>) {
     candidate.preview ? JSON.stringify(candidate.preview) : null,
     candidate.expanded ? 1 : 0,
   ]);
-  return { ...candidate, id: result.lastInsertId! };
+  return { ...candidate, id: result.lastInsertId!, createdAt: new Date().toISOString() };
 }
 
 export const newBatch = () => ++batches.newest;
 
 // saved and shown on top, even when the search wouldn't match them, until the search changes.
 // returns the shown copies, so previews filling in show up
-export async function addCandidates(added: Omit<Candidate, 'id'>[]) {
+export async function addCandidates(added: Omit<Candidate, 'id' | 'createdAt'>[]) {
   const saved: Candidate[] = [];
   for (const candidate of added) saved.push(await insert(candidate));
   promptHistory.items.unshift(...saved);
@@ -130,7 +139,7 @@ await db.execute(
 // candidates from before they moved into the database, saved oldest first so the order stays
 const savedBefore = await persisted('prompt-generator.json', { candidates: [] as Candidate[] });
 for (const candidate of $state.snapshot(savedBefore.candidates).reverse()) {
-  const { id: _, ...rest } = candidate;
+  const { id: _, createdAt: __, ...rest } = candidate;
   const stalled = rest.preview && !rest.preview.src && !rest.preview.failed;
   // files from before captions were saved have no text field
   const migrated = { ...rest, text: rest.text ?? null };
@@ -140,3 +149,25 @@ savedBefore.candidates = [];
 
 const [newest] = await db.select<{ batch: number | null }[]>('SELECT MAX(batch) AS batch FROM prompt_candidates');
 batches.newest = newest?.batch ?? -1;
+
+// the Prompts page as it was left, kept between launches. the choices are checked against the page's own lists
+// there, an empty Input starts from the main prompt and a missing preview size or setup from the main page's
+export const promptPage = await persisted('prompts-page.json', {
+  mode: 'generate' as string,
+  tags: '',
+  task: 'none' as string,
+  predictMeta: false,
+  appendCaption: false,
+  rating: 'general' as string,
+  length: 'long' as string,
+  count: 4,
+  columns: 3,
+  previewsOn: false,
+  previewSize: null as Resolution | null,
+  previewSetup: null as GenerationSetup | null,
+  // one candidate per row instead of cards, and rows with the same tags merged into one
+  rows: false,
+  merge: false,
+  suggestQuery: '',
+  suggestTypes: ['general', 'character', 'copyright', 'artist'] as RelatedTagType[],
+});

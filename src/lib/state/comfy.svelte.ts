@@ -1,8 +1,18 @@
-import { ANIMA_WORKFLOW, findNodes, getComfyOptions, type ChoiceGuide, type ComfyOptions } from '$lib/comfy';
+import { ANIMA_WORKFLOW, ComfyUnreachableError, findNodes, getComfyOptions, type ChoiceGuide, type ComfyOptions } from '$lib/comfy';
 import { settings } from './settings.svelte';
 
 // the samplers and schedulers the ComfyUI server offers, loaded while an Anima model is picked
 export const comfyOptions = $state<ComfyOptions & { error: string }>({ models: [], samplers: [], schedulers: [], loras: [], error: '' });
+
+// the popup shown when ComfyUI doesn't answer, from whichever page was asking
+export const comfyUnavailable = $state({ open: false });
+
+// true when the error was ComfyUI not answering, which opens the popup instead of showing the error
+export function handleUnreachable(error: unknown) {
+  if (!(error instanceof ComfyUnreachableError)) return false;
+  comfyUnavailable.open = true;
+  return true;
+}
 
 // bumped by each refresh, so an address typed halfway that fails slowly can't overwrite the newer answer
 let refreshVersion = 0;
@@ -13,7 +23,9 @@ export async function refreshComfyOptions() {
     const options = await getComfyOptions(settings.comfyAddress, ANIMA_WORKFLOW, findNodes(ANIMA_WORKFLOW));
     if (version === refreshVersion) Object.assign(comfyOptions, options, { error: '' });
   } catch (e) {
-    if (version === refreshVersion) comfyOptions.error = e instanceof Error ? e.message : String(e);
+    if (version !== refreshVersion) return;
+    // no popup here, this runs on its own at launch and while the address is typed. generating shows it instead
+    comfyOptions.error = e instanceof ComfyUnreachableError ? '' : e instanceof Error ? e.message : String(e);
   }
 }
 

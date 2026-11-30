@@ -492,7 +492,7 @@ pub fn run() {
         kind: MigrationKind::Up,
     }];
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init());
 
     #[cfg(desktop)]
     let builder = builder

@@ -15,6 +15,8 @@ export async function listGenerations(offset: number, limit: number): Promise<Ge
          FROM generations g
          JOIN generation_image gi ON gi.generation_id = g.id
          JOIN images i ON i.id = gi.image_id
+         -- the old favourite prompts have an image row without a file, they only show in the gallery
+         WHERE i.relative_path <> ''
          GROUP BY COALESCE(g.group_id, g.id)
          ORDER BY COALESCE(g.group_id, g.id) DESC
          LIMIT $1 OFFSET $2`,
