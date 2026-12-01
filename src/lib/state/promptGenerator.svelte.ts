@@ -1,9 +1,14 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { db } from '$lib/db';
+import { saveGeneration } from '$lib/db/generations';
+import { buildGeneration } from '$lib/generation';
+import { buildPrompt } from '$lib/prompt';
+import { formatTags, joinTags, parseTags } from '$lib/tags';
 import type { Resolution } from '$lib/presets';
-import { parseTags } from '$lib/tags';
-import { tagKey, type RelatedTagType, type TagCategory } from '$lib/tagSuggestions';
-import type { GenerationSetup } from './generate.svelte';
-import { pagedFeed } from './history.svelte';
+import type { RelatedTagType, TagCategory } from '$lib/tagSuggestions';
+import type { GenerationRecord } from '$lib/db/generations';
+import { generationSettings, setupFor, type GenerationSetup } from './generate.svelte';
+import type { GenerationProgress } from './generationTimes.svelte';
 import { persisted } from './persisted.svelte';
 
 // a candidate's tags, so they can be coloured, filtered and struck out one by one
@@ -26,6 +31,8 @@ export type Preview = {
   seed: number | null;
   entryId: number | null;
   image: { id: number; favourite: 0 | 1 } | null;
+  // a saved request to make again with this seed, in place of one built from the setup
+  readonly record?: GenerationRecord;
 };
 
 export type Candidate = {
@@ -41,6 +48,8 @@ export type Candidate = {
   expanded: boolean;
   // as an ISO date
   readonly createdAt: string;
+  // the gallery image that stands for it, a no-image entry until its preview replaces it
+  imageId: number | null;
 };
 
 type CandidateRow = {
@@ -52,6 +61,7 @@ type CandidateRow = {
   expanded: 0 | 1;
   // SQLite's datetime, UTC without the T and Z
   created_at: string;
+  image_id: number | null;
 };
 
 const fromRow = (row: CandidateRow): Candidate => ({
@@ -62,40 +72,28 @@ const fromRow = (row: CandidateRow): Candidate => ({
   preview: row.preview_json ? JSON.parse(row.preview_json) : null,
   expanded: !!row.expanded,
   createdAt: `${row.created_at.replace(' ', 'T')}Z`,
+  imageId: row.image_id,
 });
 
-// comma-separated terms, a candidate matches when every term is part of one of its tags, or of its caption for a
-// caption candidate. spaces and underscores count the same, the way tags are written both ways
-export const promptSearch = $state({ query: '' });
+const CANDIDATE_COLUMNS = 'id, batch, tags_json, text, preview_json, expanded, created_at, image_id';
 
-async function fetchCandidates(offset: number, limit: number) {
-  const terms = parseTags(promptSearch.query).map((term) => tagKey(term).replace(/[\\%_]/g, '\\$&'));
-  const rows = await db.select<CandidateRow[]>(
-    `SELECT id, batch, tags_json, text, preview_json, expanded, created_at FROM prompt_candidates candidate
-     WHERE NOT EXISTS (
-         SELECT 1 FROM json_each($1) term
-         WHERE NOT EXISTS (
-             SELECT 1 FROM json_each(candidate.tags_json) tag
-             WHERE REPLACE(LOWER(json_extract(tag.value, '$.value')), '_', ' ') LIKE '%' || term.value || '%' ESCAPE '\\')
-           AND (candidate.text IS NULL
-             OR REPLACE(LOWER(candidate.text), '_', ' ') NOT LIKE '%' || term.value || '%' ESCAPE '\\'))
-     ORDER BY id DESC
-     LIMIT $2 OFFSET $3`,
-    [JSON.stringify(terms), limit, offset],
-  );
-  return rows.map(fromRow);
+// the newest batch number, and its candidates, which Regenerate works on. the candidates themselves show in the
+// gallery through their entries
+export const batches = $state({ newest: -1 });
+export const latestBatch = $state({ items: [] as Candidate[] });
+
+// the previews queued or running, by candidate, so the gallery can show their progress
+export const previewProgress = new SvelteMap<number, GenerationProgress>();
+
+// the Gallery's way of asking for a candidate's preview, which the TIPO sidebar handles while it's mounted
+export const candidateActions = { generatePreview: null as ((candidateId: number) => void) | null };
+
+export async function getCandidate(id: number) {
+  const [row] = await db.select<CandidateRow[]>(`SELECT ${CANDIDATE_COLUMNS} FROM prompt_candidates WHERE id = $1`, [id]);
+  return row ? fromRow(row) : null;
 }
 
-const feed = pagedFeed(fetchCandidates);
-// the loaded pages, newest first
-export const promptHistory = feed.feed;
-export const loadMoreCandidates = feed.loadMore;
-export const reloadCandidates = feed.reload;
-
-// the newest batch, kept apart from the loaded pages since a search can hide it
-export const batches = $state({ newest: -1 });
-
-async function insert(candidate: Omit<Candidate, 'id' | 'createdAt'>) {
+async function insert(candidate: Omit<Candidate, 'id' | 'createdAt' | 'imageId'>): Promise<Candidate> {
   const result = await db.execute('INSERT INTO prompt_candidates (batch, tags_json, text, preview_json, expanded) VALUES ($1, $2, $3, $4, $5)', [
     candidate.batch,
     JSON.stringify(candidate.tags),
@@ -103,31 +101,31 @@ async function insert(candidate: Omit<Candidate, 'id' | 'createdAt'>) {
     candidate.preview ? JSON.stringify(candidate.preview) : null,
     candidate.expanded ? 1 : 0,
   ]);
-  return { ...candidate, id: result.lastInsertId!, createdAt: new Date().toISOString() };
+  return { ...candidate, id: result.lastInsertId!, createdAt: new Date().toISOString(), imageId: null };
 }
 
 export const newBatch = () => ++batches.newest;
 
-// saved and shown on top, even when the search wouldn't match them, until the search changes.
-// returns the shown copies, so previews filling in show up
-export async function addCandidates(added: Omit<Candidate, 'id' | 'createdAt'>[]) {
+// a new batch takes over as the latest one. returns the reactive copies, so previews filling in show up
+export async function addCandidates(added: Omit<Candidate, 'id' | 'createdAt' | 'imageId'>[]) {
   const saved: Candidate[] = [];
   for (const candidate of added) saved.push(await insert(candidate));
-  promptHistory.items.unshift(...saved);
-  return promptHistory.items.slice(0, saved.length);
+  if (saved[0] && saved[0].batch !== latestBatch.items[0]?.batch) latestBatch.items = [];
+  latestBatch.items.unshift(...saved);
+  return latestBatch.items.slice(0, saved.length);
 }
 
-// writes what can change after a candidate is made. a preview finishing after a search reloaded the pages updates
-// the copy that's shown now
+// writes what can change after a candidate is made, and to the latest batch's copy when it's a different object
 export async function saveCandidate(candidate: Candidate) {
-  const { preview, expanded } = $state.snapshot(candidate);
-  await db.execute('UPDATE prompt_candidates SET preview_json = $1, expanded = $2 WHERE id = $3', [
+  const { preview, expanded, imageId } = $state.snapshot(candidate);
+  await db.execute('UPDATE prompt_candidates SET preview_json = $1, expanded = $2, image_id = $3 WHERE id = $4', [
     preview ? JSON.stringify(preview) : null,
     expanded ? 1 : 0,
+    imageId,
     candidate.id,
   ]);
-  const shown = promptHistory.items.find((item) => item.id === candidate.id);
-  if (shown && shown !== candidate) Object.assign(shown, { preview, expanded });
+  const shown = latestBatch.items.find((item) => item.id === candidate.id);
+  if (shown && shown !== candidate) Object.assign(shown, { preview, expanded, imageId });
 }
 
 // a preview that was still being made when the app closed never will be
@@ -139,7 +137,7 @@ await db.execute(
 // candidates from before they moved into the database, saved oldest first so the order stays
 const savedBefore = await persisted('prompt-generator.json', { candidates: [] as Candidate[] });
 for (const candidate of $state.snapshot(savedBefore.candidates).reverse()) {
-  const { id: _, createdAt: __, ...rest } = candidate;
+  const { id: _, createdAt: __, imageId: ___, ...rest } = candidate;
   const stalled = rest.preview && !rest.preview.src && !rest.preview.failed;
   // files from before captions were saved have no text field
   const migrated = { ...rest, text: rest.text ?? null };
@@ -149,6 +147,33 @@ savedBefore.candidates = [];
 
 const [newest] = await db.select<{ batch: number | null }[]>('SELECT MAX(batch) AS batch FROM prompt_candidates');
 batches.newest = newest?.batch ?? -1;
+latestBatch.items = (
+  await db.select<CandidateRow[]>(`SELECT ${CANDIDATE_COLUMNS} FROM prompt_candidates WHERE batch = $1 ORDER BY id DESC`, [batches.newest])
+).map(fromRow);
+
+// candidates from before they had gallery entries get one, once. one with a preview is already in the gallery as
+// that image, the rest become no-image entries dated when the candidate was made, so they don't all show as new
+export async function linkOldCandidates() {
+  const rows = await db.select<CandidateRow[]>(`SELECT ${CANDIDATE_COLUMNS} FROM prompt_candidates WHERE image_id IS NULL ORDER BY id`);
+  for (const candidate of rows.map(fromRow)) {
+    let imageId = candidate.preview?.image?.id ?? null;
+    if (imageId === null) {
+      const tags = formatTags(candidate.tags.map((tag) => (tag.category === 'artist' ? `@${tag.value}` : tag.value)));
+      const promptText = [candidate.text === null || candidate.tags.length ? tags : '', candidate.text].filter(Boolean).join('\n');
+      const size = candidate.preview?.size ?? { ...generationSettings.size };
+      const setup = candidate.preview?.setup ?? setupFor(generationSettings.model);
+      const record = buildGeneration({ promptText, size, samples: 1, setup });
+      const built = buildPrompt(promptText);
+      const entryTags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
+      const seed = 'parameters' in record ? record.parameters.seed : 0;
+      const { generationId, imageIds } = await saveGeneration(record, promptText, size, entryTags, [{ path: '', seed }]);
+      await db.execute('UPDATE generations SET created_at = $1 WHERE id = $2', [candidate.createdAt, generationId]);
+      imageId = imageIds[0];
+    }
+    await db.execute('UPDATE prompt_candidates SET image_id = $1 WHERE id = $2', [imageId, candidate.id]);
+  }
+  return rows.length;
+}
 
 // the Prompts page as it was left, kept between launches. the choices are checked against the page's own lists
 // there, an empty Input starts from the main prompt and a missing preview size or setup from the main page's
@@ -160,13 +185,9 @@ export const promptPage = await persisted('prompts-page.json', {
   rating: 'general' as string,
   length: 'long' as string,
   count: 4,
-  columns: 3,
   previewsOn: false,
   previewSize: null as Resolution | null,
   previewSetup: null as GenerationSetup | null,
-  // one candidate per row instead of cards, and rows with the same tags merged into one
-  rows: false,
-  merge: false,
   suggestQuery: '',
   suggestTypes: ['general', 'character', 'copyright', 'artist'] as RelatedTagType[],
 });

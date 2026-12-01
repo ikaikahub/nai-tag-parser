@@ -31,7 +31,7 @@ export function estimateSetupSeconds(setup: GenerationSetup, size: Resolution, s
   });
 }
 
-function workOf(record: GenerationRecord): GenerationWork {
+export function workOf(record: GenerationRecord): GenerationWork {
   if (isComfyRecord(record)) {
     const sampler = record.workflow[ANIMA_NODES.sampler].inputs;
     const latent = record.workflow[ANIMA_NODES.latent].inputs;
@@ -94,7 +94,74 @@ export type GenerationOptions = {
   readonly categories?: ReadonlyMap<string, TagCategory>;
   // a promise for generations queued together before the first one has a history entry
   readonly groupId?: number | null | Promise<number | null>;
+  // a saved request sent again as it is, in place of one built from the setup
+  readonly record?: GenerationRecord;
 };
+
+// a saved request with another seed, for making more of the same image. it makes one image
+export function withSeed(record: GenerationRecord, seed: number): GenerationRecord {
+  const copy: GenerationRecord = structuredClone(record);
+  if (isComfyRecord(copy)) {
+    const nodes = findNodes(copy.workflow);
+    copy.workflow[nodes.sampler].inputs.seed = seed;
+    copy.workflow[nodes.latent].inputs.batch_size = 1;
+  } else {
+    copy.parameters.seed = seed;
+    copy.parameters.n_samples = 1;
+  }
+  return copy;
+}
+
+// the model a saved request ran on, as the timings and the model picker know it
+function recordModel(record: GenerationRecord) {
+  if (!isComfyRecord(record)) return record.model;
+  const files = Object.values(record.workflow).map((node) => node.inputs.unet_name);
+  return ANIMA_MODELS.find((anima) => files.includes(anima.file))?.id ?? null;
+}
+
+export function estimateRecordSeconds(record: GenerationRecord) {
+  const model = recordModel(record);
+  return model === null ? null : estimateGenerationSeconds(model, workOf(record));
+}
+
+// a saved request's model, sampling and size as a setup, for making new prompts with it. its quality tags and UC
+// preset were merged into the prompt it sent, so those and furry mode come from the fallback
+export function setupFromRecord(record: GenerationRecord, fallback: GenerationSetup): { setup: GenerationSetup; size: Resolution } {
+  const work = workOf(record);
+  const size = { width: work.width, height: work.height };
+  const { quality, ucPreset, mode } = fallback;
+  if (isComfyRecord(record)) {
+    const { workflow } = record;
+    const nodes = findNodes(workflow);
+    const sampler = workflow[nodes.sampler].inputs;
+    const workflowNodes = Object.values(workflow);
+    const loraNode = workflowNodes.find((node) => node.class_type === 'LoraLoaderModelOnly');
+    const easyCacheNode = workflowNodes.find((node) => node.class_type === 'EasyCache');
+    const params = {
+      ...fallback.params,
+      steps: sampler.steps as number,
+      scale: sampler.cfg as number,
+      sampler: sampler.sampler_name as string,
+      scheduler: sampler.scheduler as string,
+      seed: null,
+      easyCache: easyCacheNode
+        ? {
+            enabled: true,
+            reuseThreshold: easyCacheNode.inputs.reuse_threshold as number,
+            startPercent: easyCacheNode.inputs.start_percent as number,
+            endPercent: easyCacheNode.inputs.end_percent as number,
+          }
+        : { ...fallback.params.easyCache, enabled: false },
+    };
+    const lora = { lora: (loraNode?.inputs.lora_name as string | undefined) ?? '', loraStrength: (loraNode?.inputs.strength_model as number | undefined) ?? 1 };
+    return { setup: { model: recordModel(record) ?? fallback.model, effort: 'high', mode, quality, ucPreset, params, ...lora }, size };
+  }
+  const model = MODELS.find((novelai) => novelai.id === record.model || novelai.mediumId === record.model);
+  const { parameters } = record;
+  const params = { ...fallback.params, steps: parameters.steps, scale: parameters.scale, sampler: parameters.sampler, cfg_rescale: parameters.cfg_rescale, seed: null };
+  const effort = model && record.model === model.mediumId ? 'medium' : 'high';
+  return { setup: { model: model?.id ?? fallback.model, effort, mode, quality, ucPreset, params, lora: '', loraStrength: 1 }, size };
+}
 
 // NovelAI reads artists as artist:name, the prompts here write them the Anima way as @name. a tag only counts
 // when a letter or digit follows the @, so emoticon tags like @_@ stay as they are
@@ -241,8 +308,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const promptText = options.promptText ?? prompt.text;
   const setup = options.setup ?? setupFor(generationSettings.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
-  const categories = animaModel(setup.model) ? await tagCategories(animaLookupTags(promptText)) : undefined;
-  const record = buildGeneration({ ...options, setup, categories });
+  const categories = !options.record && animaModel(setup.model) ? await tagCategories(animaLookupTags(promptText)) : undefined;
+  const record = options.record ?? buildGeneration({ ...options, setup, categories });
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 

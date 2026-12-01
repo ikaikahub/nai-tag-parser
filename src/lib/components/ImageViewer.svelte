@@ -1,150 +1,119 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { fade } from 'svelte/transition';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import ImageIcons from './ImageIcons.svelte';
+  import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
+  import { ANIMATION_MS } from '$lib/theme';
 
+  // one image at a time over the gallery's content, stepping through them in the order they're listed
   let {
     src,
     size,
-    onbackgroundclick,
-    children,
-  }: { src: string; size: Resolution; onbackgroundclick?: () => void; children: Snippet } = $props();
+    favourite,
+    position,
+    promptPosition,
+    onclose,
+    onstep,
+    onstepprompt,
+    onfavourite,
+    ondownload,
+    ondelete,
+    ongoto,
+  }: {
+    // null for an old favourite prompt that never had an image
+    src: string | null;
+    size: Resolution;
+    favourite: 0 | 1;
+    // like "3 / 40" across everything listed
+    position: string;
+    // like "2 / 5" within its prompt's images when it's merged with others, null otherwise
+    promptPosition: string | null;
+    onclose: () => void;
+    onstep: (direction: 1 | -1) => void;
+    onstepprompt: (direction: 1 | -1) => void;
+    onfavourite: () => void;
+    ondownload: () => void;
+    ondelete: () => void;
+    ongoto: () => void;
+  } = $props();
 
-  let container = $state<HTMLElement>();
-  let image = $state<HTMLImageElement>();
-  let containerWidth = $state(0);
-  let containerHeight = $state(0);
+  // further than this sideways between press and release is a swipe
+  const SWIPE_DISTANCE = 40;
 
-  const fitScale = $derived(Math.min(containerWidth / size.width, containerHeight / size.height));
-  let scale = $state(1);
-  let x = $state(0);
-  let y = $state(0);
-  let drag = $state<{ x: number; y: number } | null>(null);
-  let pinch: number | null = null;
+  let zoomable = $state<ZoomableImage>();
 
-  const zoomed = $derived(scale > 1);
-
-  function reset() {
-    scale = 1;
-    x = 0;
-    y = 0;
-  }
-
-  function zoomTo(el: HTMLElement, clientX: number, clientY: number, next: number) {
-    const r = el.getBoundingClientRect();
-    const cx = clientX - r.left - r.width / 2;
-    const cy = clientY - r.top - r.height / 2;
-    next = Math.min(Math.max(next, 1), 10);
-    x = cx - (cx - x) * (next / scale);
-    y = cy - (cy - y) * (next / scale);
-    scale = next;
-    if (scale === 1) reset();
-  }
-
-  const distance = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-
+  // a new image starts unzoomed
   $effect(() => {
-    if (!container) return;
-    const el = container;
-    const onwheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !zoomed) return;
-      e.preventDefault();
-      zoomTo(el, e.clientX, e.clientY, scale * Math.exp(-e.deltaY * 0.0015));
-    };
-    const ontouchstart = (e: TouchEvent) => {
-      if (e.touches.length !== 2) return;
-      pinch = distance(e.touches);
-      drag = null;
-    };
-    const ontouchmove = (e: TouchEvent) => {
-      if (pinch === null || e.touches.length !== 2) return;
-      e.preventDefault();
-      const d = distance(e.touches);
-      const [a, b] = [e.touches[0], e.touches[1]];
-      zoomTo(el, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2, (scale * d) / pinch);
-      pinch = d;
-    };
-    const ontouchend = (e: TouchEvent) => {
-      if (e.touches.length < 2) pinch = null;
-    };
-    el.addEventListener('wheel', onwheel, { passive: false });
-    el.addEventListener('touchstart', ontouchstart);
-    el.addEventListener('touchmove', ontouchmove, { passive: false });
-    el.addEventListener('touchend', ontouchend);
-    return () => {
-      el.removeEventListener('wheel', onwheel);
-      el.removeEventListener('touchstart', ontouchstart);
-      el.removeEventListener('touchmove', ontouchmove);
-      el.removeEventListener('touchend', ontouchend);
-    };
+    void src;
+    zoomable?.resetZoom();
   });
 
-  let pressedAt: { x: number; y: number } | null = null;
-
-  function startPan(e: PointerEvent & { currentTarget: HTMLElement }) {
-    pressedAt = { x: e.clientX, y: e.clientY };
-    if (!zoomed || pinch !== null) return;
-    drag = { x: e.clientX - x, y: e.clientY - y };
-    e.currentTarget.setPointerCapture(e.pointerId);
+  function onkeydown(e: KeyboardEvent) {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      onstep(e.key === 'ArrowRight' ? 1 : -1);
+    } else if (e.key === 'Escape') {
+      // so the gallery under it doesn't also take it as clearing its selection
+      e.preventDefault();
+      onclose();
+    }
   }
 
-  function pan(e: PointerEvent) {
-    if (!drag || pinch !== null) return;
-    x = e.clientX - drag.x;
-    y = e.clientY - drag.y;
-  }
+  // a zoomed image takes the pointer itself to pan, so a swipe only reaches here when it isn't zoomed
+  let swipeStart: { x: number; y: number } | null = null;
 
-  function toggleZoom(el: HTMLElement, clientX: number, clientY: number) {
-    if (zoomed) return reset();
-    const fillScale = Math.max(containerWidth / size.width, containerHeight / size.height);
-    zoomTo(el, clientX, clientY, fillScale / fitScale);
-  }
-
-  function onclick(e: MouseEvent & { currentTarget: HTMLElement }) {
-    const moved = pressedAt && Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) > 4;
-    if (moved || !image) return;
-    const rect = image.getBoundingClientRect();
-    const onImage = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-    if (onImage) toggleZoom(e.currentTarget, e.clientX, e.clientY);
-    else onbackgroundclick?.();
-  }
-
-  function onkeydown(e: KeyboardEvent & { currentTarget: HTMLElement }) {
-    if (e.key !== 'Enter') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    toggleZoom(e.currentTarget, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  function endSwipe(e: PointerEvent) {
+    if (!swipeStart) return;
+    const dx = e.clientX - swipeStart.x;
+    const dy = e.clientY - swipeStart.y;
+    swipeStart = null;
+    if (Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy)) onstep(dx < 0 ? 1 : -1);
   }
 </script>
 
-<div
-  bind:this={container}
-  bind:clientWidth={containerWidth}
-  bind:clientHeight={containerHeight}
-  class={[
-    'grid size-full place-items-center overflow-hidden',
-    zoomed ? 'touch-none' : 'touch-pan-y',
-    zoomed && (drag ? 'cursor-grabbing' : 'cursor-grab'),
-  ]}
-  role="button"
-  tabindex="0"
-  aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
-  onpointerdown={startPan}
-  onpointermove={pan}
-  onpointerup={() => (drag = null)}
-  {onclick}
-  {onkeydown}
->
-  <div class="group relative" style:width="{size.width * fitScale}px" style:height="{size.height * fitScale}px">
-    <img
-      bind:this={image}
-      {src}
-      alt=""
-      loading="lazy"
-      draggable="false"
-      width={size.width}
-      height={size.height}
-      class={['size-full', !zoomed && 'cursor-zoom-in']}
-      style:transform="translate({x}px, {y}px) scale({scale})"
-    />
-    {#if !zoomed}{@render children()}{/if}
+<svelte:window {onkeydown} />
+
+<div class="absolute inset-0 z-30 flex flex-col bg-background/95" transition:fade={{ duration: ANIMATION_MS }}>
+  <div class="flex shrink-0 flex-wrap items-center gap-1 border-b p-2">
+    <Button variant="ghost" size="icon-sm" title="Close" onclick={onclose}>✕</Button>
+    <span class="text-sm tabular-nums opacity-70">{position}</span>
+  </div>
+
+  <div
+    class="relative min-h-0 flex-1 touch-none"
+    onpointerdown={(e) => e.isPrimary && (swipeStart = { x: e.clientX, y: e.clientY })}
+    onpointerup={endSwipe}
+    onpointercancel={() => (swipeStart = null)}
+    role="presentation"
+  >
+    {#snippet icons()}
+      <!-- a fresh copy per image, so a delete armed on one doesn't carry over to the next -->
+      {#key src}
+        <ImageIcons {favourite} shown {onfavourite} ondownload={src ? ondownload : undefined} {ondelete} />
+      {/key}
+    {/snippet}
+    {#if src}
+      <!-- a tap on the image closes the viewer, like zooming back out -->
+      <div class="size-full cursor-zoom-out">
+        <ZoomableImage bind:this={zoomable} {src} {size} overlay={icons} ontap={onclose} />
+      </div>
+    {:else}
+      <div class="relative grid size-full place-items-center text-sm opacity-60">No image{@render icons()}</div>
+    {/if}
+    <Button variant="secondary" size="icon" class="absolute top-1/2 left-2 -translate-y-1/2 max-md:hidden" title="Previous image" onclick={() => onstep(-1)}>‹</Button>
+    <Button variant="secondary" size="icon" class="absolute top-1/2 right-2 -translate-y-1/2 max-md:hidden" title="Next image" onclick={() => onstep(1)}>›</Button>
+  </div>
+
+  <div class="flex shrink-0 items-center justify-center gap-2 border-t p-2">
+    {#if promptPosition}
+      <Button variant="outline" size="sm" onclick={() => onstepprompt(-1)}>⏮ Previous prompt</Button>
+      <span class="text-sm tabular-nums opacity-70" title="Images of this prompt">{promptPosition}</span>
+    {/if}
+    <Button variant="outline" size="sm" title="Close and show it in the list" onclick={ongoto}>Go to</Button>
+    {#if promptPosition}
+      <Button variant="outline" size="sm" onclick={() => onstepprompt(1)}>Next prompt ⏭</Button>
+    {/if}
   </div>
 </div>

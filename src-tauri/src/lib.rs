@@ -490,6 +490,13 @@ pub fn run() {
         sql: "-- a task that writes a caption instead of tags keeps it here
                 ALTER TABLE prompt_candidates ADD COLUMN text TEXT NULL;",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 11,
+        description: "prompt_candidate_image",
+        sql: "-- the gallery image that stands for a candidate, a no-image entry until its preview replaces it
+                ALTER TABLE prompt_candidates ADD COLUMN image_id INTEGER NULL;",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init());

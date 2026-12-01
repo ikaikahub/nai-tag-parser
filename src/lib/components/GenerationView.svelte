@@ -2,11 +2,13 @@
   import { untrack } from 'svelte';
   import { ANIMATION_MS } from '$lib/theme';
   import { Spinner } from '$lib/components/ui/spinner/index.js';
+  import ImageIcons from './ImageIcons.svelte';
   import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
   import { settings } from '$lib/state/settings.svelte';
   import { saveImage } from '$lib/images';
   import { toggleFavourite } from '$lib/db/images';
+  import { deleteImages } from '$lib/state/history.svelte';
 
   // saved images have a favourite flag, the previews of a generation in progress don't
   type Image = { id: number; src: string | null; fileName?: string; relative_path?: string; favourite?: 0 | 1 };
@@ -149,38 +151,25 @@
           {/if}
         </div>
       {:else if image.src}
-        <div class={['size-full', showsOne ? 'cursor-zoom-in' : 'cursor-pointer']}>
+        <!-- a batch's grid image opens it on its own, which a tap closes again. a single image has nothing to tap for -->
+        <div class={['size-full', images.length > 1 && (image.id === focusedId ? 'cursor-zoom-out' : 'cursor-zoom-in')]}>
           <ZoomableImage
             bind:this={zoomables[image.id]}
             src={image.src}
             {size}
             ontap={() => toggleFocus(image)}
             onzoomstart={() => images.length > 1 && focusedId !== image.id && onfocus?.(image.id)}
-          />
-        </div>
-        <div class="absolute right-2 bottom-2 z-10 flex gap-2 text-lg leading-none">
-          {#if image.favourite !== undefined}
-            <!-- a favourite's heart always shows, so favourites stand out in a batch -->
-            <button
-              class={[
-                'transition-opacity',
-                image.favourite
-                  ? 'opacity-100'
-                  : ['grayscale', showsOne ? 'opacity-60' : 'opacity-0 pointer-coarse:opacity-60 group-hover:opacity-60 focus-visible:opacity-60'],
-              ]}
-              title={image.favourite ? 'Remove from favourites' : 'Add to favourites'}
-              onclick={() => toggleFavourite(image as Image & { favourite: 0 | 1 })}
-            >
-              💖
-            </button>
-          {/if}
-          <button
-            class={['transition-opacity', showsOne ? 'opacity-80' : 'opacity-0 pointer-coarse:opacity-80 group-hover:opacity-80 focus-visible:opacity-80']}
-            title="Download"
-            onclick={() => image.relative_path && image.fileName && saveImage(image.relative_path, image.fileName)}
           >
-            💾
-          </button>
+            {#snippet overlay()}
+              <ImageIcons
+                favourite={image.favourite}
+                shown={showsOne}
+                onfavourite={() => toggleFavourite(image as Image & { favourite: 0 | 1 })}
+                ondownload={image.relative_path && image.fileName ? () => saveImage(image.relative_path!, image.fileName!) : undefined}
+                ondelete={image.favourite !== undefined ? () => deleteImages({ all: false, ids: [image.id] }) : undefined}
+              />
+            {/snippet}
+          </ZoomableImage>
         </div>
       {/if}
     </div>

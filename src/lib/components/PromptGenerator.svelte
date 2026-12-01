@@ -1,16 +1,12 @@
 <script lang="ts">
   import { Switch } from '$lib/components/ui/switch/index.js';
   import { Progress } from '$lib/components/ui/progress/index.js';
-  import { Slider } from '$lib/components/ui/slider/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { Channel, invoke } from '@tauri-apps/api/core';
-  import { untrack } from 'svelte';
-  import { MediaQuery, SvelteMap } from 'svelte/reactivity';
+  import { onMount, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import GenerationSettings from './GenerationSettings.svelte';
-  import GenerationCard from './GenerationCard.svelte';
-  import GenerationRow from './GenerationRow.svelte';
   import Dialog from './Dialog.svelte';
   import ModelBar from './ModelBar.svelte';
   import PresetMenus from './PresetMenus.svelte';
@@ -21,39 +17,54 @@
   import BaseSidebar from './BaseSidebar.svelte';
   import ToggleButton from './ToggleButton.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
-  import { toggleFavourite } from '$lib/db/images';
-  import { estimateSetupSeconds, runGeneration, setupSettings } from '$lib/generation';
+  import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
+  import { deleteImageRows, selectedEntries, type SelectedEntry } from '$lib/db/images';
+  import { clearSelection, currentSelection, selectedCount } from '$lib/state/gallerySelection.svelte';
+  import {
+    buildGeneration,
+    estimateRecordSeconds,
+    estimateSetupSeconds,
+    runGeneration,
+    setupFromRecord,
+    withSeed,
+    workOf,
+  } from '$lib/generation';
   import { imageUrl } from '$lib/images';
   import { resolveModel } from '$lib/napi';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { refreshAccount } from '$lib/state/account.svelte';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import type { RestoreMode } from '$lib/state/favourites.svelte';
-  import { generationSettings, modelDefaults, prompt, setupFor, useSetup, type GenerationSetup } from '$lib/state/generate.svelte';
-  import { history, refreshHistory } from '$lib/state/history.svelte';
-  import { usePrompt } from '$lib/state/mainPage.svelte';
-  import { settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
+  import { generationSettings, modelDefaults, prompt, setupFor, type GenerationSetup } from '$lib/state/generate.svelte';
+  import { gallery, galleryQuery, history, refreshHistory } from '$lib/state/history.svelte';
+  import { isBlacklisted, settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
   import { estimateTime, formatSeconds, GenerationProgress, recordTime } from '$lib/state/generationTimes.svelte';
   import {
     addCandidates,
-    batches,
-    loadMoreCandidates,
+    candidateActions,
+    getCandidate,
+    latestBatch,
     newBatch,
-    promptHistory,
+    previewProgress,
     promptPage,
-    promptSearch,
-    reloadCandidates,
     saveCandidate,
     type Candidate,
     type CandidateTag,
     type Preview,
   } from '$lib/state/promptGenerator.svelte';
-  import { formatTags, groupSameTags, parseTags } from '$lib/tags';
-  import { TAG_COLOURS, tagCategories, tagKey, type TagCategory } from '$lib/tagSuggestions';
+  import { formatTags, joinTags, parseTags } from '$lib/tags';
+  import { tagCategories, tagKey, type TagCategory } from '$lib/tagSuggestions';
 
-  // the Prompts tab, which stays mounted while another tab shows
+  // the Gallery's sidebar, with TIPO's controls. the tab stays mounted while another tab shows
   let { visible }: { visible: boolean } = $props();
+
+  // with images picked in the gallery, Generate makes more of them instead
+  const selecting = $derived(selectedCount() > 0);
+  // new prompts from TIPO instead of the same prompt again, and the preview settings instead of each one's own
+  let varyWithTipo = $state(false);
+  let overrideSettings = $state(false);
+  // the first of the new images' seeds, counting up from it, random when empty
+  let moreSeed = $state<number | null>(null);
 
   let tagsSelection = $state({ start: 0, end: 0 });
   // the sidebar's drawer on phones
@@ -152,14 +163,6 @@
   // the Metadata button only shows for tasks that write tags, a hidden one stays off
   const usesMeta = $derived(predictMeta && tagOutput);
   let rating = $state(savedChoice(RATINGS, promptPage.rating, 'general'));
-  // tags left out of new candidates and struck out of the ones already made, kept in ⚙️ Settings where they can be edited
-  const blacklist = $derived(settings.promptBlacklist);
-  const isBlacklisted = (value: string) => blacklist.some((tag) => tagKey(tag) === tagKey(value));
-
-  function toggleBlacklist(value: string) {
-    settings.promptBlacklist = isBlacklisted(value) ? blacklist.filter((tag) => tagKey(tag) !== tagKey(value)) : [...blacklist, value];
-  }
-
   // a caption candidate made from tags keeps the Input's tags, which Append puts in front of the caption
   const showsCaptionTags = (candidate: Candidate) => candidate.text !== null && appendCaption && candidate.tags.length > 0;
 
@@ -185,7 +188,6 @@
   // so 🌱 can fix the seed of the last run
   let seed = $state<number | null>(null);
   let lastSeed = $state<number | undefined>();
-  let columns = $state(promptPage.columns);
   // every new candidate gets a preview, otherwise only the ones whose button is pressed
   let previewsOn = $state(promptPage.previewsOn);
   // the previews' own settings. they start from what the main page's model last used and never change the sidebar
@@ -203,7 +205,7 @@
   $effect(() => {
     Object.assign(
       promptPage,
-      $state.snapshot({ tags, task, predictMeta, appendCaption, rating, length, count, columns, previewsOn, previewSize, previewSetup }),
+      $state.snapshot({ tags, task, predictMeta, appendCaption, rating, length, count, previewsOn, previewSize, previewSetup }),
     );
   });
 
@@ -217,7 +219,6 @@
   let download = $state<{ downloaded: number; total: number | null } | null>(null);
   let generating = $state(false);
   let error = $state('');
-  let copiedId = $state<number | null>(null);
   // batches wait for the previous one's previews, NovelAI only takes one request at a time
   let previewQueue = Promise.resolve();
   // Cancel aborts it, and the previews queued after start with a fresh one
@@ -229,7 +230,7 @@
   // regenerating only makes sense for the newest batch's candidates that lost a tag to the blacklist since or whose
   // preview used other settings, which get a new copy, and ones made with previews off or whose preview failed,
   // which get theirs in place
-  const latestCandidates = $derived(promptHistory.items.filter((candidate) => candidate.batch === batches.newest));
+  const latestCandidates = $derived(latestBatch.items);
   const unpreviewedInLatestBatch = $derived(latestCandidates.filter((candidate) => !candidate.preview || candidate.preview.failed));
   // both sides are snapshots of the same settings object, so their keys come in the same order
   const currentSettings = $derived(JSON.stringify({ size: previewSize, setup: previewSetup }));
@@ -245,17 +246,15 @@
   const canRegenerate = $derived(unpreviewedInLatestBatch.length > 0 || changedInLatestBatch.length > 0);
 
   // a preview with the settings showing right now
-  const newPreview = (): Preview => ({
-    size: { ...previewSize },
-    setup: $state.snapshot(previewSetup),
+  const newPreview = (setup: GenerationSetup = $state.snapshot(previewSetup), size: Resolution = { ...previewSize }): Preview => ({
+    size,
+    setup,
     src: null,
     failed: null,
-    seed: previewSetup.params.seed,
+    seed: setup.params.seed,
     entryId: null,
     image: null,
   });
-  // the previews queued or running, by candidate
-  const previewProgress = new SvelteMap<number, GenerationProgress>();
 
   // TIPO is timed per candidate, apart for each file, task, length and metadata setting since each changes how much
   // a candidate writes
@@ -296,29 +295,6 @@
   });
 
   const modelLabel = $derived(TIPO_FILES.find((option) => option.value === settings.tipoFile)?.label ?? 'TIPO v2.1');
-
-  // the first time the window opens it starts from the current prompt and image size, after that it keeps what was left
-  // the first page loads when the window first opens, and again for each search, a moment after typing stops
-  const SEARCH_DELAY_MS = 200;
-  let searched = false;
-  $effect(() => {
-    if (!visible) return;
-    const query = promptSearch.query;
-    if (!searched) {
-      searched = true;
-      untrack(() => !promptHistory.items.length && reloadCandidates());
-      return;
-    }
-    void query;
-    const timer = setTimeout(reloadCandidates, SEARCH_DELAY_MS);
-    return () => clearTimeout(timer);
-  });
-
-  function loadWhenVisible(sentinel: HTMLElement) {
-    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && loadMoreCandidates());
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }
 
   let prefilled = false;
   $effect(() => {
@@ -519,7 +495,14 @@
       progress.start(performance.now());
       const run = runGeneration(
         { signal, onstage: progress.onstage, onprogress: progress.onprogress },
-        { promptText: candidateText(candidate), size: preview.size, samples: 1, setup: preview.setup, groupId },
+        {
+          promptText: candidateText(candidate),
+          size: preview.size,
+          samples: 1,
+          setup: preview.setup,
+          groupId,
+          record: preview.record ? withSeed(preview.record, preview.seed ?? Math.floor(Math.random() * 2 ** 32)) : undefined,
+        },
       );
       groupId ??= run.then(
         ({ generationId }) => generationId,
@@ -532,7 +515,13 @@
             preview.entryId = (await entryOfBatch) ?? generationId;
             preview.image = { id: images[0].id, favourite: 0 };
             preview.src = await imageUrl(images[0].path);
+            // the preview takes the place of the candidate's no-image entry in the gallery
+            if (candidate.imageId !== null) await deleteImageRows([candidate.imageId]);
+            candidate.imageId = images[0].id;
+            // saved before the gallery reloads, so the new image shows as the candidate's with its tag colours
+            await saveCandidate(candidate);
             refreshHistory();
+            gallery.refresh();
           },
           (previewError) => {
             preview.failed = signal.aborted ? 'Cancelled' : '⚠️ No preview';
@@ -544,7 +533,7 @@
           previewProgress.delete(candidate.id);
           saveCandidate(candidate);
         });
-      if (animaModel(preview.setup.model)) queued.push(shown);
+      if (runsOnComfy(preview)) queued.push(shown);
       else await shown;
     }
     await Promise.all(queued);
@@ -554,7 +543,7 @@
   // a ComfyUI that can't be reached would leave its previews waiting until the connection gives up, so they're
   // dropped at once and the popup says why
   async function skipUnreachableComfy(batch: Candidate[]) {
-    const onComfy = batch.filter((candidate) => candidate.preview && animaModel(candidate.preview.setup.model));
+    const onComfy = batch.filter((candidate) => candidate.preview && runsOnComfy(candidate.preview));
     if (!onComfy.length || (await comfyReachable(settings.comfyAddress))) return;
     comfyUnavailable.open = true;
     for (const candidate of onComfy) {
@@ -565,15 +554,34 @@
     }
   }
 
-  const progressFor = (preview: Preview) =>
-    new GenerationProgress(estimateSetupSeconds(preview.setup, preview.size, 1), preview.setup.params.steps);
+  // every candidate is a gallery entry from the start, without an image until its preview replaces it. it's saved
+  // with the preview settings showing now, so Text + settings works on it too
+  async function saveGalleryEntries(candidates: Candidate[]) {
+    for (const candidate of candidates) {
+      const promptText = candidateText(candidate);
+      const preview = candidate.preview;
+      const size = preview?.size ?? { ...previewSize };
+      const record = preview?.record
+        ? withSeed(preview.record, preview.seed ?? 0)
+        : buildGeneration({ promptText, size, samples: 1, setup: preview?.setup ?? $state.snapshot(previewSetup) });
+      const built = buildPrompt(promptText);
+      const entryTags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
+      // an empty path is how the gallery knows there's no image
+      const seed = 'parameters' in record ? record.parameters.seed : 0;
+      const { imageIds } = await saveGeneration(record, promptText, size, entryTags, [{ path: '', seed }]);
+      candidate.imageId = imageIds[0];
+      await saveCandidate(candidate);
+    }
+    gallery.refresh();
+  }
 
-  // each row with the candidates merged into it, every candidate on its own unless merging is on
-  const candidateRows = $derived(
-    promptPage.rows && promptPage.merge
-      ? groupSameTags(promptHistory.items, (candidate) => [...candidate.tags.map((tag) => tag.value), candidate.text ?? ''])
-      : promptHistory.items.map((item) => [{ item, reordered: false }]),
-  );
+  const progressFor = (preview: Preview) =>
+    preview.record
+      ? new GenerationProgress(estimateRecordSeconds(preview.record), workOf(preview.record).steps)
+      : new GenerationProgress(estimateSetupSeconds(preview.setup, preview.size, 1), preview.setup.params.steps);
+
+  // ComfyUI's previews are all sent at once, NovelAI's one at a time
+  const runsOnComfy = (preview: Preview) => (preview.record ? isComfyRecord(preview.record) : !!animaModel(preview.setup.model));
 
   // the reactive candidates, so previews show up as they finish
   function queuePreviews(batch: Candidate[]) {
@@ -602,7 +610,9 @@
       preview: newPreview(),
       expanded: false,
     }));
-    queuePreviews(await addCandidates(copies));
+    const added = await addCandidates(copies);
+    await saveGalleryEntries(added);
+    queuePreviews(added);
   }
 
   function generatePreview(candidate: Candidate) {
@@ -610,6 +620,15 @@
     saveCandidate(candidate);
     queuePreviews([candidate]);
   }
+
+  // the Gallery's Generate preview on a candidate's entry, the latest batch's own copy when it has one
+  onMount(() => {
+    candidateActions.generatePreview = async (candidateId) => {
+      const candidate = latestBatch.items.find((item) => item.id === candidateId) ?? (await getCandidate(candidateId));
+      if (candidate) generatePreview(candidate);
+    };
+    return () => (candidateActions.generatePreview = null);
+  });
 
   // stops TIPO between tokens, and the previews running or still waiting
   function cancel() {
@@ -636,7 +655,8 @@
     }
   }
 
-  const canGenerate = $derived(!!downloaded && !generating && count >= 1);
+  // making exact repeats needs no TIPO model
+  const canGenerate = $derived((!!downloaded || (selecting && !varyWithTipo)) && !generating && count >= 1);
 
   // on a phone Enter makes a new line like it does on the main page, there's a button to press instead
   const isDesktop = new MediaQuery('min-width: 768px');
@@ -649,51 +669,56 @@
     if (canGenerate) generate();
   }
 
+  // one TIPO run from an Input. its candidates become gallery entries, and the ones given a preview get it made
+  async function runTipo(inputText: string, batch: number, previewOf: () => Preview | null) {
+    const job: TipoJob = {
+      task,
+      fields: activeTask.fields,
+      predictMeta: usesMeta,
+      length,
+      aspectRatio: (previewSize.width / previewSize.height).toFixed(1),
+      rating,
+      input: inputText,
+    };
+    const tagsOut = tagOutput;
+    const file = settings.tipoFile;
+    const timingKey = tipoTimingKey;
+    const estimate = tipoEstimate;
+    const input = tagInput ? await sortInput(job.input) : null;
+    const usedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
+    lastSeed = usedSeed;
+    tipoEstimateNow = loadedTipoFile === file ? estimate : null;
+    tipoStartedAt = now = performance.now();
+    const outputs = (await invoke<string[]>('tipo_generate', { file, prompt: tipoPrompt(input, job), count, seed: usedSeed })).map(
+      (output) => parseOutput(output, job.fields),
+    );
+    if (loadedTipoFile === file) recordTime(timingKey, count, (performance.now() - tipoStartedAt) / 1000);
+    loadedTipoFile = file;
+    // a caption the model stopped before writing would be an empty card
+    const answers = tagsOut ? outputs : outputs.filter((output) => output.value);
+    const empty = outputs.length - answers.length;
+    if (empty) error = `TIPO wrote nothing for ${empty} of ${outputs.length} candidates`;
+    // one lookup for the tags of every candidate
+    const categories = tagsOut ? await tagCategories(answers.flatMap((output) => parseTags(output.value))) : null;
+    const added = await addCandidates(
+      answers.map((output) => ({
+        batch,
+        // a caption keeps the Input's own tags, for Append to put in front of it
+        tags: categories ? candidateTags(input, output, categories) : inAnimaOrder(input?.tags ?? []),
+        text: categories ? null : output.value,
+        preview: previewOf(),
+        expanded: false,
+      })),
+    );
+    await saveGalleryEntries(added);
+    queuePreviews(added);
+  }
+
   async function generate() {
     generating = true;
     error = '';
     try {
-      const job: TipoJob = {
-        task,
-        fields: activeTask.fields,
-        predictMeta: usesMeta,
-        length,
-        aspectRatio: (previewSize.width / previewSize.height).toFixed(1),
-        rating,
-        input: tags.trim(),
-      };
-      const tagsOut = tagOutput;
-      const file = settings.tipoFile;
-      const timingKey = tipoTimingKey;
-      const estimate = tipoEstimate;
-      const input = tagInput ? await sortInput(job.input) : null;
-      const usedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
-      lastSeed = usedSeed;
-      tipoEstimateNow = loadedTipoFile === file ? estimate : null;
-      tipoStartedAt = now = performance.now();
-      const outputs = (await invoke<string[]>('tipo_generate', { file, prompt: tipoPrompt(input, job), count, seed: usedSeed })).map(
-        (output) => parseOutput(output, job.fields),
-      );
-      if (loadedTipoFile === file) recordTime(timingKey, count, (performance.now() - tipoStartedAt) / 1000);
-      loadedTipoFile = file;
-      // a caption the model stopped before writing would be an empty card
-      const answers = tagsOut ? outputs : outputs.filter((output) => output.value);
-      const empty = outputs.length - answers.length;
-      if (empty) error = `TIPO wrote nothing for ${empty} of ${outputs.length} candidates`;
-      // one lookup for the tags of every candidate
-      const categories = tagsOut ? await tagCategories(answers.flatMap((output) => parseTags(output.value))) : null;
-      const batch = newBatch();
-      const added = await addCandidates(
-        answers.map((output) => ({
-          batch,
-          // a caption keeps the Input's own tags, for Append to put in front of it
-          tags: categories ? candidateTags(input, output, categories) : inAnimaOrder(input?.tags ?? []),
-          text: categories ? null : output.value,
-          preview: previewsOn ? newPreview() : null,
-          expanded: false,
-        })),
-      );
-      if (previewsOn) queuePreviews(added);
+      await runTipo(tags.trim(), newBatch(), () => (previewsOn ? newPreview() : null));
     } catch (generateError) {
       // a cancel ends TIPO with this error, which was asked for
       if (generateError !== 'cancelled') error = `Generating failed: ${generateError}`;
@@ -702,310 +727,201 @@
     }
   }
 
-  async function copy(candidate: Candidate) {
-    await navigator.clipboard.writeText(candidateText(candidate));
-    copiedId = candidate.id;
-    setTimeout(() => {
-      if (copiedId === candidate.id) copiedId = null;
-    }, 1500);
+  // making more of the gallery's selected images: the same prompt again with new seeds, or with TIPO new prompts
+  // from each one's tags. either way each one keeps its own settings unless they're overridden by the preview ones
+  async function generateMore() {
+    generating = true;
+    error = '';
+    try {
+      const entries = await selectedEntries(currentSelection(), galleryQuery());
+      clearSelection();
+      const batch = newBatch();
+      let nextSeed = moreSeed;
+      const seedFor = () => (nextSeed === null ? Math.floor(Math.random() * 2 ** 32) : nextSeed++);
+      for (const entry of entries) {
+        const record: GenerationRecord = JSON.parse(entry.parameters_json);
+        const own = setupFromRecord(record, $state.snapshot(previewSetup));
+        const setup = overrideSettings ? $state.snapshot(previewSetup) : own.setup;
+        const size = overrideSettings ? { ...previewSize } : own.size;
+        if (varyWithTipo) {
+          await runTipo(entryInput(entry), batch, () => newPreview(setup, size));
+          continue;
+        }
+        // a TIPO candidate's tags keep their colours, anything else is its prompt as it was written
+        const fromTags = entry.candidate_tags !== null && entry.candidate_text === null;
+        const repeats = Array.from({ length: count }, () => {
+          const imageSeed = seedFor();
+          const preview = overrideSettings
+            ? newPreview({ ...setup, params: { ...setup.params, seed: imageSeed } }, size)
+            : { ...newPreview(setup, size), seed: imageSeed, record };
+          return { batch, tags: fromTags ? JSON.parse(entry.candidate_tags!) : [], text: fromTags ? null : entry.prompt_text, preview, expanded: false };
+        });
+        const added = await addCandidates(repeats);
+        await saveGalleryEntries(added);
+        queuePreviews(added);
+      }
+    } catch (generateError) {
+      if (generateError !== 'cancelled') error = `Generating failed: ${generateError}`;
+    } finally {
+      generating = false;
+    }
   }
 
-  // the settings buttons put the preview's whole setup into the sidebar, and every button goes to its preview
-  async function apply(candidate: Candidate, mode: RestoreMode) {
-    const preview = candidate.preview;
-    if (preview && mode !== 'text') {
-      useSetup(preview.setup, preview.size, mode === 'seed' ? preview.seed : generationSettings.params.seed);
-    }
-    usePrompt(candidateText(candidate), preview?.entryId ?? null);
+  // TIPO's Input for making new prompts from an image, its tags without the prompt's markup
+  function entryInput(entry: SelectedEntry) {
+    if (entry.candidate_tags !== null) return formatTags((JSON.parse(entry.candidate_tags) as CandidateTag[]).map((tag) => tag.value));
+    const built = buildPrompt(entry.prompt_text);
+    return formatTags(parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt))));
   }
+
+
 </script>
 
-<!-- each tag in its Danbooru colour, clicking one blacklists it and strikes it out wherever it shows. a span
-     rather than a button, so a long tag wraps across lines like the rest of the text -->
-{#snippet candidateTag(tag: CandidateTag, label: string)}
-  {@const struck = isBlacklisted(tag.value)}
-  {@const toggle = () => toggleBlacklist(tag.value)}
-  <span
-    role="button"
-    tabindex="0"
-    class={['cursor-pointer hover:underline', struck && 'line-through opacity-40']}
-    style:color={TAG_COLOURS[tag.category]}
-    title={struck ? 'Blacklisted, click to allow it again' : 'Click to blacklist'}
-    onclick={toggle}
-    onkeydown={(event) => (event.key === 'Enter' || event.key === ' ') && (event.preventDefault(), toggle())}>{label}</span
-  >
-{/snippet}
-
-<!-- the tags in one list, the same as the text that gets applied -->
-{#snippet candidateTagList(candidate: Candidate)}
-  {#each candidate.tags as tag, index (tag.value)}{index ? ', ' : ''}{@render candidateTag(
-      tag,
-      tag.category === 'artist' ? `@${tag.value}` : tag.value,
-    )}{/each}
-{/snippet}
-
-<!-- a caption shows as plain text, after the Input's tags when Append puts them in front of it -->
-{#snippet candidateBody(candidate: Candidate, oneLine: boolean)}
-  {#if candidate.text !== null}
-    {#if showsCaptionTags(candidate)}{@render candidateTagList(candidate)}{oneLine ? ' ' : ''}{/if}<span
-      class={[!oneLine && 'whitespace-pre-line', !oneLine && showsCaptionTags(candidate) && 'mt-2 block']}>{candidate.text}</span
-    >
-  {:else}
-    {@render candidateTagList(candidate)}
-  {/if}
-{/snippet}
-
-<!-- a card, or a row with the rows merged into it under it -->
-{#snippet entry(candidate: Candidate, reordered: boolean, others: readonly { item: Candidate; reordered: boolean }[], nested = false)}
-  {@const preview = candidate.preview}
-  {@const image = preview?.image}
-  {@const onfavourite = image
-    ? async () => {
-        await toggleFavourite(image);
-        saveCandidate(candidate);
-        refreshHistory();
-      }
-    : undefined}
-  {#snippet tags()}{@render candidateBody(candidate, false)}{/snippet}
-  {#snippet placeholder()}
-    {#if preview?.failed}
-      <span class={['opacity-60', promptPage.rows ? 'text-xs' : 'text-sm']}>{preview.failed}</span>
-    {:else if promptPage.rows}
-      <Spinner class="opacity-70" />
-    {:else}
-      <!-- the same status as a Generate page card, the bar holds still while it waits or a model loads -->
-      {@const progress = previewProgress.get(candidate.id)}
-      {@const status = progress?.status(now)}
-      {@const done = progress?.fraction(now)}
-      <div class="flex flex-col items-center gap-2 px-2 text-center text-sm opacity-70">
-        <Spinner class="size-6" />
-        {#if status}<span>{status}</span>{/if}
-      </div>
-      {#if done != null}
-        <span class="absolute bottom-0 left-0 h-1 bg-primary/60 transition-[width] duration-100 ease-linear" style:width="{done * 100}%"></span>
-      {/if}
-    {/if}
-  {/snippet}
-  {#snippet merged()}
-    {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
-  {/snippet}
-  {@const actions = [
-    ...(preview ? [] : [{ label: '🖼️ Generate preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => generatePreview(candidate) }]),
-    { label: copiedId === candidate.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(candidate) },
-    { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => apply(candidate, 'text') },
-    // only a preview knows the settings it ran with, and its seed once it's done
-    ...(preview
-      ? [
-          { label: 'Text + settings', onclick: () => apply(candidate, 'settings') },
-          { label: 'Text + settings + seed', disabled: preview.seed === null, onclick: () => apply(candidate, 'seed') },
-        ]
-      : []),
-  ]}
-  {#if promptPage.rows}
-    <GenerationRow
-      src={preview?.src ?? null}
-      date={new Date(candidate.createdAt)}
-      settings={preview ? setupSettings(preview.setup, preview.size, preview.seed) : null}
-      favourite={image?.favourite ?? null}
-      {onfavourite}
-      placeholder={preview ? placeholder : undefined}
-      {reordered}
-      mergedCount={others.length}
-      mergedReordered={others.some((other) => other.reordered)}
-      merged={others.length ? merged : undefined}
-      tags={nested ? undefined : tags}
-      {actions}
-    />
-  {:else}
-    <GenerationCard
-      src={preview?.src ?? null}
-      size={preview?.size ?? null}
-      favourite={image?.favourite ?? null}
-      {onfavourite}
-      {placeholder}
-      {tags}
-      {actions}
-    />
-  {/if}
-{/snippet}
-
-
-<div class="flex h-full">
-  <BaseSidebar bind:open={drawerOpen} icon="🍆" title="prompt settings">
-    <!-- on desktop Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
-    <div class="flex flex-col gap-3" onkeydown={generateOnEnter} role="presentation">
-      <div class="flex gap-1">
-        <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} class="min-w-0 flex-1" title="Model" />
-        <Button variant={deleteArmed ? 'destructive' : 'outline'} size="sm"
-          title="Delete this model's download"
-          disabled={!downloaded || generating}
-          onclick={deleteModel}
-        >
-          {deleteArmed ? 'Delete?' : '🗑️'}
-        </Button>
-      </div>
-
-      <PromptEditor
-        bind:value={tags}
-        bind:selection={tagsSelection}
-        completes={tagInput}
-        placeholder={tagInput ? 'Input tags, empty lets the model come up with everything' : `The ${activeTask.fields[0]} caption to work from`}
-      />
-
-      <div class="flex gap-1">
-        <SelectMenu bind:value={task} options={TASKS} class="min-w-0 flex-1" title="Task" />
-        {#if canAppend}
-          <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
-            Append
-          </ToggleButton>
-        {/if}
-        <!-- the extra lines are tags, which a caption has no use for -->
-        {#if tagOutput}
-          <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
-            Metadata
-          </ToggleButton>
-        {/if}
-      </div>
-
-      <div class="grid grid-cols-3 gap-2">
-        <SelectMenu bind:value={rating} options={RATINGS} class="w-full min-w-0" title="Rating" />
-        <SelectMenu bind:value={length} options={LENGTHS} class="w-full min-w-0" title="Length" />
-        <SeedField bind:seed {lastSeed} name="promptSeed" placeholder="Seed" />
-      </div>
-
-      <ResolutionPicker bind:size={() => previewSize, (size) => size && (previewSize = size)} />
-
-      <div class="flex items-center gap-2">
-        <span class="flex-1 text-sm">🖼️ Automatically generate previews</span>
-        <Button variant="ghost" size="icon-sm" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</Button>
-        <Switch bind:checked={previewsOn} aria-label="Automatically generate previews" />
-      </div>
-      <!-- shown either way, a preview button on a single candidate uses these too -->
-      <ModelBar
-        model={previewSetup.model}
-        bind:effort={previewSetup.effort}
-        bind:mode={previewSetup.mode}
-        lora={previewSetup.lora}
-        bind:loraStrength={previewSetup.loraStrength}
-        onmodelchange={(model) => (previewSetup = setupFor(model))}
-        onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
-      />
-      <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap items-center gap-1">
-            <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
-          </div>
-          <GenerationSettings
-            bind:params={previewSetup.params}
-            medium={previewMedium}
-            comfy={previewComfy}
-            lastSeed={history.items[0]?.images[0]?.seed}
-            onreset={resetPreviewSetup}
-          />
-        </div>
-      </Dialog>
-      {#if previewsPending}
-        <span class="text-sm opacity-70">
-          🖼️ {previewsPending} preview{previewsPending === 1 ? '' : 's'} left{previewsSecondsLeft !== null
-            ? ` · ~${formatSeconds(previewsSecondsLeft)}`
-            : ''}
-        </span>
-      {/if}
-      {#if error}<span class="text-sm text-destructive">⚠️ {error}</span>{/if}
+<BaseSidebar bind:open={drawerOpen} icon="🍆" title="prompt settings">
+  <!-- on desktop Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
+  <div class="flex flex-col gap-3" onkeydown={generateOnEnter} role="presentation">
+    <div class="flex gap-1">
+      <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} class="min-w-0 flex-1" title="Model" />
+      <Button variant={deleteArmed ? 'destructive' : 'outline'} size="sm"
+        title="Delete this model's download"
+        disabled={!downloaded || generating}
+        onclick={deleteModel}
+      >
+        {deleteArmed ? 'Delete?' : '🗑️'}
+      </Button>
     </div>
-    {#snippet footer()}
-      {#if downloaded === false}
-        <div class="flex flex-col gap-2 rounded-lg bg-card p-3 text-sm">
-          <span>{modelLabel} needs to be downloaded once.</span>
-          {#if download}
-            <Progress class="w-full" value={download.total ? download.downloaded : null} max={download.total ?? 100} />
-            <span class="text-xs opacity-60">
-              {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
-            </span>
-          {:else}
-            <Button size="sm" onclick={downloadModel}>⬇️ Download</Button>
-          {/if}
+
+    <PromptEditor
+      bind:value={tags}
+      bind:selection={tagsSelection}
+      completes={tagInput}
+      placeholder={tagInput ? 'Input tags, empty lets the model come up with everything' : `The ${activeTask.fields[0]} caption to work from`}
+    />
+
+    <div class="flex gap-1">
+      <SelectMenu bind:value={task} options={TASKS} class="min-w-0 flex-1" title="Task" />
+      {#if canAppend}
+        <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
+          Append
+        </ToggleButton>
+      {/if}
+      <!-- the extra lines are tags, which a caption has no use for -->
+      {#if tagOutput}
+        <ToggleButton bind:checked={predictMeta} title="Predict metadata too: quality, rating, artist, characters, copyrights and meta lines">
+          Metadata
+        </ToggleButton>
+      {/if}
+    </div>
+
+    <div class="grid grid-cols-3 gap-2">
+      <SelectMenu bind:value={rating} options={RATINGS} class="w-full min-w-0" title="Rating" />
+      <SelectMenu bind:value={length} options={LENGTHS} class="w-full min-w-0" title="Length" />
+      <SeedField bind:seed {lastSeed} name="promptSeed" placeholder="Seed" />
+    </div>
+
+    <ResolutionPicker bind:size={() => previewSize, (size) => size && (previewSize = size)} />
+
+    <div class="flex items-center gap-2">
+      <span class="flex-1 text-sm">🖼️ Automatically generate previews</span>
+      <Button variant="ghost" size="icon-sm" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</Button>
+      <Switch bind:checked={previewsOn} aria-label="Automatically generate previews" />
+    </div>
+    <!-- shown either way, a preview button on a single candidate uses these too -->
+    <ModelBar
+      model={previewSetup.model}
+      bind:effort={previewSetup.effort}
+      bind:mode={previewSetup.mode}
+      lora={previewSetup.lora}
+      bind:loraStrength={previewSetup.loraStrength}
+      onmodelchange={(model) => (previewSetup = setupFor(model))}
+      onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
+    />
+    <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-wrap items-center gap-1">
+          <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
         </div>
-      {:else}
-        <div class="flex gap-2">
-          <Button class="relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
-            {#if generating && tipoEstimateNow !== null}
-              <span
-                class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
-                style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
-              ></span>
-            {/if}
-            <span class="relative">
-              {#if generating}
-                Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
+        <GenerationSettings
+          bind:params={previewSetup.params}
+          medium={previewMedium}
+          comfy={previewComfy}
+          lastSeed={history.items[0]?.images[0]?.seed}
+          onreset={resetPreviewSetup}
+        />
+      </div>
+    </Dialog>
+    {#if previewsPending}
+      <span class="text-sm opacity-70">
+        🖼️ {previewsPending} preview{previewsPending === 1 ? '' : 's'} left{previewsSecondsLeft !== null
+          ? ` · ~${formatSeconds(previewsSecondsLeft)}`
+          : ''}
+      </span>
+    {/if}
+    {#if error}<span class="text-sm text-destructive">⚠️ {error}</span>{/if}
+  </div>
+  {#snippet footer()}
+    {#if selecting}
+      <!-- what Generate does with the gallery's picked images -->
+      <div class="flex flex-col gap-2 border-t pt-2">
+        <span class="text-sm">🎯 Make {count} more of each of the {selectedCount()} picked</span>
+        <div class="flex gap-1">
+          <ToggleButton bind:checked={varyWithTipo} class="flex-1" title="New prompts from each one's tags instead of the same prompt again">
+            Use TIPO
+          </ToggleButton>
+          <ToggleButton bind:checked={overrideSettings} class="flex-1" title="Use the preview settings instead of each one's own">
+            Override settings
+          </ToggleButton>
+        </div>
+        {#if !varyWithTipo}
+          <SeedField bind:seed={moreSeed} lastSeed={undefined} name="moreSeed" placeholder="Random seeds, a seed counts up" />
+        {/if}
+      </div>
+    {/if}
+    {#if downloaded === false && (!selecting || varyWithTipo)}
+      <div class="flex flex-col gap-2 rounded-lg bg-card p-3 text-sm">
+        <span>{modelLabel} needs to be downloaded once.</span>
+        {#if download}
+          <Progress class="w-full" value={download.total ? download.downloaded : null} max={download.total ?? 100} />
+          <span class="text-xs opacity-60">
+            {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
+          </span>
+        {:else}
+          <Button size="sm" onclick={downloadModel}>⬇️ Download</Button>
+        {/if}
+      </div>
+    {:else}
+      <div class="flex gap-2">
+        <Button class="relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={selecting ? generateMore : generate}>
+          {#if generating && tipoEstimateNow !== null}
+            <span
+              class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
+              style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
+            ></span>
+          {/if}
+          <span class="relative">
+            {#if generating}
+              Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
+            {:else}
+              {#if selecting}
+                Generate {count * selectedCount()} more
               {:else}
                 Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
               {/if}
-            </span>
-          </Button>
-          <Input class="w-16 shrink-0" type="number" min="1" max="16" title="Candidates" aria-label="Candidates" bind:value={count} />
-          <Button variant="outline"
-     
-            title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted or used other preview settings get a new copy"
-            disabled={!canRegenerate}
-            onclick={regeneratePreviews}>
-            🔄
-          </Button>
-          <Button variant="destructive" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
-            ❌
-          </Button>
-        </div>
-      {/if}
-    {/snippet}
-  </BaseSidebar>
-
-  <section class="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3 max-md:pb-15">
-    <div class="flex flex-wrap items-center gap-3">
-      <Input
-        class="h-8 min-w-48 flex-1"
-        name="promptSearch"
-        bind:value={promptSearch.query}
-        placeholder="Search tags, separated by commas, parts of tags work too"
-      />
-      {#if promptPage.rows}
-        <Button variant={promptPage.merge ? 'default' : 'outline'} size="sm"
-          aria-pressed={promptPage.merge}
-          title="Shows candidates with the same tags in any order as one row"
-          onclick={() => (promptPage.merge = !promptPage.merge)}
-        >
-          🔗 Merge same prompts
+            {/if}
+          </span>
         </Button>
-      {:else}
-        <label class="flex items-center gap-2 text-sm">
-          Columns
-          <Slider type="single" class="w-32" min={1} max={6} bind:value={columns} />
-          <span class="w-3 tabular-nums">{columns}</span>
-        </label>
-      {/if}
-      <Button variant="outline" size="sm" onclick={() => (promptPage.rows = !promptPage.rows)}>
-        {promptPage.rows ? '▦ Cards' : '☰ Rows'}
-      </Button>
-    </div>
-    <!-- each card keeps its own height, so a long prompt doesn't leave a gap under its neighbours -->
-    <div
-      class={['content-start gap-3', promptPage.rows ? 'flex flex-col' : 'grid items-start']}
-      style:grid-template-columns={promptPage.rows ? undefined : `repeat(${columns}, minmax(0, 1fr))`}
-    >
-      {#each candidateRows as [{ item: first }, ...others] (first.id)}
-        {@render entry(first, false, others)}
-      {:else}
-        {#if !promptHistory.loading}
-          <p class="col-span-full text-sm opacity-50">
-            {promptSearch.query.trim() ? 'No prompts have all of those tags.' : 'Generated prompts show up here.'}
-          </p>
-        {/if}
-      {/each}
-    </div>
-    {#if promptHistory.loading}
-      <Spinner class="size-6 mx-auto" />
-    {:else if !promptHistory.done}
-      <!-- the next page loads as this comes into view -->
-      <div class="h-px" {@attach loadWhenVisible}></div>
+        <Input class="w-16 shrink-0" type="number" min="1" max="16" title="Candidates" aria-label="Candidates" bind:value={count} />
+        <Button
+          variant="outline"
+          title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted or used other preview settings get a new copy"
+          disabled={!canRegenerate}
+          onclick={regeneratePreviews}>
+          🔄
+        </Button>
+        <Button variant="destructive" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
+          ❌
+        </Button>
+      </div>
     {/if}
-  </section>
-</div>
+  {/snippet}
+</BaseSidebar>

@@ -14,6 +14,8 @@
   import type { Snippet } from 'svelte';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import ImageIcons from './ImageIcons.svelte';
+  import { longPress } from '$lib/state/gallerySelection.svelte';
   import type { Resolution } from '$lib/presets';
 
   let {
@@ -24,6 +26,13 @@
     placeholder,
     tags,
     actions,
+    onopen,
+    selected = false,
+    selecting = false,
+    onselect,
+    onlongpress,
+    ondownload,
+    ondelete,
   }: {
     src: string | null;
     // null leaves out the image area, for a prompt that has no image yet
@@ -34,28 +43,51 @@
     placeholder?: Snippet;
     tags: Snippet;
     actions: readonly GenerationAction[];
+    // clicking the image opens it in a viewer, or picks it while picking
+    onopen?: (event: MouseEvent) => void;
+    // picking entries, with the circle, Ctrl or Shift click, or a long press on phones
+    selected?: boolean;
+    selecting?: boolean;
+    onselect?: (event: MouseEvent) => void;
+    onlongpress?: () => void;
+    ondownload?: () => void;
+    ondelete?: () => void;
   } = $props();
 </script>
 
-<div class="flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2">
+<!-- the selection circle shows on hover, and on every entry while something is selected -->
+{#snippet selectCircle()}
+  {#if onselect}
+    <button
+      class={[
+        'absolute top-1.5 left-1.5 z-10 grid size-6 place-items-center rounded-full border-2 text-xs font-bold transition-opacity',
+        selected ? 'border-primary bg-primary text-primary-foreground' : 'border-white/80 bg-black/40 text-transparent hover:text-white/80',
+        selected || selecting ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 pointer-coarse:hidden',
+      ]}
+      title={selected ? 'Deselect' : 'Select'}
+      onclick={onselect}
+    >
+      ✓
+    </button>
+  {/if}
+{/snippet}
+
+<div class={['flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2', selected && 'ring-2 ring-primary']} {@attach longPress(() => onlongpress?.())}>
   {#if size}
-    <div class="relative grid w-full place-items-center overflow-hidden rounded-lg bg-muted" style:aspect-ratio="{size.width} / {size.height}">
-      {#if src}
+    <div class="group relative grid w-full place-items-center overflow-hidden rounded-lg bg-muted" style:aspect-ratio="{size.width} / {size.height}">
+      {#if src && onopen}
+        <button class={['size-full', selecting ? 'cursor-pointer' : 'cursor-zoom-in']} title={selecting ? (selected ? 'Deselect' : 'Select') : 'Open'} onclick={onopen}>
+          <img {src} alt="" loading="lazy" class="size-full object-cover" />
+        </button>
+      {:else if src}
         <img {src} alt="" loading="lazy" class="size-full object-cover" />
       {:else if placeholder}
         {@render placeholder()}
       {:else}
         <span class="text-sm opacity-60">No image</span>
       {/if}
-      {#if favourite !== null && onfavourite}
-        <button
-          class={['absolute right-2 bottom-2 text-lg leading-none', !favourite && 'opacity-60 grayscale']}
-          title={favourite ? 'Remove from favourites' : 'Add to favourites'}
-          onclick={onfavourite}
-        >
-          💖
-        </button>
-      {/if}
+      <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {ondelete} />
+      {@render selectCircle()}
     </div>
   {/if}
   <!-- phones hide the native scrollbar until it scrolls, this one shows whenever there's more. the viewport fills

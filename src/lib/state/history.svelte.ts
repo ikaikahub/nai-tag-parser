@@ -1,5 +1,5 @@
 import { listGenerations, type GenerationImage, type GenerationRow } from '$lib/db/generations';
-import { deleteImageRows, listImages, selectedImages, type ImageFilter, type ImageRow, type ImageSelection } from '$lib/db/images';
+import { deleteImageRows, listImages, selectedImages, type GallerySort, type ImageFilter, type ImageRow, type ImageSelection } from '$lib/db/images';
 import { BaseDirectory, exists, remove } from '@tauri-apps/plugin-fs';
 import { imageUrl } from '$lib/images';
 import type { Resolution } from '$lib/presets';
@@ -108,7 +108,18 @@ const defaultGalleryFilter = () => ({
 export const galleryFilter = $state(defaultGalleryFilter());
 
 // one image per row instead of cards, and rows with the same tags merged into one
-export const galleryView = await persisted('gallery-view.json', { rows: false, merge: false });
+export const galleryView = await persisted('gallery-view.json', {
+    rows: false,
+    merge: false,
+    sortBy: 'date' as GallerySort,
+    sortDescending: true,
+});
+
+// picking the column it's already sorted by flips the direction, a new one starts from the most, settings from A
+export function sortGalleryBy(column: GallerySort) {
+    if (galleryView.sortBy === column) galleryView.sortDescending = !galleryView.sortDescending;
+    else Object.assign(galleryView, { sortBy: column, sortDescending: column !== 'settings' });
+}
 
 export const resetGalleryFilter = () => Object.assign(galleryFilter, defaultGalleryFilter());
 
@@ -122,7 +133,7 @@ export function galleryQuery(): ImageFilter {
 }
 
 export const gallery = pagedFeed(async (offset, limit) =>
-    Promise.all((await listImages(galleryQuery(), offset, limit)).map(withSrc)),
+    Promise.all((await listImages(galleryQuery(), galleryView.sortBy, galleryView.sortDescending, offset, limit)).map(withSrc)),
 );
 
 export async function deleteImages(selection: ImageSelection) {

@@ -16,11 +16,12 @@
   import { animaModel } from '$lib/comfy';
   import { comfyUnavailable } from '$lib/state/comfy.svelte';
   import { moveFavouritePrompts } from '$lib/state/favourites.svelte';
+  import { linkOldCandidates } from '$lib/state/promptGenerator.svelte';
+  import { gallery } from '$lib/state/history.svelte';
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import GeneratePage from './+page.svelte';
-  import PromptsPage from './prompts/+page.svelte';
   import SuggestPage from './suggest/+page.svelte';
   import HistoryPage from './history/+page.svelte';
   import { parseTags, tagKey } from '$lib/tags';
@@ -29,9 +30,8 @@
 
   const TABS = [
     { href: '/', label: 'Generate', emoji: '🖌️', component: GeneratePage },
-    { href: '/prompts', label: 'Prompts', emoji: '🍆', component: PromptsPage },
+    { href: '/history', label: 'Gallery', emoji: '🍆', component: HistoryPage },
     { href: '/suggest', label: 'Suggest', emoji: '🔎', component: SuggestPage },
-    { href: '/history', label: 'Gallery', emoji: '🖼️', component: HistoryPage },
   ];
 
   const openedTabs = new SvelteSet<string>();
@@ -94,6 +94,11 @@ more base tags
 
   onMount(refreshAccount);
   onMount(() => void moveFavouritePrompts());
+  onMount(() => {
+    linkOldCandidates().then((linked) => {
+      if (linked) gallery.reload();
+    });
+  });
 
   // the app has started, so the plain HTML loading screen from app.html can fade away
   onMount(() => {

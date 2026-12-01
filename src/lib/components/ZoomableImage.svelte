@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import type { Resolution } from '$lib/presets';
 
   let {
@@ -8,12 +8,15 @@
     zoomed = $bindable(false),
     ontap,
     onzoomstart,
+    overlay,
   }: {
     src: string;
     size: Resolution;
     zoomed?: boolean;
     ontap?: () => void;
     onzoomstart?: () => void;
+    // drawn over the image as it fits unzoomed, like icons in its corner
+    overlay?: Snippet;
   } = $props();
 
   const MAX_SCALE = 10;
@@ -185,9 +188,12 @@
     draggable="false"
     width={size.width}
     height={size.height}
-    class="max-w-none"
+    class="max-w-none [grid-area:1/1]"
     style:width="{fittedWidth}px"
     style:height="{fittedHeight}px"
     style:transform="translate({x}px, {y}px) scale({scale})"
   />
+  {#if overlay}
+    <div class="relative [grid-area:1/1]" style:width="{fittedWidth}px" style:height="{fittedHeight}px">{@render overlay()}</div>
+  {/if}
 </div>

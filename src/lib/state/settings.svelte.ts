@@ -1,3 +1,4 @@
+import { tagKey } from '$lib/tags';
 import { persisted } from './persisted.svelte';
 
 // dbtagger's three named presets come first, the raw scores after
@@ -41,3 +42,12 @@ export const settings = await persisted('settings.json', {
     comfyui: { quality: [] as string[], uc: [] as string[] },
   },
 });
+
+// tags left out of new TIPO candidates and struck out of the ones already made
+export const isBlacklisted = (value: string) => settings.promptBlacklist.some((tag) => tagKey(tag) === tagKey(value));
+
+export function toggleBlacklist(value: string) {
+  settings.promptBlacklist = isBlacklisted(value)
+    ? settings.promptBlacklist.filter((tag) => tagKey(tag) !== tagKey(value))
+    : [...settings.promptBlacklist, value];
+}
