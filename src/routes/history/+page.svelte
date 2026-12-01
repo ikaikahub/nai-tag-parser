@@ -18,12 +18,14 @@
   import { deleteImages, gallery, galleryFilter, galleryQuery, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
   import ImageViewer from '$lib/components/ImageViewer.svelte';
-  import { saveImage } from '$lib/images';
+  import { copyImage, saveImage } from '$lib/images';
   import { tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { ANIMATION_MS } from '$lib/theme';
   import { buildPrompt } from '$lib/prompt';
-  import { groupSameTags, joinTags, parseTags } from '$lib/tags';
+  import { groupSameTags, joinTags, parseTags, tagKey } from '$lib/tags';
+  import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
+  import { SvelteMap } from 'svelte/reactivity';
   import { usePrompt } from '$lib/state/mainPage.svelte';
   import { candidateActions, previewProgress, type CandidateTag } from '$lib/state/promptGenerator.svelte';
 
@@ -78,6 +80,21 @@
       if (copiedId === image.id) copiedId = null;
     }, 1500);
   }
+
+  // Danbooru's categories for the tags of entries that aren't TIPO candidates, looked up as pages load, so they're
+  // coloured the same way
+  const tagCategoryMap = new SvelteMap<string, TagCategory>();
+  $effect(() => {
+    const unknown = images.items
+      .filter((item) => item.candidate_tags === null)
+      .flatMap((item) => promptTags(item))
+      .map((tag) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim())
+      .filter((tag) => tag && !untrack(() => tagCategoryMap.has(tagKey(tag))));
+    if (!unknown.length) return;
+    tagCategories(unknown).then((found) => {
+      for (const [key, category] of found) tagCategoryMap.set(key, category);
+    });
+  });
 
   // what merging compares, the tags that get sent without the markers
   function promptTags(image: GalleryItem) {
@@ -206,7 +223,7 @@
         appended={image.prompt_text !== image.candidate_text}
       />
     {:else}
-      <PromptText text={image.prompt_text} />
+      <PromptText text={image.prompt_text} categories={tagCategoryMap} />
     {/if}
   {/snippet}
   {@const progress = image.candidate_id !== null ? previewProgress.get(image.candidate_id) : undefined}
@@ -246,6 +263,7 @@
       onselect={(event) => (event.shiftKey ? selectRange(image.id) : toggleMany(ids))}
       onlongpress={() => toggleMany(ids)}
       ondownload={image.src ? () => download(image) : undefined}
+      oncopy={image.src ? () => copyImage(image.relative_path) : undefined}
       ondelete={() => deleteImages({ all: false, ids: [image.id] })}
       {placeholder}
       src={image.src || null}
@@ -273,6 +291,7 @@
       onselect={(event) => (event.shiftKey ? selectRange(image.id) : toggleMany(ids))}
       onlongpress={() => toggleMany(ids)}
       ondownload={image.src ? () => download(image) : undefined}
+      oncopy={image.src ? () => copyImage(image.relative_path) : undefined}
       ondelete={() => deleteImages({ all: false, ids: [image.id] })}
       {placeholder}
       src={image.src || null}
@@ -449,6 +468,7 @@
         onstepprompt={stepViewerPrompt}
         onfavourite={() => toggle(viewerImage)}
         ondownload={() => download(viewerImage)}
+      oncopy={() => copyImage(viewerImage.relative_path)}
         ondelete={deleteViewerImage}
         ongoto={goToViewerImage}
       />

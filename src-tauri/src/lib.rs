@@ -1,4 +1,5 @@
 mod storage;
+mod tagger;
 mod tipo;
 
 use tauri_plugin_sql::{Builder, Migration, MigrationKind};
@@ -533,6 +534,12 @@ pub fn run() {
             tipo::tipo_generate,
             tipo::tipo_cancel,
             tipo::tipo_delete_model,
+            tagger::tagger_model_downloaded,
+            tagger::tagger_download_model,
+            tagger::tagger_delete_model,
+            tagger::tagger_read_file,
+            tagger::tagger_fetch_url,
+            tagger::tagger_run,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -7,6 +7,7 @@
     inline = false,
     onfavourite,
     ondownload,
+    oncopy,
     ondelete,
   }: {
     favourite?: 0 | 1;
@@ -16,11 +17,19 @@
     inline?: boolean;
     onfavourite?: () => void;
     ondownload?: () => void;
+    oncopy?: () => Promise<void>;
     // the first press asks to confirm
     ondelete?: () => void;
   } = $props();
 
   let deleteArmed = $state(false);
+  let copied = $state(false);
+
+  async function copy() {
+    await oncopy?.();
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
+  }
 
   // written out in full so Tailwind finds the classes
   const FADED = { 60: 'opacity-0 pointer-coarse:opacity-60 group-hover:opacity-60 focus-visible:opacity-60', 80: 'opacity-0 pointer-coarse:opacity-80 group-hover:opacity-80 focus-visible:opacity-80' };
@@ -50,6 +59,9 @@
   {/if}
   {#if ondownload}
     <button class={['transition-opacity', hidden(80)]} title="Download" onclick={ondownload}>💾</button>
+  {/if}
+  {#if oncopy}
+    <button class={['transition-opacity', copied ? 'opacity-100' : hidden(80)]} title="Copy image" onclick={copy}>{copied ? '✅' : '📋'}</button>
   {/if}
   {#if ondelete}
     <button

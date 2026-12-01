@@ -5,12 +5,21 @@ import type { ImageRow } from './images';
 import { ensureTags } from './tags';
 
 export type GenerationImage = Pick<ImageRow, 'id' | 'relative_path' | 'seed' | 'favourite'>;
-export type GenerationRow = { id: number; width: number; height: number; images: GenerationImage[] };
+export type GenerationRow = {
+    id: number;
+    width: number;
+    height: number;
+    // the prompt as it was written, the first generation's for a group made from several prompts
+    prompt_text: string;
+    images: GenerationImage[];
+};
 
 // a group is listed as one entry under its first generation's id, so the id stays the same while it grows
 export async function listGenerations(offset: number, limit: number): Promise<GenerationRow[]> {
     const rows = await db.select<(Omit<GenerationRow, 'images'> & { images: string })[]>(
-        `SELECT COALESCE(g.group_id, g.id) AS id, MIN(g.width) AS width, MIN(g.height) AS height, json_group_array(json_object(
+        `SELECT COALESCE(g.group_id, g.id) AS id, MIN(g.width) AS width, MIN(g.height) AS height,
+                COALESCE(MAX(CASE WHEN g.group_id IS NULL THEN g.prompt_text END), MIN(g.prompt_text)) AS prompt_text,
+                json_group_array(json_object(
                     'id', i.id, 'relative_path', i.relative_path, 'seed', i.seed, 'favourite', i.favourite)) AS images
          FROM generations g
          JOIN generation_image gi ON gi.generation_id = g.id

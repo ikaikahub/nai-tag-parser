@@ -65,8 +65,9 @@
 </script>
 
 {#if available}
-  <div class="fixed inset-x-0 bottom-4 z-50 flex justify-center" role="status">
-    <div class="flex max-w-[90vw] items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
+  <!-- the strip spans the window to centre the notice, only the notice itself takes clicks so buttons under the strip still work -->
+  <div class="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center" role="status">
+    <div class="pointer-events-auto flex max-w-[90vw] items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
       <span>{installError ?? (installing ? `Updating to ${available.tag}…` : `${available.tag} is available`)}</span>
       <Button size="sm" disabled={installing} onclick={install}>Update</Button>
       <Button variant="ghost" size="icon-sm" aria-label="Dismiss update" disabled={installing} onclick={() => (available = null)}>✕</Button>

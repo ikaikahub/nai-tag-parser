@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
@@ -69,8 +69,36 @@ pub struct TipoState(Mutex<Option<Llama>>);
 
 #[derive(Clone, Serialize)]
 pub struct DownloadProgress {
-    downloaded: u64,
-    total: Option<u64>,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+// a model file saved under another name until it's complete, so a cancelled download never looks finished. the
+// report is about once a megabyte and once at the end, every chunk would be thousands of messages
+pub async fn download_file(url: &str, path: &Path, mut report: impl FnMut(u64, Option<u64>)) -> Result<(), String> {
+    let mut partial_name = path.file_name().expect("model path has a file name").to_os_string();
+    partial_name.push(".part");
+    let partial_path = path.with_file_name(partial_name);
+    fs::create_dir_all(path.parent().expect("model path has a folder")).map_err(|error| error.to_string())?;
+
+    let mut response = reqwest::get(url).await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())?;
+    let total = response.content_length();
+    let mut output = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
+    let mut downloaded = 0;
+    let mut last_reported = 0;
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        output.write_all(&chunk).map_err(|error| error.to_string())?;
+        downloaded += chunk.len() as u64;
+        if downloaded - last_reported >= 1 << 20 {
+            last_reported = downloaded;
+            report(downloaded, total);
+        }
+    }
+    output.flush().map_err(|error| error.to_string())?;
+    drop(output);
+    fs::rename(&partial_path, path).map_err(|error| error.to_string())?;
+    report(downloaded, total);
+    Ok(())
 }
 
 #[tauri::command]
@@ -80,30 +108,10 @@ pub fn tipo_model_downloaded(app: AppHandle, file: TipoFile) -> Result<bool, Str
 
 #[tauri::command]
 pub async fn tipo_download_model(app: AppHandle, file: TipoFile, on_progress: Channel<DownloadProgress>) -> Result<(), String> {
-    let path = file.path(&app)?;
-    // written under another name first so a cancelled download never looks finished
-    let partial_path = path.with_extension("gguf.part");
-    fs::create_dir_all(path.parent().expect("model path has a folder")).map_err(|error| error.to_string())?;
-
-    let mut response = reqwest::get(file.url()).await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())?;
-    let total = response.content_length();
-    let mut output = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
-    let mut downloaded = 0;
-    let mut last_reported = 0;
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        output.write_all(&chunk).map_err(|error| error.to_string())?;
-        downloaded += chunk.len() as u64;
-        // every chunk would be thousands of messages, once per megabyte is plenty for a progress bar
-        if downloaded - last_reported >= 1 << 20 {
-            last_reported = downloaded;
-            let _ = on_progress.send(DownloadProgress { downloaded, total });
-        }
-    }
-    output.flush().map_err(|error| error.to_string())?;
-    drop(output);
-    fs::rename(&partial_path, &path).map_err(|error| error.to_string())?;
-    let _ = on_progress.send(DownloadProgress { downloaded, total });
-    Ok(())
+    download_file(&file.url(), &file.path(&app)?, |downloaded, total| {
+        let _ = on_progress.send(DownloadProgress { downloaded, total });
+    })
+    .await
 }
 
 // a file that's loaded is unloaded first, so it isn't in use

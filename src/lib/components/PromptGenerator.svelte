@@ -159,10 +159,15 @@
   // the last field is what the model writes, so only a tag field gives candidates tags
   const tagOutput = $derived(activeTask.fields[activeTask.fields.length - 1] === 'tag');
   // only a task that turns the Input's tags into a caption has tags for the caption to follow
-  const canAppend = $derived(tagInput && !tagOutput);
+  // every caption task can put its caption after the Input, tags or a caption
+  const canAppend = $derived(!tagOutput);
   // the Metadata button only shows for tasks that write tags, a hidden one stays off
   const usesMeta = $derived(predictMeta && tagOutput);
   let rating = $state(savedChoice(RATINGS, promptPage.rating, 'general'));
+  // a rating tag in the Input decides the rating, the picker shows it and can't change it
+  const typedRating = $derived(
+    tagInput ? (parseTags(tags).map((tag) => RATING_TAGS[tagKey(tag).replace(/^rating:\s*/, '')]).find(Boolean) ?? null) : null,
+  );
   // a caption candidate made from tags keeps the Input's tags, which Append puts in front of the caption
   const showsCaptionTags = (candidate: Candidate) => candidate.text !== null && appendCaption && candidate.tags.length > 0;
 
@@ -627,7 +632,19 @@
       const candidate = latestBatch.items.find((item) => item.id === candidateId) ?? (await getCandidate(candidateId));
       if (candidate) generatePreview(candidate);
     };
-    return () => (candidateActions.generatePreview = null);
+    // the Tags tab's tag lists, one candidate and one image each, in a batch of their own
+    candidateActions.generateFromTags = async (tagLists) => {
+      const batch = newBatch();
+      const added = await addCandidates(
+        tagLists.map((list) => ({ batch, tags: inAnimaOrder(list), text: null, preview: newPreview(), expanded: false })),
+      );
+      await saveGalleryEntries(added);
+      queuePreviews(added);
+    };
+    return () => {
+      candidateActions.generatePreview = null;
+      candidateActions.generateFromTags = null;
+    };
   });
 
   // stops TIPO between tokens, and the previews running or still waiting
@@ -699,13 +716,15 @@
     const empty = outputs.length - answers.length;
     if (empty) error = `TIPO wrote nothing for ${empty} of ${outputs.length} candidates`;
     // one lookup for the tags of every candidate
-    const categories = tagsOut ? await tagCategories(answers.flatMap((output) => parseTags(output.value))) : null;
+    const categories = tagsOut ? await tagCategories(answers.flatMap((output) => parseTags(output.value))) : new Map<string, TagCategory>();
+    // Append puts the final caption after the Input. Input tags are kept as the candidate's tags, coloured like the
+    // rest, and an Input caption goes in front of the new one
+    const keepsInputCaption = !tagsOut && !tagInput && appendCaption;
     const added = await addCandidates(
       answers.map((output) => ({
         batch,
-        // a caption keeps the Input's own tags, for Append to put in front of it
-        tags: categories ? candidateTags(input, output, categories) : inAnimaOrder(input?.tags ?? []),
-        text: categories ? null : output.value,
+        tags: tagsOut ? candidateTags(input, output, categories) : inAnimaOrder(input?.tags ?? []),
+        text: tagsOut ? null : keepsInputCaption ? [inputText, output.value].filter(Boolean).join('\n') : output.value,
         preview: previewOf(),
         expanded: false,
       })),
@@ -814,7 +833,13 @@
     </div>
 
     <div class="grid grid-cols-3 gap-2">
-      <SelectMenu bind:value={rating} options={RATINGS} class="w-full min-w-0" title="Rating" />
+      <SelectMenu
+        bind:value={() => typedRating ?? rating, (picked) => (rating = picked)}
+        options={RATINGS}
+        class="w-full min-w-0"
+        disabled={typedRating !== null}
+        title={typedRating ? 'Set by the rating tag in the Input' : 'Rating'}
+      />
       <SelectMenu bind:value={length} options={LENGTHS} class="w-full min-w-0" title="Length" />
       <SeedField bind:seed {lastSeed} name="promptSeed" placeholder="Seed" />
     </div>

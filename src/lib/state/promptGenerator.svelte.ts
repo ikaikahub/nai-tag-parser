@@ -85,8 +85,12 @@ export const latestBatch = $state({ items: [] as Candidate[] });
 // the previews queued or running, by candidate, so the gallery can show their progress
 export const previewProgress = new SvelteMap<number, GenerationProgress>();
 
-// the Gallery's way of asking for a candidate's preview, which the TIPO sidebar handles while it's mounted
-export const candidateActions = { generatePreview: null as ((candidateId: number) => void) | null };
+// the Gallery's way of asking for a candidate's preview, and the Tags tab's for images from tag lists, which the
+// TIPO sidebar handles while it's mounted
+export const candidateActions = $state({
+  generatePreview: null as ((candidateId: number) => void) | null,
+  generateFromTags: null as ((tagLists: CandidateTag[][]) => Promise<void>) | null,
+});
 
 export async function getCandidate(id: number) {
   const [row] = await db.select<CandidateRow[]>(`SELECT ${CANDIDATE_COLUMNS} FROM prompt_candidates WHERE id = $1`, [id]);

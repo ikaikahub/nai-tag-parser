@@ -18,6 +18,7 @@
     onstepprompt,
     onfavourite,
     ondownload,
+    oncopy,
     ondelete,
     ongoto,
   }: {
@@ -34,6 +35,7 @@
     onstepprompt: (direction: 1 | -1) => void;
     onfavourite: () => void;
     ondownload: () => void;
+    oncopy: () => Promise<void>;
     ondelete: () => void;
     ongoto: () => void;
   } = $props();
@@ -91,7 +93,7 @@
     {#snippet icons()}
       <!-- a fresh copy per image, so a delete armed on one doesn't carry over to the next -->
       {#key src}
-        <ImageIcons {favourite} shown {onfavourite} ondownload={src ? ondownload : undefined} {ondelete} />
+        <ImageIcons {favourite} shown {onfavourite} ondownload={src ? ondownload : undefined} oncopy={src ? oncopy : undefined} {ondelete} />
       {/key}
     {/snippet}
     {#if src}

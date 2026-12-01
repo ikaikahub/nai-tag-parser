@@ -1,7 +1,12 @@
 <script lang="ts">
   import { parsePrompt, type Segment } from '$lib/prompt';
+  import { tagKey } from '$lib/tags';
+  import { TAG_COLOURS, type TagCategory } from '$lib/tagSuggestions';
 
-  let { text }: { text: string } = $props();
+  let { text, categories }: { text: string; categories?: ReadonlyMap<string, TagCategory> } = $props();
+
+  // a tag's Danbooru colour, without the weight brackets around it
+  const tagColour = (piece: string) => TAG_COLOURS[categories?.get(tagKey(piece.replace(/[{}[\]]|-?[\d.]+::|::/g, ''))) ?? 'tag'];
 
   const parsed = $derived(parsePrompt(text));
 
@@ -47,5 +52,8 @@
 {#each parsed.lines as segments, lineIndex (lineIndex)}{lineIndex ? '\n' : ''}{#each segments as segment, index (index)}<span
       class={[KIND_CLASSES[segment.kind], segment.disabled && 'opacity-35']}
       style:background-color={segmentBackground(segment)}
-      style:background-image={segment.emphasised ? weightBackground(segment.weight) : undefined}>{segment.text}</span
+      style:background-image={segment.emphasised ? weightBackground(segment.weight) : undefined}
+      >{#if categories && segment.kind === 'text'}{#each segment.text.split(/(,)/) as piece, pieceIndex (pieceIndex)}<span
+            style:color={piece === ',' ? undefined : tagColour(piece)}>{piece}</span
+          >{/each}{:else}{segment.text}{/if}</span
     >{/each}{/each}

@@ -7,6 +7,7 @@
   import '../app.css';
   import { asset } from '$app/paths';
   import Dialog from '$lib/components/Dialog.svelte';
+  import { Toaster } from '$lib/components/ui/sonner/index.js';
   import PromptText from '$lib/components/PromptText.svelte';
   import UpdateNotice from '$lib/components/UpdateNotice.svelte';
   import { exportBackup, importBackup } from '$lib/backup.svelte';
@@ -23,6 +24,7 @@
   import { page } from '$app/state';
   import GeneratePage from './+page.svelte';
   import SuggestPage from './suggest/+page.svelte';
+  import TagsPage from './tags/+page.svelte';
   import HistoryPage from './history/+page.svelte';
   import { parseTags, tagKey } from '$lib/tags';
 
@@ -32,9 +34,11 @@
     { href: '/', label: 'Generate', emoji: '🖌️', component: GeneratePage },
     { href: '/history', label: 'Gallery', emoji: '🍆', component: HistoryPage },
     { href: '/suggest', label: 'Suggest', emoji: '🔎', component: SuggestPage },
+    { href: '/tags', label: 'Tags', emoji: '🏷️', component: TagsPage },
   ];
 
-  const openedTabs = new SvelteSet<string>();
+  // the Gallery holds what makes previews, which the Tags tab sends its tag lists to, so it's there from the start
+  const openedTabs = new SvelteSet<string>(['/history']);
   const onTab = $derived(TABS.some((tab) => tab.href === page.route.id));
 
   $effect(() => {
@@ -187,6 +191,8 @@ more base tags
     {/if}
   </main>
 </div>
+
+<Toaster position="bottom-center" />
 
 <Dialog bind:open={keyPromptOpen} title="🔑 Add your NovelAI API key">
   <form class="flex flex-col gap-3" onsubmit={saveKey}>

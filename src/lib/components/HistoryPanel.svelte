@@ -55,6 +55,7 @@
   {#each history.items as entry (entry.id)}
     <button
       bind:this={buttons[entry.id]}
+      title={entry.prompt_text}
       class={[
         'relative shrink-0 overflow-hidden rounded-lg border-2',
         historySelection.entryId === entry.id ? 'border-primary' : 'border-transparent',

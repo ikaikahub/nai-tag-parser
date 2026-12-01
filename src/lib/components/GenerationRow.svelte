@@ -61,6 +61,7 @@
     onselect,
     onlongpress,
     ondownload,
+    oncopy,
     ondelete,
   }: {
     src: string | null;
@@ -97,6 +98,7 @@
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
     ondownload?: () => void;
+    oncopy?: () => Promise<void>;
     ondelete?: () => void;
   } = $props();
 
@@ -185,7 +187,7 @@
   {/if}
   <span class={['shrink-0 text-xs opacity-60', table && TABLE_COLUMNS.date]} title={date.toLocaleString()}>{relativeDate(date)}</span>
   <div class={['flex shrink-0 items-center justify-end gap-2', table && TABLE_COLUMNS.actions, !table && 'max-md:ml-auto']}>
-    <ImageIcons inline shown favourite={favourite ?? undefined} {onfavourite} {ondownload} {ondelete} />
+    <ImageIcons inline shown favourite={favourite ?? undefined} {onfavourite} {ondownload} {oncopy} {ondelete} />
     <DropdownMenu.Root>
       <DropdownMenu.Trigger class={buttonVariants({ variant: 'outline', size: 'sm' })}>Use ▾</DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" class="min-w-44">

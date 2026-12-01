@@ -118,10 +118,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Gradle's own downloads are kept between runs, fetching them fresh each time from Maven Central can get the
+      # shared runners rate limited
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools ndk;29.0.13846066

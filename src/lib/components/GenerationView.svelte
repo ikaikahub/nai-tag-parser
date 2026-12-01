@@ -6,7 +6,7 @@
   import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
   import { settings } from '$lib/state/settings.svelte';
-  import { saveImage } from '$lib/images';
+  import { copyImage, saveImage } from '$lib/images';
   import { toggleFavourite } from '$lib/db/images';
   import { deleteImages } from '$lib/state/history.svelte';
 
@@ -166,6 +166,7 @@
                 shown={showsOne}
                 onfavourite={() => toggleFavourite(image as Image & { favourite: 0 | 1 })}
                 ondownload={image.relative_path && image.fileName ? () => saveImage(image.relative_path!, image.fileName!) : undefined}
+                oncopy={image.relative_path ? () => copyImage(image.relative_path!) : undefined}
                 ondelete={image.favourite !== undefined ? () => deleteImages({ all: false, ids: [image.id] }) : undefined}
               />
             {/snippet}

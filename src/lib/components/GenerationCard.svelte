@@ -32,6 +32,7 @@
     onselect,
     onlongpress,
     ondownload,
+    oncopy,
     ondelete,
   }: {
     src: string | null;
@@ -51,6 +52,7 @@
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
     ondownload?: () => void;
+    oncopy?: () => Promise<void>;
     ondelete?: () => void;
   } = $props();
 </script>
@@ -86,7 +88,7 @@
       {:else}
         <span class="text-sm opacity-60">No image</span>
       {/if}
-      <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {ondelete} />
+      <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {oncopy} {ondelete} />
       {@render selectCircle()}
     </div>
   {/if}

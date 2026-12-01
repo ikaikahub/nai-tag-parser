@@ -7,6 +7,7 @@
     options,
     class: triggerClass,
     minimal = false,
+    disabled = false,
     title,
     onchange,
   }: {
@@ -17,6 +18,7 @@
     class?: ClassValue;
     // just the text and an arrow, for small pickers next to something else
     minimal?: boolean;
+    disabled?: boolean;
     title?: string;
     onchange?: (value: T) => void;
   } = $props();
@@ -32,7 +34,7 @@
   }
 </script>
 
-<Select.Root type="single" value={String(value)} onValueChange={pick}>
+<Select.Root type="single" value={String(value)} onValueChange={pick} {disabled}>
   <Select.Trigger
     size="sm"
     class={[
