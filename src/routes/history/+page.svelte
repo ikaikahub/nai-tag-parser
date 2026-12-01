@@ -15,7 +15,7 @@
   import { selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
   import { recordSettings, restoreGenerationSettings } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
-  import { deleteImages, gallery, galleryFilter, galleryQuery, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
+  import { deleteImages, gallery, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
   import ImageViewer from '$lib/components/ImageViewer.svelte';
   import { copyImage, saveImage } from '$lib/images';
@@ -80,6 +80,20 @@
       if (copiedId === image.id) copiedId = null;
     }, 1500);
   }
+
+  // the ways of using an image, as its buttons or its Use menu
+  const actionsFor = (image: GalleryItem) => [
+    ...(!image.src && image.candidate_id !== null && !previewProgress.has(image.candidate_id)
+      ? [{ label: '🖼️ Generate preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => candidateActions.generatePreview?.(image.candidate_id!) }]
+      : []),
+    { label: copiedId === image.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(image) },
+    { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => use(image, 'text') },
+    { label: 'Text + settings', onclick: () => use(image, 'settings') },
+    { label: 'Text + settings + seed', onclick: () => use(image, 'seed') },
+  ];
+
+  const menuFor = (image: GalleryItem) =>
+    image.src ? [...actionsFor(image), { label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }] : undefined;
 
   // Danbooru's categories for the tags of entries that aren't TIPO candidates, looked up as pages load, so they're
   // coloured the same way
@@ -191,12 +205,37 @@
   async function goToViewerImage() {
     const rowId = viewerRow?.[0].item.id;
     viewerId = null;
-    if (rowId === undefined) return;
+    if (rowId !== undefined) await scrollToRow(rowId);
+  }
+
+  async function scrollToRow(rowId: number) {
     await tick();
     document.querySelector(`[data-image="${rowId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     highlightedId = rowId;
     setTimeout(() => highlightedId === rowId && (highlightedId = null), HIGHLIGHT_MS);
   }
+
+  // an image picked elsewhere can be far down, so pages load until it shows up. it waits out the reload that showing
+  // the tab starts
+  async function showImage(imageId: number) {
+    viewerId = null;
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    await wait(SEARCH_DELAY_MS * 2);
+    for (let attempt = 0; attempt < 500 && !images.items.some((item) => item.id === imageId); attempt++) {
+      if (images.loading) await wait(50);
+      else if (images.done) return;
+      else await gallery.loadMore();
+    }
+    const row = rows.find((each) => each.some(({ item }) => item.id === imageId));
+    if (row) await scrollToRow(row[0].item.id);
+  }
+
+  $effect(() => {
+    const imageId = galleryTarget.imageId;
+    if (!visible || imageId === null) return;
+    galleryTarget.imageId = null;
+    untrack(() => showImage(imageId));
+  });
 
   const filtered = $derived(!!galleryFilter.include.trim() || !!galleryFilter.exclude.trim());
 
@@ -243,21 +282,15 @@
       <span class={['opacity-60', galleryView.rows ? 'text-xs' : 'text-sm']}>No image</span>
     {/if}
   {/snippet}
-  {@const actions = [
-    ...(!image.src && image.candidate_id !== null && !progress
-      ? [{ label: '🖼️ Generate preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => candidateActions.generatePreview?.(image.candidate_id!) }]
-      : []),
-    { label: copiedId === image.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(image) },
-    { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => use(image, 'text') },
-    { label: 'Text + settings', onclick: () => use(image, 'settings') },
-    { label: 'Text + settings + seed', onclick: () => use(image, 'seed') },
-  ]}
+  {@const actions = actionsFor(image)}
+  {@const menu = menuFor(image)}
   {#snippet merged()}
     {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
   {/snippet}
   {#if galleryView.rows}
     <GenerationRow
       onopen={(event) => pick(event, image, ids)}
+      {menu}
       selected={isSelected(image.id)}
       {selecting}
       onselect={(event) => (event.shiftKey ? selectRange(image.id) : toggleMany(ids))}
@@ -286,6 +319,7 @@
   {:else}
     <GenerationCard
       onopen={(event) => pick(event, image, ids)}
+      {menu}
       selected={isSelected(image.id)}
       {selecting}
       onselect={(event) => (event.shiftKey ? selectRange(image.id) : toggleMany(ids))}
@@ -311,11 +345,11 @@
   <div class="relative min-w-0 flex-1">
     <section
       bind:this={list}
-      class="h-full overflow-y-auto p-3 max-md:pb-15"
+      class="h-full overflow-y-auto px-3 pb-3 max-md:pb-15"
       onscroll={(e) => (scrolledAway = e.currentTarget.scrollTop > e.currentTarget.clientHeight / 2)}
     >
       <!-- the selection bar and the toolbar stay at the top while the list scrolls, the table's header goes under them -->
-      <div bind:clientHeight={stickyHeight} class="sticky top-0 z-20 -mx-3 -mt-3 mb-3 bg-background">
+      <div bind:clientHeight={stickyHeight} class="sticky top-0 z-20 -mx-3 mb-3 bg-background">
       {#if selecting}
         <!-- what can be done with the picked images -->
         <div class="flex items-center gap-2 border-b bg-card px-3 py-2">
@@ -374,13 +408,15 @@
           {/each}
         </Popover.Content>
       </Popover.Root>
-      <ToggleButton bind:checked={galleryFilter.favourites} title="Favourites only">💖 Favourites</ToggleButton>
+      <ToggleButton bind:checked={galleryFilter.favourites} title="Favourites only">💖</ToggleButton>
       <div class="ml-auto flex gap-1">
         {#if galleryView.rows}
           <ToggleButton bind:checked={galleryView.merge} title="Shows images with the same tags in any order as one row">🔗 Merge</ToggleButton>
         {/if}
-        <Button variant={galleryView.rows ? 'outline' : 'secondary'} size="sm" onclick={() => (galleryView.rows = false)}>▦ Cards</Button>
-        <Button variant={galleryView.rows ? 'secondary' : 'outline'} size="sm" onclick={() => (galleryView.rows = true)}>☰ Rows</Button>
+        <!-- shows the view it switches to -->
+        <Button variant="outline" size="sm" onclick={() => (galleryView.rows = !galleryView.rows)}>
+          {galleryView.rows ? '▦ Cards' : '☰ Rows'}
+        </Button>
       </div>
     </div>
       </div>
@@ -470,7 +506,8 @@
         ondownload={() => download(viewerImage)}
       oncopy={() => copyImage(viewerImage.relative_path)}
         ondelete={deleteViewerImage}
-        ongoto={goToViewerImage}
+        menu={menuFor(viewerImage) ?? []}
+      ongoto={goToViewerImage}
       />
     {/if}
   </div>

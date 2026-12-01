@@ -35,6 +35,7 @@
   import type { Snippet } from 'svelte';
   import type { GenerationAction } from './GenerationCard.svelte';
   import ImageIcons from './ImageIcons.svelte';
+  import ImageMenu from './ImageMenu.svelte';
   import { longPress } from '$lib/state/gallerySelection.svelte';
 
   let {
@@ -56,6 +57,7 @@
     tagCount = 0,
     tagList = '',
     onopen,
+    menu,
     selected = false,
     selecting = false,
     onselect,
@@ -94,6 +96,8 @@
     onopen?: (event: MouseEvent) => void;
     // picking entries, with the circle, Ctrl or Shift click, or a long press on phones
     selected?: boolean;
+    // the right click menu on the image
+    menu?: readonly GenerationAction[];
     selecting?: boolean;
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
@@ -132,13 +136,14 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
-  class={['group flex items-center gap-3 rounded-lg bg-card p-2', !table && 'max-md:flex-wrap', mergedCount && 'cursor-pointer', selected && 'ring-2 ring-primary']}
+  class={['group flex items-center gap-3 rounded-lg bg-card p-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', !table && 'max-md:flex-wrap', mergedCount && 'cursor-pointer', selected && 'ring-2 ring-primary']}
   onclick={toggleFromRow}
   {@attach longPress(() => onlongpress?.())}
 >
   <div class="relative shrink-0">
     <!-- as tall as the row and as wide as the image's shape needs, so nothing is cropped. a table keeps the column
          the same width and centres it -->
+    <ImageMenu actions={menu} mouseOnly>
     <svelte:element
       this={onopen ? 'button' : 'div'}
       class={[
@@ -152,7 +157,7 @@
     >
       {#if src}
         <!-- an explicit height, a percentage one doesn't resolve inside the grid and the image overflowed instead -->
-        <img {src} alt="" loading="lazy" class="block h-16 w-auto max-w-32 rounded-md object-contain" />
+        <img {src} alt="" draggable="false" loading="lazy" class="block h-16 w-auto max-w-32 rounded-md object-contain" />
       {:else if placeholder}
         {@render placeholder()}
       {:else}
@@ -167,6 +172,7 @@
         </Badge>
       {/if}
     </svelte:element>
+    </ImageMenu>
     {@render selectCircle()}
   </div>
   {#if table}

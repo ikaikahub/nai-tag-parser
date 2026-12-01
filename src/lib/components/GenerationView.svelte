@@ -3,6 +3,7 @@
   import { ANIMATION_MS } from '$lib/theme';
   import { Spinner } from '$lib/components/ui/spinner/index.js';
   import ImageIcons from './ImageIcons.svelte';
+  import ImageMenu, { savedImageActions } from './ImageMenu.svelte';
   import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
   import { settings } from '$lib/state/settings.svelte';
@@ -152,6 +153,7 @@
         </div>
       {:else if image.src}
         <!-- a batch's grid image opens it on its own, which a tap closes again. a single image has nothing to tap for -->
+        <ImageMenu actions={image.relative_path ? savedImageActions(image.id, image.relative_path) : undefined}>
         <div class={['size-full', images.length > 1 && (image.id === focusedId ? 'cursor-zoom-out' : 'cursor-zoom-in')]}>
           <ZoomableImage
             bind:this={zoomables[image.id]}
@@ -172,6 +174,7 @@
             {/snippet}
           </ZoomableImage>
         </div>
+        </ImageMenu>
       {/if}
     </div>
   {/each}

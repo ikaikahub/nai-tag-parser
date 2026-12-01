@@ -176,3 +176,16 @@ export async function selectedEntries(selection: ImageSelection, filter: ImageFi
         [...filterParams(filter), JSON.stringify(selection.ids)],
     );
 }
+
+// what using one image's prompt and settings needs
+export async function imageSource(imageId: number) {
+    const [row] = await db.select<{ generation_id: number; entry_id: number; prompt_text: string; seed: number }[]>(
+        `SELECT g.id AS generation_id, COALESCE(g.group_id, g.id) AS entry_id, g.prompt_text, i.seed
+         FROM images i
+         JOIN generation_image gi ON gi.image_id = i.id
+         JOIN generations g ON g.id = gi.generation_id
+         WHERE i.id = $1`,
+        [imageId],
+    );
+    return row;
+}

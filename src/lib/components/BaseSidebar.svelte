@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onBackButtonPress } from '@tauri-apps/api/app';
+  import { untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { fade, slide } from 'svelte/transition';
   import CollapseTab from './CollapseTab.svelte';
@@ -16,6 +17,7 @@
   }: { open?: boolean; icon: string; title: string; children: Snippet; footer?: Snippet } = $props();
 
   const isDesktop = new MediaQuery('min-width: 768px');
+  const isAndroid = /Android/i.test(navigator.userAgent);
 
   let resizing: { x: number; width: number } | null = null;
 
@@ -53,6 +55,69 @@
     const delta = drag.y - e.clientY;
     if (Math.abs(delta) > 4) drag.moved = true;
     dragHeight = Math.min(Math.max(drag.height + delta, 0), openHeight);
+  }
+
+  // Android's back button closes the open drawer. the listener is only there while it's open, so back otherwise
+  // does what it always does
+  $effect(() => {
+    if (!open || !isAndroid) return;
+    const listening = onBackButtonPress(() => (open = false));
+    return () => void listening.then((listener) => listener.unregister());
+  });
+
+  // a swipe down anywhere on the drawer closes it, like a bottom sheet. only once everything under the finger is
+  // scrolled to its top, and not from a slider
+  const SWIPE_START_PX = 10;
+
+  function swipeToClose(element: HTMLElement) {
+    let start: { x: number; y: number; height: number } | null = null;
+    let swiping = false;
+
+    const scrolledDown = (target: Element | null) => {
+      for (; target && target !== element; target = target.parentElement) if (target.scrollTop > 0) return true;
+      return false;
+    };
+    const ontouchstart = (e: TouchEvent) => {
+      const target = e.target as Element;
+      swiping = false;
+      start =
+        !open || isDesktop.current || e.touches.length !== 1 || target.closest('[role="slider"], [data-slot="slider"]') || scrolledDown(target)
+          ? null
+          : { x: e.touches[0].clientX, y: e.touches[0].clientY, height: openHeight };
+    };
+    const ontouchmove = (e: TouchEvent) => {
+      if (!start) return;
+      const dx = e.touches[0].clientX - start.x;
+      const dy = e.touches[0].clientY - start.y;
+      if (!swiping) {
+        if (Math.abs(dx) < SWIPE_START_PX && Math.abs(dy) < SWIPE_START_PX) return;
+        // up or sideways is scrolling or something else
+        if (dy < Math.abs(dx)) return void (start = null);
+        swiping = true;
+      }
+      e.preventDefault();
+      dragHeight = Math.min(Math.max(start.height - dy, 0), start.height);
+    };
+    const ontouchend = () => {
+      if (start && swiping) {
+        animateNextHeight();
+        open = (dragHeight ?? start.height) > start.height * 0.7;
+        dragHeight = null;
+      }
+      start = null;
+      swiping = false;
+    };
+
+    element.addEventListener('touchstart', ontouchstart, { passive: true });
+    element.addEventListener('touchmove', ontouchmove, { passive: false });
+    element.addEventListener('touchend', ontouchend);
+    element.addEventListener('touchcancel', ontouchend);
+    return () => {
+      element.removeEventListener('touchstart', ontouchstart);
+      element.removeEventListener('touchmove', ontouchmove);
+      element.removeEventListener('touchend', ontouchend);
+      element.removeEventListener('touchcancel', ontouchend);
+    };
   }
 
   let body = $state<HTMLElement>();
@@ -95,7 +160,7 @@
 
 {#if open && !isDesktop.current}
   <button
-    class="fixed inset-0 z-10 bg-black/30"
+    class="fixed inset-0 z-40 bg-black/30"
     aria-label="Hide {title}"
     transition:fade={{ duration: 200 }}
     onclick={() => (open = false)}
@@ -104,11 +169,11 @@
 
 {#if !settings.sidebarCollapsed || !isDesktop.current}
   <aside
+    {@attach (element) => untrack(() => swipeToClose(element))}
     class={[
       'flex shrink-0 flex-col gap-3 bg-card p-2 md:h-full md:w-(--w)',
-      'max-md:fixed max-md:inset-x-0 max-md:bottom-(--keyboard-inset,0px) max-md:z-20 max-md:gap-0 max-md:rounded-t-box',
+      'max-md:fixed max-md:inset-x-0 max-md:bottom-(--keyboard-inset,0px) max-md:z-40 max-md:gap-0 max-md:rounded-t-box',
       'max-md:border-t max-md:border-border max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))]',
-      'max-md:transition-[bottom] max-md:duration-200 max-md:ease-out',
     ]}
     style:--w="{settings.sidebarWidth}px"
     transition:slide={{ axis: 'x', duration: ANIMATION_MS }}
@@ -135,7 +200,7 @@
     >
       <div
         bind:this={body}
-        class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [scrollbar-width:none] max-md:pb-3"
+        class="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto [scrollbar-width:none] max-md:pb-3"
         onfocusin={() => requestAnimationFrame(revealFocused)}
       >
         {@render children()}

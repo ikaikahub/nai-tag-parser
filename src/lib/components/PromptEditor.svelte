@@ -2,6 +2,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
+  import { isOverlayLine, overlayFill } from '$lib/prompt';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
 
@@ -11,6 +12,7 @@
     placeholder,
     completes = true,
     singleTag = false,
+    overlays,
   }: {
     value: string;
     selection: { start: number; end: number };
@@ -19,7 +21,26 @@
     completes?: boolean;
     // one tag on one line, a completion replaces it without the comma
     singleTag?: boolean;
+    // typing a /o line with one of these names fills its tags in underneath
+    overlays?: readonly { readonly name: string; readonly text: string }[];
   } = $props();
+
+  // what the box held before the edit being handled, set from outside edits too
+  let lastText = '';
+  $effect(() => {
+    lastText = value;
+  });
+
+  function fillOverlay(inputType: string) {
+    const previous = lastText;
+    if (!textarea) return;
+    lastText = textarea.value;
+    // undo and redo bring back what was there, filling again would fight them
+    if (!overlays || inputType.startsWith('history')) return;
+    const caret = textarea.selectionStart;
+    const change = overlayFill(previous, textarea.value, caret, overlays);
+    if (change) replaceText(change.start, change.end, change.insert, caret);
+  }
 
   // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
   const TEXT_LAYOUT = 'pl-3 pr-16 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
@@ -85,7 +106,8 @@
     requestId++;
   }
 
-  function oninput() {
+  function oninput(e: Event) {
+    fillOverlay(e instanceof InputEvent ? e.inputType : '');
     if (!completes) return;
     clearTimeout(lookupTimer);
     lookupTimer = setTimeout(lookUp, LOOKUP_DELAY_MS);
@@ -95,7 +117,9 @@
     if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return closePopup();
     const cursor = textarea.selectionStart;
     const tag = getTagQuery(textarea.value, cursor);
-    if (!tag || cursor <= tag.start) return closePopup();
+    // an overlay's name isn't a tag to complete
+    const line = textarea.value.slice(textarea.value.lastIndexOf('\n', cursor - 1) + 1, cursor);
+    if (!tag || cursor <= tag.start || isOverlayLine(line)) return closePopup();
     if (popup?.query === tag.query) return;
 
     const id = ++requestId;

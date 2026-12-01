@@ -144,7 +144,7 @@
   <form class="flex flex-col gap-3" onsubmit={saveName}>
     <Input class="w-full" name="overlayName" autocomplete="off" bind:value={nameInput} />
     {#if nameTaken}<span class="text-xs opacity-70">Another overlay already has this name</span>{/if}
-    <Button disabled={!trimmedName || nameTaken}>Save</Button>
+    <Button type="submit" disabled={!trimmedName || nameTaken}>Save</Button>
   </form>
 </Dialog>
 
@@ -153,6 +153,6 @@
   <div class="flex flex-col gap-3" onkeydown={saveOnEnter}>
     <PromptEditor bind:value={tagsInput} bind:selection={tagsSelection} placeholder="Tags" />
     <span class="text-xs opacity-60">Enter saves, Shift+Enter starts a new line</span>
-    <Button onclick={saveTags}>Save</Button>
+    <Button onpointerdown={(e) => e.preventDefault()} onclick={saveTags}>Save</Button>
   </div>
 </Dialog>

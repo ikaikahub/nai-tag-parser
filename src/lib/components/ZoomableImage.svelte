@@ -162,7 +162,7 @@
     const tapped = press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < TAP_DISTANCE;
     press = null;
     // dragging further than a tap pans instead, so a zoomed image can still be moved around
-    if (tapped && !pinch && e.isPrimary) ontap?.();
+    if (tapped && !pinch && e.isPrimary && e.button === 0) ontap?.();
   }
 </script>
 

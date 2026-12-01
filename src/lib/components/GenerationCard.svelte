@@ -15,6 +15,7 @@
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import ImageIcons from './ImageIcons.svelte';
+  import ImageMenu from './ImageMenu.svelte';
   import { longPress } from '$lib/state/gallerySelection.svelte';
   import type { Resolution } from '$lib/presets';
 
@@ -27,6 +28,7 @@
     tags,
     actions,
     onopen,
+    menu,
     selected = false,
     selecting = false,
     onselect,
@@ -48,6 +50,8 @@
     onopen?: (event: MouseEvent) => void;
     // picking entries, with the circle, Ctrl or Shift click, or a long press on phones
     selected?: boolean;
+    // the right click menu on the image
+    menu?: readonly GenerationAction[];
     selecting?: boolean;
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
@@ -74,20 +78,22 @@
   {/if}
 {/snippet}
 
-<div class={['flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2', selected && 'ring-2 ring-primary']} {@attach longPress(() => onlongpress?.())}>
+<div class={['flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', selected && 'ring-2 ring-primary']} {@attach longPress(() => onlongpress?.())}>
   {#if size}
     <div class="group relative grid w-full place-items-center overflow-hidden rounded-lg bg-muted" style:aspect-ratio="{size.width} / {size.height}">
+      <ImageMenu actions={menu} mouseOnly>
       {#if src && onopen}
         <button class={['size-full', selecting ? 'cursor-pointer' : 'cursor-zoom-in']} title={selecting ? (selected ? 'Deselect' : 'Select') : 'Open'} onclick={onopen}>
-          <img {src} alt="" loading="lazy" class="size-full object-cover" />
+          <img {src} alt="" draggable="false" loading="lazy" class="size-full object-cover" />
         </button>
       {:else if src}
-        <img {src} alt="" loading="lazy" class="size-full object-cover" />
+        <img {src} alt="" draggable="false" loading="lazy" class="size-full object-cover" />
       {:else if placeholder}
         {@render placeholder()}
       {:else}
         <span class="text-sm opacity-60">No image</span>
       {/if}
+      </ImageMenu>
       <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {oncopy} {ondelete} />
       {@render selectCircle()}
     </div>

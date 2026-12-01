@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageMenu, { savedImageActions } from './ImageMenu.svelte';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
@@ -53,23 +54,25 @@
     </button>
   {/each}
   {#each history.items as entry (entry.id)}
-    <button
-      bind:this={buttons[entry.id]}
-      title={entry.prompt_text}
-      class={[
-        'relative shrink-0 overflow-hidden rounded-lg border-2',
-        historySelection.entryId === entry.id ? 'border-primary' : 'border-transparent',
-      ]}
-      onclick={() => onselect(entry.id)}
-    >
-      <img src={entry.images[0].src} alt="" loading="lazy" width={entry.width} height={entry.height} class="h-auto w-full" />
-      {#if entry.images.length > 1}
-        <Badge variant="secondary" class="absolute right-0.5 bottom-0.5">x{entry.images.length}</Badge>
-      {/if}
-      {#if entry.images.some((image) => image.favourite)}
-        <span class="absolute top-0.5 right-0.5 text-xs leading-none" title="Has a favourite">💖</span>
-      {/if}
-    </button>
+    <ImageMenu actions={savedImageActions(entry.images[0].id, entry.images[0].relative_path)}>
+      <button
+        bind:this={buttons[entry.id]}
+        title={entry.prompt_text}
+        class={[
+          'relative shrink-0 overflow-hidden rounded-lg border-2',
+          historySelection.entryId === entry.id ? 'border-primary' : 'border-transparent',
+        ]}
+        onclick={() => onselect(entry.id)}
+      >
+        <img src={entry.images[0].src} alt="" loading="lazy" width={entry.width} height={entry.height} class="h-auto w-full" />
+        {#if entry.images.length > 1}
+          <Badge variant="secondary" class="absolute right-0.5 bottom-0.5">x{entry.images.length}</Badge>
+        {/if}
+        {#if entry.images.some((image) => image.favourite)}
+          <span class="absolute top-0.5 right-0.5 text-xs leading-none" title="Has a favourite">💖</span>
+        {/if}
+      </button>
+    </ImageMenu>
   {/each}
   {#if history.loading}
     <Spinner class="size-6 mx-auto" />

@@ -2,6 +2,8 @@
   import { fade } from 'svelte/transition';
   import { Button } from '$lib/components/ui/button/index.js';
   import ImageIcons from './ImageIcons.svelte';
+  import ImageMenu from './ImageMenu.svelte';
+  import type { GenerationAction } from './GenerationCard.svelte';
   import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
   import { ANIMATION_MS } from '$lib/theme';
@@ -20,6 +22,7 @@
     ondownload,
     oncopy,
     ondelete,
+    menu,
     ongoto,
   }: {
     // null for an old favourite prompt that never had an image
@@ -37,6 +40,7 @@
     ondownload: () => void;
     oncopy: () => Promise<void>;
     ondelete: () => void;
+    menu: readonly GenerationAction[];
     ongoto: () => void;
   } = $props();
 
@@ -98,9 +102,11 @@
     {/snippet}
     {#if src}
       <!-- a tap on the image closes the viewer, like zooming back out -->
-      <div class="size-full cursor-zoom-out">
-        <ZoomableImage bind:this={zoomable} {src} {size} overlay={icons} ontap={onclose} />
-      </div>
+      <ImageMenu actions={menu} mouseOnly>
+        <div class="size-full cursor-zoom-out">
+          <ZoomableImage bind:this={zoomable} {src} {size} overlay={icons} ontap={onclose} />
+        </div>
+      </ImageMenu>
     {:else}
       <div class="relative grid size-full place-items-center text-sm opacity-60">No image{@render icons()}</div>
     {/if}

@@ -29,7 +29,7 @@
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { suggestOverlays, suggestPatterns } from '$lib/state/overlays.svelte';
+  import { overlayStore, suggestOverlays, suggestPatterns } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -371,7 +371,13 @@
   <BaseSidebar bind:open={drawerOpen} icon="🪶" title="prompt">
     <OverlayBox text={prompt.text} onedit={editPrompt} />
 
-    <PromptEditor bind:this={promptEditor} bind:value={prompt.text} bind:selection placeholder="Tags" />
+    <PromptEditor
+      bind:this={promptEditor}
+      bind:value={prompt.text}
+      bind:selection
+      placeholder="Tags"
+      overlays={overlayStore.overlays}
+    />
 
     <div class="flex items-center gap-1">
       <PresetMenus model={generationSettings.model} bind:quality={generationSettings.quality} bind:ucPreset={generationSettings.ucPreset} />

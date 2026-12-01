@@ -30,24 +30,27 @@
 
 /* thin scrollbars in the theme's colours without arrow buttons, like the shadcn scroll areas. setting scrollbar-width
    or scrollbar-color on an element switches these off for it */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
-  border-radius: 9999px;
-  background: color-mix(in oklab, var(--muted-foreground) 45%, transparent) padding-box;
-}
-::-webkit-scrollbar-thumb:hover {
-  background-color: var(--muted-foreground);
-}
-::-webkit-scrollbar-button {
-  display: none;
+/* only with a mouse, styling them takes away the thin ones phones draw over the content */
+@media (pointer: fine) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background: color-mix(in oklab, var(--muted-foreground) 45%, transparent) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--muted-foreground);
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
 }
 
 /* horizontal scroller whose ends fade out only when there's more to scroll that way */

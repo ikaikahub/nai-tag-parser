@@ -181,7 +181,23 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
 export function buildPrompt(text: string): BuiltPrompt {
   const { blocks } = parsePrompt(text);
   const base = blocks.filter((block) => !block.character);
-  const tags = (texts: string[]) => formatTags(parseTags(joinTags(...texts.map((part) => formatTags(parseTags(part))))));
+  // the typed line breaks are kept, with a blank line between blocks. each line is tidied on its own, keeping a comma
+  // it ended with, and a tag written again anywhere is dropped
+  const tags = (texts: string[]) => {
+    const seen = new Set<string>();
+    return texts
+      .map((text) =>
+        text
+          .split('\n')
+          .flatMap((line) => {
+            const fresh = parseTags(line).filter((tag) => !seen.has(tag) && !!seen.add(tag));
+            return fresh.length ? [formatTags(fresh) + (line.trim().endsWith(',') ? ',' : '')] : [];
+          })
+          .join('\n'),
+      )
+      .filter(Boolean)
+      .join('\n\n');
+  };
   return {
     base: tags(base.map((block) => block.positive)),
     undesired: tags(base.map((block) => block.undesired)),
@@ -219,7 +235,7 @@ function toAnimaText(text: string) {
     const weight = Math.round(numericWeight * bracketWeight * 100) / 100;
     // each tag gets its own weight so the commas between them stay outside the brackets
     output +=
-      weight === 1 ? part : part.replace(/[^,]+/g, (piece) => (piece.trim() ? piece.replace(piece.trim(), `(${piece.trim()}:${weight})`) : piece));
+      weight === 1 ? part : part.replace(/[^,\n]+/g, (piece) => (piece.trim() ? piece.replace(piece.trim(), `(${piece.trim()}:${weight})`) : piece));
   }
   return output;
 }
@@ -283,46 +299,100 @@ function animaGroup(piece: string, characterKeys: ReadonlySet<string>, categorie
   return tagGroup(tag, categories.get(key), characterKeys.has(key));
 }
 
-// the base tags whose group only Danbooru can tell, so they can be looked up before the prompt is built
+// the tags whose group only Danbooru can tell, so they can be looked up before the prompt is built
 export function animaLookupTags(text: string) {
   const built = buildPrompt(text);
-  return parseTags(built.base)
-    .map((tag) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim())
+  return parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)))
+    .map(plainTag)
     .filter((tag) => {
       const key = tagKey(tag);
       return tag && !tag.startsWith('@') && !/^artist:/.test(key) && !isQualityWord(key) && !COUNT_TAG.test(key) && !/\(series\)$/.test(key);
     });
 }
 
-// Anima has no character prompts, so every tag goes in one list ordered quality, count, character, series, artist,
-// general, with each /c character's name in the character spot. a character with more tags than its name also gets
-// a "name: tags" line under the list, and their undesired tags join the overall undesired content
+// a tag without NovelAI's weight syntax around it
+const plainTag = (tag: string) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim();
+
+// words that only say a character's gender, which the count tags already do
+const GENDER_WORDS = new Set(['girl', 'boy', 'other', 'woman', 'man', 'female', 'male', '1girl', '1boy', '1other']);
+
+// a /c block's name is the tag Danbooru has as a character. a name it knows as something else, like sunna which is
+// an artist there, or one matching the block's overlay still counts. without any of those it's an original character
+function characterName(tags: readonly string[], overlay: string | null, categories: ReadonlyMap<string, TagCategory>) {
+  const categoryOf = (tag: string) => categories.get(tagKey(plainTag(tag)));
+  return (
+    tags.find((tag) => categoryOf(tag) === 'character') ??
+    tags.find((tag) => overlay !== null && tagKey(plainTag(tag)) === tagKey(overlay)) ??
+    tags.find((tag) => categoryOf(tag) === 'artist' && !/^(@|artist:)/.test(plainTag(tag))) ??
+    null
+  );
+}
+
+// Anima has no character prompts, so the prompt starts with one list ordered quality, count, character, series,
+// artist, general, with each /c character's name in the character spot. the line breaks typed are kept, general tags
+// stay on their own lines. under it each /c character with more than a name gets "name: tags", an original one is
+// "character 1: tags", and their undesired tags join the overall undesired content
 export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string, categories: ReadonlyMap<string, TagCategory> = new Map()) {
   const built = buildPrompt(text);
-  const characters = built.characters
-    .map((character) => {
-      const [name = '', ...traits] = parseTags(character.prompt);
-      return { name, traits };
-    })
-    .filter((character) => character.name);
-  const characterKeys = new Set(characters.map((character) => tagKey(pieceTag(toAnimaText(character.name)))));
+  const { blocks } = parsePrompt(text);
+  const characters = blocks
+    .filter((block) => block.character)
+    .map((block) => {
+      const tags = parseTags(block.positive).filter((tag) => !GENDER_WORDS.has(tagKey(plainTag(tag))));
+      const name = characterName(tags, block.overlay, categories);
+      return { name, traits: tags.filter((tag) => tag !== name) };
+    });
+  const names = characters.flatMap((character) => character.name ?? []);
+  const characterKeys = new Set(names.map((name) => tagKey(pieceTag(toAnimaText(name)))));
 
-  // weights are worked out over the whole text first, so each tag then moves as one piece with its own weight
-  const pieces = toAnimaText(joinTags(quality, built.base, ...characters.map((character) => character.name)))
-    .split(',')
-    .map((piece) => piece.trim())
-    .filter(Boolean);
+  // the base prompt's lines, with a blank one between blocks. weights are worked out over the whole text first, so
+  // each tag then moves as one piece with its own weight
+  const baseText = blocks
+    .filter((block) => !block.character)
+    .map((block) => block.positive.trim())
+    .filter(Boolean)
+    .join('\n\n');
+  const piecesOf = (line: string) =>
+    line
+      .split(',')
+      .map((piece) => piece.trim())
+      .filter(Boolean);
   const seen = new Set<string>();
-  const unique = pieces.filter((piece) => {
+  const isNew = (piece: string) => {
     const key = tagKey(pieceTag(piece));
     return !seen.has(key) && !!seen.add(key);
-  });
-  const grouped = orderByGroup(unique, (piece) => animaGroup(piece, characterKeys, categories));
+  };
+  const groupOf = (piece: string) => animaGroup(piece, characterKeys, categories);
+  const qualityPieces = piecesOf(toAnimaText(quality)).filter(isNew);
+  const lines = toAnimaText(baseText)
+    .split('\n')
+    .map((line) => piecesOf(line).filter(isNew));
+  const namePieces = names.flatMap((name) => piecesOf(toAnimaText(name))).filter(isNew);
 
-  const characterLines = characters
-    .filter((character) => character.traits.length)
-    .map((character) => toAnimaText(`${character.name}: ${character.traits.join(', ')}`));
-  const positive = [grouped.join(', '), characterLines.join('\n')].filter(Boolean).join('\n\n');
+  const [firstLine = [], ...laterLines] = lines;
+  const header = orderByGroup(
+    [...qualityPieces, ...firstLine, ...laterLines.flat().filter((piece) => groupOf(piece) !== 'general'), ...namePieces],
+    groupOf,
+  );
+  const typedLines = baseText.split('\n');
+  const comma = (index: number) => (typedLines[index].trim().endsWith(',') ? ',' : '');
+  const body = laterLines.map((line, index) => {
+    const general = line.filter((piece) => groupOf(piece) === 'general').join(', ');
+    // a line emptied by moving its tags up goes, a blank one that was typed stays
+    return { text: general && general + comma(index + 1), blank: !typedLines[index + 1].trim() };
+  });
+  const headerLine = header.join(', ') + (laterLines.length && header.length ? comma(0) : '');
+  const baseLines = [headerLine, ...body.filter((line) => line.text || line.blank).map((line) => line.text)]
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const characterLines = characters.flatMap((character, index) =>
+    character.traits.length ? [toAnimaText(`${character.name ?? `character ${index + 1}`}: ${character.traits.join(', ')}`)] : [],
+  );
+  // original characters are set apart with a blank line each
+  const separator = characters.some((character) => character.name === null) ? '\n\n' : '\n';
+  const positive = [baseLines, characterLines.join(separator)].filter(Boolean).join('\n\n');
   const negative = toAnimaText(joinTags(ucPresetTags, built.undesired, ...built.characters.map((character) => character.undesired)));
   return { positive, negative };
 }
@@ -366,6 +436,38 @@ function overlayLines(lines: readonly string[], name: string) {
   const endsBlock = (line: string, index: number) => !line.trim() || OVERLAY_HEADER.test(line) || (index > start + 1 && /^\s*\/c/.test(line));
   while (end < lines.length && !endsBlock(lines[end], end)) end++;
   return { start, end };
+}
+
+// a /o line being typed, which may not have a name yet
+const OVERLAY_LINE = /^\s*\/o(?:\s+(.*?))?\s*$/;
+
+export const isOverlayLine = (line: string) => OVERLAY_LINE.test(line);
+
+// what to change after a /o line's name was edited: the old name's tags go if they're still as they were filled in,
+// and the new name's come in under it when there's nothing there. null when nothing should change
+export function overlayFill(previous: string, next: string, caret: number, overlays: readonly { readonly name: string; readonly text: string }[]) {
+  const before = previous.split('\n');
+  const lines = next.split('\n');
+  // typing a name never changes how many lines there are
+  if (before.length !== lines.length) return null;
+  const lineIndex = next.slice(0, caret).split('\n').length - 1;
+  const oldName = before[lineIndex].match(OVERLAY_LINE)?.[1] ?? '';
+  const newName = lines[lineIndex].match(OVERLAY_LINE)?.[1] ?? '';
+  if (oldName === newName || (!isOverlayLine(before[lineIndex]) && !isOverlayLine(lines[lineIndex]))) return null;
+
+  const tagsOf = (name: string) => overlays.find((overlay) => overlay.name === name)?.text.trim();
+  // the block under the line ends at a blank line, another /o line or the next character
+  let end = lineIndex + 1;
+  const endsBlock = (index: number) =>
+    !lines[index].trim() || isOverlayLine(lines[index]) || (index > lineIndex + 1 && /^\s*\/c/.test(lines[index]));
+  while (end < lines.length && !endsBlock(end)) end++;
+  const block = lines.slice(lineIndex + 1, end).join('\n').trim();
+  const kept = block && block === tagsOf(oldName) ? '' : block;
+  const filled = kept || (tagsOf(newName) ?? '');
+  if (filled === block) return null;
+
+  const start = lines.slice(0, lineIndex + 1).join('\n').length;
+  return { start, end: lines.slice(0, end).join('\n').length, insert: filled ? `\n${filled}` : '' };
 }
 
 export const overlayNames = (text: string) => new Set(text.split('\n').flatMap((line) => line.match(OVERLAY_HEADER)?.[1] ?? []));

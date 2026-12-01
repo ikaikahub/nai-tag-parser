@@ -1,0 +1,62 @@
+<script lang="ts" module>
+  import { getGenerationDetails } from '$lib/db/generations';
+  import { imageSource } from '$lib/db/images';
+  import { restoreGenerationSettings } from '$lib/generation';
+  import { copyImage } from '$lib/images';
+  import type { RestoreMode } from '$lib/state/favourites.svelte';
+  import { seeInGallery } from '$lib/state/history.svelte';
+  import { usePrompt } from '$lib/state/mainPage.svelte';
+  import type { GenerationAction } from './GenerationCard.svelte';
+
+  // the menu for an image outside the gallery, which has its prompt looked up only once something is picked
+  export function savedImageActions(imageId: number, relativePath: string): GenerationAction[] {
+    async function use(mode: RestoreMode) {
+      const source = await imageSource(imageId);
+      if (mode !== 'text') {
+        restoreGenerationSettings((await getGenerationDetails(source.generation_id)).record, mode === 'seed', source.seed);
+      }
+      usePrompt(source.prompt_text, source.entry_id);
+    }
+    return [
+      { label: '📋 Copy prompt', onclick: async () => navigator.clipboard.writeText((await imageSource(imageId)).prompt_text) },
+      { label: '🖼️ Copy image', onclick: () => copyImage(relativePath) },
+      { label: 'Text', onclick: () => use('text') },
+      { label: 'Text + settings', onclick: () => use('settings') },
+      { label: 'Text + settings + seed', onclick: () => use('seed') },
+      { label: '🍆 See in gallery', onclick: () => seeInGallery(imageId) },
+    ];
+  }
+</script>
+
+<script lang="ts">
+  import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
+  import type { Snippet } from 'svelte';
+
+  let {
+    actions,
+    mouseOnly = false,
+    children,
+  }: {
+    // none means no menu
+    actions?: readonly GenerationAction[];
+    // where a phone's long press already does something else
+    mouseOnly?: boolean;
+    children: Snippet;
+  } = $props();
+
+  const touch = matchMedia('(pointer: coarse)').matches;
+</script>
+
+<ContextMenu.Root>
+  <ContextMenu.Trigger disabled={!actions?.length || (mouseOnly && touch)}>
+    {#snippet child({ props })}
+      <!-- takes no part in the layout, the right click bubbles up to it -->
+      <div {...props} class="contents">{@render children()}</div>
+    {/snippet}
+  </ContextMenu.Trigger>
+  <ContextMenu.Content class="min-w-48">
+    {#each actions ?? [] as action (action.label)}
+      <ContextMenu.Item disabled={action.disabled} onSelect={action.onclick}>{action.label}</ContextMenu.Item>
+    {/each}
+  </ContextMenu.Content>
+</ContextMenu.Root>

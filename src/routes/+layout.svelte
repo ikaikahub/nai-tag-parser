@@ -201,7 +201,7 @@ more base tags
     </p>
     <Input class="w-full font-mono" name="apiKey" autocomplete="off" placeholder="pst-..." bind:value={keyInput} />
     <p class="text-xs opacity-60">NovelAI → Account Settings → Get Persistent API Token</p>
-    <Button disabled={!keyInput.trim()}>Save</Button>
+    <Button type="submit" disabled={!keyInput.trim()}>Save</Button>
   </form>
 </Dialog>
 
@@ -280,7 +280,7 @@ more base tags
           }}
         >
           <Input class="h-8 w-full" name="preset" autocomplete="off" placeholder="tags, separated by commas" />
-          <Button variant="outline" size="sm" title="Add preset">➕</Button>
+          <Button type="submit" variant="outline" size="sm" title="Add preset">➕</Button>
         </form>
         {#each presets as tags, index (tags)}
           <div class="flex items-center gap-2 rounded-lg bg-card px-2 py-1 text-sm">
@@ -305,7 +305,7 @@ more base tags
         }}
       >
         <Input class="h-8 w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium)" />
-        <Button variant="outline" size="sm" title="Add to the blacklist">➕</Button>
+        <Button type="submit" variant="outline" size="sm" title="Add to the blacklist">➕</Button>
       </form>
       {#if settings.promptBlacklist.length}
         <div class="flex flex-wrap gap-1">

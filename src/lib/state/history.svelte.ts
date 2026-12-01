@@ -1,3 +1,4 @@
+import { goto } from '$app/navigation';
 import { listGenerations, type GenerationImage, type GenerationRow } from '$lib/db/generations';
 import { deleteImageRows, listImages, selectedImages, type GallerySort, type ImageFilter, type ImageRow, type ImageSelection } from '$lib/db/images';
 import { BaseDirectory, exists, remove } from '@tauri-apps/plugin-fs';
@@ -122,6 +123,16 @@ export function sortGalleryBy(column: GallerySort) {
 }
 
 export const resetGalleryFilter = () => Object.assign(galleryFilter, defaultGalleryFilter());
+
+// an image the gallery should scroll to once it shows
+export const galleryTarget = $state({ imageId: null as number | null });
+
+// the filters are cleared, so the image is sure to be listed
+export async function seeInGallery(imageId: number) {
+    resetGalleryFilter();
+    galleryTarget.imageId = imageId;
+    await goto('/history');
+}
 
 export function galleryQuery(): ImageFilter {
     return {
