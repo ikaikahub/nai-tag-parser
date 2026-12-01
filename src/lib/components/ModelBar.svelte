@@ -38,9 +38,9 @@
 </script>
 
 <div class="flex items-center gap-1">
-  <SelectMenu value={model} options={OPTIONS} buttonClass="btn-sm flex-1" onchange={onmodelchange} />
+  <SelectMenu value={model} options={OPTIONS} class="flex-1" onchange={onmodelchange} />
   {#if anima}
-    <SelectMenu value={lora} options={loraOptions} buttonClass="btn-sm flex-1" title="LoRA" onchange={onlorachange} />
+    <SelectMenu value={lora} options={loraOptions} class="flex-1" title="LoRA" onchange={onlorachange} />
     {#if lora}
       <input
         class="input input-sm w-12 shrink-0 px-1.5 text-center"

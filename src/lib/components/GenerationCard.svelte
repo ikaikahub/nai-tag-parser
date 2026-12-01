@@ -1,6 +1,18 @@
+<script lang="ts" module>
+  // a way of using a generation, a button on a card and a menu item on a row
+  export type GenerationAction = {
+    readonly label: string;
+    readonly title?: string;
+    readonly disabled?: boolean;
+    // drawn as a plain ghost button on a card
+    readonly quiet?: boolean;
+    readonly onclick: () => void;
+  };
+</script>
+
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import ScrollArea from './ScrollArea.svelte';
+  import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import type { Resolution } from '$lib/presets';
 
   let {
@@ -20,7 +32,7 @@
     // shown in place of the image while there's none
     placeholder?: Snippet;
     tags: Snippet;
-    actions: Snippet;
+    actions: readonly GenerationAction[];
   } = $props();
 </script>
 
@@ -45,9 +57,16 @@
       {/if}
     </div>
   {/if}
-  <!-- phones hide the native scrollbar until it scrolls, this one always shows there's more -->
-  <ScrollArea viewportClass="max-h-24 pr-3 text-sm leading-6 break-words whitespace-pre-wrap">
+  <!-- phones hide the native scrollbar until it scrolls, this one shows whenever there's more. the viewport fills
+       its root, so the height limit goes on the viewport -->
+  <ScrollArea type="auto" class="pr-3 text-sm leading-6 break-words whitespace-pre-wrap [&>[data-slot=scroll-area-viewport]]:max-h-24">
     {@render tags()}
   </ScrollArea>
-  <div class="mt-auto flex flex-wrap gap-1">{@render actions()}</div>
+  <div class="mt-auto flex flex-wrap gap-1">
+    {#each actions as action (action.label)}
+      <button class={['btn btn-xs', action.quiet && 'btn-ghost']} title={action.title} disabled={action.disabled} onclick={action.onclick}>
+        {action.label}
+      </button>
+    {/each}
+  </div>
 </div>

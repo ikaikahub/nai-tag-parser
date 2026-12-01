@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Modal from './Modal.svelte';
+  import Dialog from './Dialog.svelte';
   import { animaModel } from '$lib/comfy';
   import { buildGeneration, recordTexts } from '$lib/generation';
   import { animaLookupTags } from '$lib/prompt';
@@ -37,7 +37,7 @@
   </div>
 {/snippet}
 
-<Modal bind:open title="Prompt that will be sent">
+<Dialog bind:open title="Prompt that will be sent">
   {#if preview?.error}
     <p class="text-sm text-error">⚠️ {preview.error}</p>
   {:else if preview}
@@ -47,4 +47,4 @@
       {/each}
     </div>
   {/if}
-</Modal>
+</Dialog>

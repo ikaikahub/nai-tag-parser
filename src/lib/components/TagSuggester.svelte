@@ -120,7 +120,7 @@
 
     <div class="flex flex-col gap-1">
       <span class="text-sm">Choose tags</span>
-      <SelectMenu bind:value={settings.relatedTagSort} options={RELATED_TAG_SORTS} buttonClass="btn-sm w-full" />
+      <SelectMenu bind:value={settings.relatedTagSort} options={RELATED_TAG_SORTS} class="w-full" />
     </div>
 
     <span class="text-xs opacity-60">Click a tag to copy it, or 📋 to copy it with every tag above it. Hover a tag for its stats. Related tags and stats come from dbtagger's Danbooru data.</span>

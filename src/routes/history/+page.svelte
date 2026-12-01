@@ -70,14 +70,12 @@
 <!-- a card, or a row with the rows merged into it under it -->
 {#snippet entry(image: GalleryItem, reordered: boolean, others: readonly { item: GalleryItem; reordered: boolean }[], nested = false)}
   {#snippet tags()}<PromptText text={image.prompt_text} />{/snippet}
-  {#snippet actions()}
-    <button class="btn btn-ghost btn-xs" onclick={() => copy(image)}>
-      {copiedId === image.id ? '✅ Copied' : '📋 Copy'}
-    </button>
-    <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => use(image, 'text')}>Text</button>
-    <button class="btn btn-xs" onclick={() => use(image, 'settings')}>Text + settings</button>
-    <button class="btn btn-xs" onclick={() => use(image, 'seed')}>Text + settings + seed</button>
-  {/snippet}
+  {@const actions = [
+    { label: copiedId === image.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(image) },
+    { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => use(image, 'text') },
+    { label: 'Text + settings', onclick: () => use(image, 'settings') },
+    { label: 'Text + settings + seed', onclick: () => use(image, 'seed') },
+  ]}
   {#snippet merged()}
     {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
   {/snippet}

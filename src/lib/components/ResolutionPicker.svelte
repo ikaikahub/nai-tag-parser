@@ -72,7 +72,7 @@
         ...Object.keys(RESOLUTIONS).map((c) => ({ value: c, label: c })),
         { value: 'Custom', label: 'Custom' },
       ]}
-      buttonClass="btn-sm flex-1"
+      class="flex-1"
       onchange={pickCategory}
     />
     <div class="join">

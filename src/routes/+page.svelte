@@ -304,7 +304,9 @@
     if (page.route.id !== '/') return;
     const target = e.target as HTMLElement;
     const isField = target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement;
-    if (e.isComposing || target.closest('dialog, [popover]') || document.querySelector('dialog[open]')) return;
+    // Bits UI's dialogs and menus are divs with a role rather than a dialog element
+    const overlayOpen = document.querySelector('dialog[open], [role="dialog"], [role="menu"], [role="listbox"]');
+    if (e.isComposing || target.closest('dialog, [popover], [role="dialog"], [role="menu"], [role="listbox"]') || overlayOpen) return;
 
     const generatesFromHere = isField ? isDesktop.current : !target.closest('button, a, [role="button"]');
     if (e.key === 'Enter' && !e.shiftKey && generatesFromHere) {

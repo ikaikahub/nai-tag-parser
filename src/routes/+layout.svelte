@@ -1,7 +1,7 @@
 <script lang="ts">
   import '../app.css';
   import { asset } from '$app/paths';
-  import Modal from '$lib/components/Modal.svelte';
+  import Dialog from '$lib/components/Dialog.svelte';
   import PromptText from '$lib/components/PromptText.svelte';
   import ToggleButton from '$lib/components/ToggleButton.svelte';
   import UpdateNotice from '$lib/components/UpdateNotice.svelte';
@@ -175,7 +175,7 @@ more base tags
   </main>
 </div>
 
-<Modal bind:open={keyPromptOpen} title="🔑 Add your NovelAI API key">
+<Dialog bind:open={keyPromptOpen} title="🔑 Add your NovelAI API key">
   <form class="flex flex-col gap-3" onsubmit={saveKey}>
     <p class="text-sm opacity-80">
       A NovelAI API key is required to use Bocchi Tagger. The key is stored locally on this device.
@@ -184,9 +184,9 @@ more base tags
     <p class="text-xs opacity-60">NovelAI → Account Settings → Get Persistent API Token</p>
     <button class="btn btn-primary" disabled={!keyInput.trim()}>Save</button>
   </form>
-</Modal>
+</Dialog>
 
-<Modal bind:open={helpOpen} title="How to use Bocchi Tagger">
+<Dialog bind:open={helpOpen} title="How to use Bocchi Tagger">
   <div class="flex flex-col gap-3">
     <h4 class="font-semibold">Prompt syntax</h4>
     <div class="rounded-box bg-base-200 p-3 text-sm leading-6 break-words whitespace-pre-wrap">
@@ -205,15 +205,15 @@ more base tags
       {/each}
     </ul>
   </div>
-</Modal>
+</Dialog>
 
-<Modal bind:open={comfyUnavailable.open} title="🖥️ ComfyUI unavailable">
+<Dialog bind:open={comfyUnavailable.open} title="🖥️ ComfyUI unavailable">
   <p class="text-sm opacity-80">
     Couldn't reach ComfyUI at {settings.comfyAddress}. Check that it's running and that the address in ⚙️ Settings is right.
   </p>
-</Modal>
+</Dialog>
 
-<Modal bind:open={settingsOpen} title="Settings">
+<Dialog bind:open={settingsOpen} title="Settings">
   <div class="flex flex-col gap-4">
     <label class="flex flex-col gap-1">
       <span class="text-sm">🔑 API key</span>
@@ -321,6 +321,6 @@ more base tags
       {#if backupMessage}<span class="text-xs">{backupMessage}</span>{/if}
     </div>
   </div>
-</Modal>
+</Dialog>
 
 <UpdateNotice />

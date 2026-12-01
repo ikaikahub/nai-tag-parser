@@ -15,12 +15,12 @@
 <SelectMenu
   bind:value={() => currentQuality?.id ?? quality, (id) => (quality = id)}
   options={qualityOptions.map((preset) => ({ value: preset.id, label: `Quality: ${preset.label}` }))}
-  buttonClass="btn-ghost btn-xs max-w-40"
+  class="max-w-40"
   title={currentQuality?.tags || 'No quality tags'}
 />
 <SelectMenu
   bind:value={() => currentUc?.id ?? ucPreset, (id) => (ucPreset = id)}
   options={ucOptions.map((preset) => ({ value: preset.id, label: `UC: ${preset.label}` }))}
-  buttonClass="btn-ghost btn-xs max-w-40"
+  class="max-w-40"
   title={currentUc?.tags || 'No UC preset tags'}
 />

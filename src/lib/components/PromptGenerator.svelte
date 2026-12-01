@@ -5,7 +5,7 @@
   import GenerationSettings from './GenerationSettings.svelte';
   import GenerationCard from './GenerationCard.svelte';
   import GenerationRow from './GenerationRow.svelte';
-  import Modal from './Modal.svelte';
+  import Dialog from './Dialog.svelte';
   import ModelBar from './ModelBar.svelte';
   import PresetMenus from './PresetMenus.svelte';
   import PromptEditor from './PromptEditor.svelte';
@@ -802,26 +802,18 @@
   {#snippet merged()}
     {#each others as other (other.item.id)}{@render entry(other.item, other.reordered, [], true)}{/each}
   {/snippet}
-  {#snippet actions()}
-    {#if !preview}
-      <button class="btn btn-ghost btn-xs" title="Uses the preview settings showing now" onclick={() => generatePreview(candidate)}>
-        🖼️ Generate preview
-      </button>
-    {/if}
-    <button class="btn btn-ghost btn-xs" onclick={() => copy(candidate)}>
-      {copiedId === candidate.id ? '✅ Copied' : '📋 Copy'}
-    </button>
-    <button class="btn btn-xs" title="Replaces the prompt, Ctrl+Z brings the old one back" onclick={() => apply(candidate, 'text')}>
-      Text
-    </button>
-    <!-- only a preview knows the settings it ran with, and its seed once it's done -->
-    {#if preview}
-      <button class="btn btn-xs" onclick={() => apply(candidate, 'settings')}>Text + settings</button>
-      <button class="btn btn-xs" disabled={preview.seed === null} onclick={() => apply(candidate, 'seed')}>
-        Text + settings + seed
-      </button>
-    {/if}
-  {/snippet}
+  {@const actions = [
+    ...(preview ? [] : [{ label: '🖼️ Generate preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => generatePreview(candidate) }]),
+    { label: copiedId === candidate.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(candidate) },
+    { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => apply(candidate, 'text') },
+    // only a preview knows the settings it ran with, and its seed once it's done
+    ...(preview
+      ? [
+          { label: 'Text + settings', onclick: () => apply(candidate, 'settings') },
+          { label: 'Text + settings + seed', disabled: preview.seed === null, onclick: () => apply(candidate, 'seed') },
+        ]
+      : []),
+  ]}
   {#if promptPage.rows}
     <GenerationRow
       src={preview?.src ?? null}
@@ -878,7 +870,7 @@
       role="presentation"
     >
       <div class="flex gap-1">
-        <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} buttonClass="btn-sm min-w-0 flex-1" title="Model" />
+        <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} class="min-w-0 flex-1" title="Model" />
         <button
           class={['btn btn-sm', deleteArmed && 'btn-error']}
           title="Delete this model's download"
@@ -897,7 +889,7 @@
       />
 
       <div class="flex gap-1">
-        <SelectMenu bind:value={task} options={TASKS} buttonClass="btn-sm min-w-0 flex-1" title="Task" />
+        <SelectMenu bind:value={task} options={TASKS} class="min-w-0 flex-1" title="Task" />
         {#if canAppend}
           <ToggleButton bind:checked={appendCaption} title="Put the caption after the Input's tags instead of using the caption alone">
             Append
@@ -912,8 +904,8 @@
       </div>
 
       <div class="grid grid-cols-3 gap-2">
-        <SelectMenu bind:value={rating} options={RATINGS} buttonClass="btn-sm w-full min-w-0" title="Rating" />
-        <SelectMenu bind:value={length} options={LENGTHS} buttonClass="btn-sm w-full min-w-0" title="Length" />
+        <SelectMenu bind:value={rating} options={RATINGS} class="w-full min-w-0" title="Rating" />
+        <SelectMenu bind:value={length} options={LENGTHS} class="w-full min-w-0" title="Length" />
         <SeedField bind:seed {lastSeed} name="promptSeed" placeholder="Seed" />
       </div>
 
@@ -934,7 +926,7 @@
         onmodelchange={(model) => (previewSetup = setupFor(model))}
         onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
       />
-      <Modal bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
+      <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-center gap-1">
             <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
@@ -947,7 +939,7 @@
             onreset={resetPreviewSetup}
           />
         </div>
-      </Modal>
+      </Dialog>
 
       <!-- stays in reach at the bottom while the settings above scroll -->
       <div class="sticky bottom-0 z-10 bg-base-100 py-2">

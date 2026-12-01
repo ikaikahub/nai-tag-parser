@@ -18,7 +18,9 @@
 </script>
 
 <script lang="ts">
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import type { Snippet } from 'svelte';
+  import type { GenerationAction } from './GenerationCard.svelte';
 
   let {
     src,
@@ -44,8 +46,8 @@
     placeholder?: Snippet;
     // left out on a row merged into another, which already shows them
     tags?: Snippet;
-    // the buttons for using it, in a menu behind the Use button
-    actions: Snippet;
+    // the ways of using it, in a menu behind the Use button
+    actions: readonly GenerationAction[];
     // a merged row whose tags come in another order than the row it's merged into
     reordered?: boolean;
     // how many others share its tags, and whether any of them has them in another order
@@ -55,18 +57,11 @@
     merged?: Snippet;
   } = $props();
 
-  const uid = $props.id();
   let expanded = $state(false);
-  let useMenu = $state<HTMLElement>();
 
-  // tapping anywhere on a merged row that isn't a button or the menu opens it
+  // tapping anywhere on a merged row that isn't a button opens it
   function toggleFromRow(e: MouseEvent) {
-    if (mergedCount && !(e.target as HTMLElement).closest('button, a, [role="button"], [popover]')) expanded = !expanded;
-  }
-
-  // picking one of the buttons is done with the menu
-  function closeAfterPick(e: MouseEvent) {
-    if ((e.target as HTMLElement).closest('button')) useMenu?.hidePopover();
+    if (mergedCount && !(e.target as HTMLElement).closest('button, a, [role="button"]')) expanded = !expanded;
   }
 </script>
 
@@ -111,19 +106,14 @@
       💖
     </button>
   {/if}
-  <button class="btn btn-sm shrink-0 max-md:ml-auto" popovertarget="use-{uid}" style:anchor-name="--use-{uid}">Use ▾</button>
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div
-    bind:this={useMenu}
-    id="use-{uid}"
-    popover
-    class="dropdown dropdown-end flex w-max min-w-44 flex-col gap-1 rounded-box bg-base-100 p-2 shadow [&_.btn]:justify-start [&:not(:popover-open)]:hidden"
-    style:position-anchor="--use-{uid}"
-    style:position-try-fallbacks="flip-block, flip-inline, flip-block flip-inline"
-    onclick={closeAfterPick}
-  >
-    {@render actions()}
-  </div>
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger class="btn btn-sm shrink-0 max-md:ml-auto">Use ▾</DropdownMenu.Trigger>
+    <DropdownMenu.Content align="end" class="min-w-44">
+      {#each actions as action (action.label)}
+        <DropdownMenu.Item disabled={action.disabled} title={action.title} onSelect={action.onclick}>{action.label}</DropdownMenu.Item>
+      {/each}
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
 </div>
 {#if expanded && merged}
   <div class="-mt-1 flex flex-col gap-2 border-l-2 border-base-300 pl-3">{@render merged()}</div>

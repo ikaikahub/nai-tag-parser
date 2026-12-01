@@ -1,9 +1,11 @@
 <script lang="ts" generics="T extends string | number">
+  import * as Select from '$lib/components/ui/select/index.js';
+  import type { ClassValue } from 'svelte/elements';
+
   let {
     value = $bindable(),
     options,
-    alignEnd = false,
-    buttonClass = 'btn-ghost',
+    class: triggerClass,
     title,
     onchange,
   }: {
@@ -11,56 +13,35 @@
     // the suffix sits right after the label and the hint is pushed to the right, both greyed out in the list.
     // options sharing a group are expected next to each other, and the group's name is shown above the first one
     options: readonly { value: T; label: string; suffix?: string; hint?: string; group?: string }[];
-    alignEnd?: boolean;
-    buttonClass?: string;
+    class?: ClassValue;
     title?: string;
     onchange?: (value: T) => void;
   } = $props();
 
-  const uid = $props.id();
-  let menu = $state<HTMLElement>();
+  const current = $derived(options.find((option) => option.value === value));
 
-  const current = $derived(options.find((o) => o.value === value));
-
-  function pick(next: T) {
-    value = next;
-    menu?.hidePopover();
-    onchange?.(next);
+  // the select works in strings, numbers are matched back to their option
+  function pick(picked: string) {
+    const option = options.find((each) => String(each.value) === picked);
+    if (!option || option.value === value) return;
+    value = option.value;
+    onchange?.(option.value);
   }
 </script>
 
-<button
-  class={['btn min-w-0 justify-between gap-2 font-normal', buttonClass]}
-  popovertarget="select-{uid}"
-  style:anchor-name="--select-{uid}"
-  {title}
->
-  <span class="truncate">{current?.label ?? ''}</span>▾
-</button>
-<!-- fills the space between the button and the window edge, on whichever side has more of it, and scrolls inside.
-     it's as wide as its longest row, and opens to the left of the button when the right side has no room for that -->
-
-<ul
-  bind:this={menu}
-  id="select-{uid}"
-  popover
-  class={[
-    'dropdown menu max-h-[calc(100%-0.5rem)] w-max max-w-[calc(100vw-1rem)] min-w-48 flex-nowrap overflow-x-hidden overflow-y-auto rounded-box bg-base-100 shadow',
-    alignEnd && 'dropdown-end',
-  ]}
-  style:position-anchor="--select-{uid}"
-  style:position-try-fallbacks="flip-block, flip-inline, flip-block flip-inline"
-  style:position-try-order="most-height"
->
-  {#each options as o, index (o.value)}
-    {#if o.group && o.group !== options[index - 1]?.group}
-      <li class="menu-title">{o.group}</li>
-    {/if}
-    <li>
-      <button class={['flex justify-between gap-4 whitespace-nowrap', o.value === value && 'menu-active']} onclick={() => pick(o.value)}>
-        <span>{o.label}{#if o.suffix}<span class="ml-2 text-xs opacity-50">{o.suffix}</span>{/if}</span>
-        {#if o.hint}<span class="text-xs opacity-50">{o.hint}</span>{/if}
-      </button>
-    </li>
-  {/each}
-</ul>
+<Select.Root type="single" value={String(value)} onValueChange={pick}>
+  <Select.Trigger size="sm" class={['min-w-0', triggerClass]} {title}>
+    <span class="truncate">{current?.label ?? ''}</span>
+  </Select.Trigger>
+  <Select.Content>
+    {#each options as option, index (option.value)}
+      {#if option.group && option.group !== options[index - 1]?.group}
+        <Select.Label>{option.group}</Select.Label>
+      {/if}
+      <Select.Item value={String(option.value)} label={option.label}>
+        <span>{option.label}{#if option.suffix}<span class="ml-2 text-xs opacity-50">{option.suffix}</span>{/if}</span>
+        {#if option.hint}<span class="ml-auto pl-4 text-xs opacity-50">{option.hint}</span>{/if}
+      </Select.Item>
+    {/each}
+  </Select.Content>
+</Select.Root>

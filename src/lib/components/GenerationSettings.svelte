@@ -37,7 +37,7 @@
         <SelectMenu
           bind:value={params.sampler}
           options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler, ANIMA_SAMPLERS) : SAMPLERS}
-          buttonClass="btn-sm w-full"        />
+          class="w-full"        />
       </div>
     {/if}
   </div>
@@ -47,7 +47,7 @@
       <SelectMenu
         bind:value={params.scheduler}
         options={comfyChoices(comfyOptions.schedulers, params.scheduler, ANIMA_SCHEDULERS)}
-        buttonClass="btn-sm w-full"      />
+        class="w-full"      />
     </div>
     {#if comfyOptions.error}<span class="text-xs text-error">⚠️ {comfyOptions.error}</span>{/if}
     <details class="collapse-arrow collapse rounded-box bg-base-200">

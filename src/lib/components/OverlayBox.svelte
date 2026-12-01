@@ -1,7 +1,8 @@
 <script lang="ts">
-  import Modal from './Modal.svelte';
+  import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
+  import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
+  import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
-  import ScrollArea from './ScrollArea.svelte';
   import { genderOf, overlayNames, parsePrompt, withOverlayRenamed } from '$lib/prompt';
   import { parseTags } from '$lib/tags';
   import { acceptSuggestion, overlayStore, toggleOverlay, type Overlay } from '$lib/state/overlays.svelte';
@@ -10,11 +11,6 @@
 
   const GENDER_EMOJI = { female: '♀️', male: '♂️' } as const;
   const CHIP = 'flex max-w-full items-center gap-1.5 rounded-field border px-2.5 py-1 text-sm';
-  const LONG_PRESS_MS = 500;
-  // a finger that moves further than this is scrolling, not pressing
-  const PRESS_SLOP_PX = 10;
-  // keeps the menu inside the window when it opens near the right or bottom edge
-  const MENU_SIZE = { width: 176, height: 150 };
 
   const inPrompt = $derived(overlayNames(text));
   const isEmpty = $derived(!overlayStore.overlays.length && !overlayStore.suggestions.length);
@@ -25,62 +21,13 @@
 
   // the overlay the menu or an edit window is for
   let target = $state<Overlay | null>(null);
-  let menu = $state<HTMLElement>();
-  let menuPosition = $state({ left: 0, top: 0 });
   let deleteArmed = $state(false);
 
-  function openMenu(overlay: Overlay, x: number, y: number) {
+  // a right click or a long press opens the menu, which Bits UI handles
+  function onMenuOpen(open: boolean, overlay: Overlay) {
+    if (!open) return;
     target = overlay;
     deleteArmed = false;
-    menuPosition = {
-      left: Math.max(Math.min(x, innerWidth - MENU_SIZE.width), 0),
-      top: Math.max(Math.min(y, innerHeight - MENU_SIZE.height), 0),
-    };
-    if (!menu?.matches(':popover-open')) menu?.showPopover();
-  }
-
-  // phones open the menu with a long press, the mouse with a right click
-  let pressTimer: ReturnType<typeof setTimeout> | undefined;
-  let pressStart: { x: number; y: number } | null = null;
-  let longPressed = false;
-
-  function startPress(e: PointerEvent, overlay: Overlay) {
-    if (e.pointerType !== 'touch') return;
-    longPressed = false;
-    const start = { x: e.clientX, y: e.clientY };
-    pressStart = start;
-    pressTimer = setTimeout(() => {
-      longPressed = true;
-      openMenu(overlay, start.x, start.y);
-    }, LONG_PRESS_MS);
-  }
-
-  function endPress() {
-    clearTimeout(pressTimer);
-    pressStart = null;
-  }
-
-  function movePress(e: PointerEvent) {
-    if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > PRESS_SLOP_PX) endPress();
-  }
-
-  // the tap a long press ends with would otherwise tick the box
-  function skipClickAfterLongPress(e: MouseEvent) {
-    if (!longPressed) return;
-    e.preventDefault();
-    longPressed = false;
-  }
-
-  function showContextMenu(e: MouseEvent, overlay: Overlay) {
-    e.preventDefault();
-    // a long press already opened it where the finger is
-    if (longPressed) return;
-    // the phone's own long press can come before the timer, which then has nothing left to do
-    if (pressStart) {
-      endPress();
-      longPressed = true;
-    }
-    openMenu(overlay, e.clientX, e.clientY);
   }
 
   let renameOpen = $state(false);
@@ -93,25 +40,24 @@
   let tagsSelection = $state({ start: 0, end: 0 });
 
   function startRename() {
-    menu?.hidePopover();
     nameInput = target?.name ?? '';
     renameOpen = true;
   }
 
   function startEdit() {
-    menu?.hidePopover();
     tagsInput = target?.text ?? '';
     tagsSelection = { start: tagsInput.length, end: tagsInput.length };
     editOpen = true;
   }
 
-  function pressDelete() {
+  // the first press only arms it and keeps the menu open
+  function pressDelete(e: Event) {
     if (!deleteArmed) {
+      e.preventDefault();
       deleteArmed = true;
       return;
     }
     overlayStore.overlays = overlayStore.overlays.filter((overlay) => overlay !== target);
-    menu?.hidePopover();
   }
 
   // the prompt's /o line follows the new name, so the box stays ticked
@@ -151,72 +97,60 @@
   {#if isEmpty}
     <p class="text-xs opacity-60">Characters written as /c blocks show up here after generating, ready to save</p>
   {:else}
-    <ScrollArea viewportClass="max-h-32 pr-3">
-      <div class="flex flex-wrap gap-1">
-        {#each overlayStore.overlays as overlay (overlay.name)}
-          <label
-            class={[CHIP, 'cursor-pointer border-base-content/20 select-none [-webkit-touch-callout:none]']}
-            title={overlay.text}
-            oncontextmenu={(e) => showContextMenu(e, overlay)}
-            onpointerdown={(e) => startPress(e, overlay)}
-            onpointermove={movePress}
-            onpointerup={endPress}
-            onpointercancel={endPress}
-            onclickcapture={skipClickAfterLongPress}
-          >
-            {@render label(overlay)}
-            <input
-              type="checkbox"
-              class="checkbox checkbox-xs ml-1"
-              checked={inPrompt.has(overlay.name)}
-              onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
-            />
-          </label>
-        {/each}
-        <!-- suggestions come last, dashed so they read as not saved yet -->
-        {#each overlayStore.suggestions as suggestion (suggestion.source)}
-          <button
-            class={[CHIP, 'border-dashed border-base-content/30 opacity-70 hover:opacity-100']}
-            title={suggestion.text}
-            onclick={() => onedit(acceptSuggestion(text, suggestion))}
-          >
-            {@render label(suggestion)}
-            <span class="ml-1">➕</span>
-          </button>
-        {/each}
-      </div>
+    <!-- the viewport fills its root, so the height limit goes on the viewport -->
+    <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-32">
+        <div class="flex flex-wrap gap-1">
+          {#each overlayStore.overlays as overlay (overlay.name)}
+            <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
+              <ContextMenu.Trigger>
+                {#snippet child({ props })}
+                  <label {...props} class={[CHIP, 'cursor-pointer border-base-content/20 select-none [-webkit-touch-callout:none]']} title={overlay.text}>
+                    {@render label(overlay)}
+                    <input
+                      type="checkbox"
+                      class="checkbox checkbox-xs ml-1"
+                      checked={inPrompt.has(overlay.name)}
+                      onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
+                    />
+                  </label>
+                {/snippet}
+              </ContextMenu.Trigger>
+              <ContextMenu.Content class="min-w-44">
+                <ContextMenu.Item onSelect={startRename}>✏️ Rename</ContextMenu.Item>
+                <ContextMenu.Item onSelect={startEdit}>🏷️ Edit tags</ContextMenu.Item>
+                <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
+              </ContextMenu.Content>
+            </ContextMenu.Root>
+          {/each}
+          <!-- suggestions come last, dashed so they read as not saved yet -->
+          {#each overlayStore.suggestions as suggestion (suggestion.source)}
+            <button
+              class={[CHIP, 'border-dashed border-base-content/30 opacity-70 hover:opacity-100']}
+              title={suggestion.text}
+              onclick={() => onedit(acceptSuggestion(text, suggestion))}
+            >
+              {@render label(suggestion)}
+              <span class="ml-1">➕</span>
+            </button>
+          {/each}
+        </div>
     </ScrollArea>
   {/if}
 </div>
 
-<!-- daisyUI's menu is display: flex, which would keep the popover showing while it's closed -->
-<ul
-  bind:this={menu}
-  popover
-  class="menu m-0 w-44 rounded-box bg-base-100 shadow [&:not(:popover-open)]:hidden"
-  style:left="{menuPosition.left}px"
-  style:top="{menuPosition.top}px"
-  style:right="auto"
-  style:bottom="auto"
->
-  <li><button onclick={startRename}>✏️ Rename</button></li>
-  <li><button onclick={startEdit}>🏷️ Edit tags</button></li>
-  <li><button class={[deleteArmed && 'text-error']} onclick={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</button></li>
-</ul>
-
-<Modal bind:open={renameOpen} title="✏️ Rename overlay">
+<Dialog bind:open={renameOpen} title="✏️ Rename overlay">
   <form class="flex flex-col gap-3" onsubmit={saveName}>
     <input class="input w-full" name="overlayName" autocomplete="off" bind:value={nameInput} />
     {#if nameTaken}<span class="text-xs opacity-70">Another overlay already has this name</span>{/if}
     <button class="btn btn-primary" disabled={!trimmedName || nameTaken}>Save</button>
   </form>
-</Modal>
+</Dialog>
 
-<Modal bind:open={editOpen} title="🏷️ Edit {target?.name ?? 'overlay'}">
+<Dialog bind:open={editOpen} title="🏷️ Edit {target?.name ?? 'overlay'}">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="flex flex-col gap-3" onkeydown={saveOnEnter}>
     <PromptEditor bind:value={tagsInput} bind:selection={tagsSelection} placeholder="Tags" />
     <span class="text-xs opacity-60">Enter saves, Shift+Enter starts a new line</span>
     <button class="btn btn-primary" onclick={saveTags}>Save</button>
   </div>
-</Modal>
+</Dialog>
