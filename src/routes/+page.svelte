@@ -29,7 +29,7 @@
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { suggestOverlays } from '$lib/state/overlays.svelte';
+  import { suggestOverlays, suggestPatterns } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -307,6 +307,7 @@
       refreshAccount();
       await addNewestHistory();
       if (job.options.promptText) suggestOverlays(job.options.promptText);
+      suggestPatterns();
     } catch (e) {
       // a cancelled job fails as interrupted, which is what was asked for
       if (!signal.aborted && !handleUnreachable(e)) error = e instanceof Error ? e.message : String(e);

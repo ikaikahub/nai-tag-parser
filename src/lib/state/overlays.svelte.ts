@@ -3,6 +3,7 @@ import {
   characterBlockText,
   genderOf,
   parsePrompt,
+  tagGroup,
   withCountTags,
   withOverlay,
   withOverlayHeader,
@@ -11,8 +12,15 @@ import {
 } from '$lib/prompt';
 import { tagCategories } from '$lib/tagSuggestions';
 import { parseTags, tagKey } from '$lib/tags';
+import { db } from '$lib/db';
 import { favourites } from './favourites.svelte';
 import { persisted } from './persisted.svelte';
+
+// a run of tags is suggested once this many of the latest different prompts have it, at least this long
+const PATTERN_PROMPTS = 10;
+const PATTERN_MIN_USES = 3;
+const PATTERN_MIN_TAGS = 3;
+const PATTERN_SUGGESTIONS = 3;
 
 export type Overlay = {
   name: string;
@@ -93,4 +101,66 @@ export async function suggestOverlays(promptText: string) {
     const suggestion = { name: character ?? 'Unnamed Char', text, gender: genderOf(tags) ?? sharedGender, source };
     overlayStore.suggestions = [suggestion, ...overlayStore.suggestions.filter((each) => each.source !== source)];
   }
+}
+
+// runs of tags written together in the same order in several of the latest different prompts, like a chunk that keeps
+// getting pasted, become suggestions. characters and overlays are left to their own blocks, and quality tags and
+// tags a saved overlay already has break a run, so a pattern is only what isn't covered yet
+export async function suggestPatterns() {
+  const rows = await db.select<{ prompt_text: string }[]>(
+    'SELECT prompt_text FROM generations GROUP BY prompt_text ORDER BY MAX(id) DESC LIMIT $1',
+    [PATTERN_PROMPTS],
+  );
+  const covered = new Set(
+    overlayStore.overlays.flatMap((overlay) => parsePrompt(overlay.text).blocks.flatMap((block) => parseTags(block.positive))).map(tagKey),
+  );
+
+  // each run's prompts, and the tags as they were first written
+  const runs = new Map<string, { tags: string[]; prompts: Set<number> }>();
+  rows.forEach(({ prompt_text }, promptIndex) => {
+    for (const block of parsePrompt(prompt_text).blocks) {
+      if (block.character || block.overlay) continue;
+      // the stretches of tags between the ones that don't count
+      const stretches: string[][] = [[]];
+      for (const tag of parseTags(block.positive)) {
+        if (covered.has(tagKey(tag)) || tagGroup(tag, undefined) === 'quality') stretches.push([]);
+        else stretches.at(-1)!.push(tag);
+      }
+      for (const stretch of stretches) {
+        for (let start = 0; start < stretch.length; start++) {
+          for (let end = start + PATTERN_MIN_TAGS; end <= stretch.length; end++) {
+            const tags = stretch.slice(start, end);
+            const key = tags.map(tagKey).join(',');
+            const run = runs.get(key) ?? { tags, prompts: new Set<number>() };
+            run.prompts.add(promptIndex);
+            runs.set(key, run);
+          }
+        }
+      }
+    }
+  });
+
+  // the longest first, so a whole pasted chunk wins over the pieces of it, then the most used. one that overlaps a
+  // picked one by being part of it or holding it is skipped
+  const common = [...runs.entries()]
+    .filter(([, run]) => run.prompts.size >= PATTERN_MIN_USES)
+    .sort(([, first], [, second]) => second.tags.length - first.tags.length || second.prompts.size - first.prompts.size);
+  const picked: { key: string; tags: string[] }[] = [];
+  for (const [key, run] of common) {
+    if (picked.length === PATTERN_SUGGESTIONS) break;
+    const overlaps = (each: { key: string }) => `,${each.key},`.includes(`,${key},`) || `,${key},`.includes(`,${each.key},`);
+    if (picked.some(overlaps)) continue;
+    picked.push({ key, tags: run.tags });
+  }
+
+  const patterns: Overlay[] = picked
+    .map(({ key, tags }) => ({
+      name: `${tags.slice(0, 2).join(', ')}…`,
+      text: tags.join(', '),
+      gender: genderOf(tags),
+      source: `pattern:${key}`,
+    }))
+    .filter((pattern) => !overlayStore.overlays.some((overlay) => overlay.text === pattern.text));
+  // the character suggestions stay, the patterns are found fresh each time
+  overlayStore.suggestions = [...overlayStore.suggestions.filter((suggestion) => !suggestion.source?.startsWith('pattern:')), ...patterns];
 }
