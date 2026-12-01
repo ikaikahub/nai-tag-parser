@@ -6,6 +6,7 @@
     value = $bindable(),
     options,
     class: triggerClass,
+    minimal = false,
     title,
     onchange,
   }: {
@@ -14,6 +15,8 @@
     // options sharing a group are expected next to each other, and the group's name is shown above the first one
     options: readonly { value: T; label: string; suffix?: string; hint?: string; group?: string }[];
     class?: ClassValue;
+    // just the text and an arrow, for small pickers next to something else
+    minimal?: boolean;
     title?: string;
     onchange?: (value: T) => void;
   } = $props();
@@ -30,7 +33,15 @@
 </script>
 
 <Select.Root type="single" value={String(value)} onValueChange={pick}>
-  <Select.Trigger size="sm" class={['min-w-0', triggerClass]} {title}>
+  <Select.Trigger
+    size="sm"
+    class={[
+      'min-w-0',
+      minimal && 'h-auto data-[size=sm]:h-auto gap-1 border-0 bg-transparent px-1.5 py-1 text-xs shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted',
+      triggerClass,
+    ]}
+    {title}
+  >
     <span class="truncate">{current?.label ?? ''}</span>
   </Select.Trigger>
   <Select.Content>

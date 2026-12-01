@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import Dialog from './Dialog.svelte';
@@ -10,7 +12,7 @@
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
 
   const GENDER_EMOJI = { female: '♀️', male: '♂️' } as const;
-  const CHIP = 'flex max-w-full items-center gap-1.5 rounded-field border px-2.5 py-1 text-sm';
+  const CHIP = 'flex max-w-full items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
 
   const inPrompt = $derived(overlayNames(text));
   const isEmpty = $derived(!overlayStore.overlays.length && !overlayStore.suggestions.length);
@@ -104,11 +106,11 @@
             <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
               <ContextMenu.Trigger>
                 {#snippet child({ props })}
-                  <label {...props} class={[CHIP, 'cursor-pointer border-base-content/20 select-none [-webkit-touch-callout:none]']} title={overlay.text}>
+                  <label {...props} class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={overlay.text}>
                     {@render label(overlay)}
                     <input
                       type="checkbox"
-                      class="checkbox checkbox-xs ml-1"
+                      class="ml-1 size-4 accent-primary"
                       checked={inPrompt.has(overlay.name)}
                       onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
                     />
@@ -125,7 +127,7 @@
           <!-- suggestions come last, dashed so they read as not saved yet -->
           {#each overlayStore.suggestions as suggestion (suggestion.source)}
             <button
-              class={[CHIP, 'border-dashed border-base-content/30 opacity-70 hover:opacity-100']}
+              class={[CHIP, 'border-dashed border-foreground/30 opacity-70 hover:opacity-100']}
               title={suggestion.text}
               onclick={() => onedit(acceptSuggestion(text, suggestion))}
             >
@@ -140,9 +142,9 @@
 
 <Dialog bind:open={renameOpen} title="✏️ Rename overlay">
   <form class="flex flex-col gap-3" onsubmit={saveName}>
-    <input class="input w-full" name="overlayName" autocomplete="off" bind:value={nameInput} />
+    <Input class="w-full" name="overlayName" autocomplete="off" bind:value={nameInput} />
     {#if nameTaken}<span class="text-xs opacity-70">Another overlay already has this name</span>{/if}
-    <button class="btn btn-primary" disabled={!trimmedName || nameTaken}>Save</button>
+    <Button disabled={!trimmedName || nameTaken}>Save</Button>
   </form>
 </Dialog>
 
@@ -151,6 +153,6 @@
   <div class="flex flex-col gap-3" onkeydown={saveOnEnter}>
     <PromptEditor bind:value={tagsInput} bind:selection={tagsSelection} placeholder="Tags" />
     <span class="text-xs opacity-60">Enter saves, Shift+Enter starts a new line</span>
-    <button class="btn btn-primary" onclick={saveTags}>Save</button>
+    <Button onclick={saveTags}>Save</Button>
   </div>
 </Dialog>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
   let { message }: { message: string } = $props();
 </script>
 
@@ -6,6 +7,6 @@
   <span class="text-5xl">🗄️</span>
   <h1 class="text-lg font-bold">The database couldn't be opened</h1>
   <p class="opacity-70">The database is corrupt or didn't match the expected schema</p>
-  <a href="/settings" class="btn btn-primary btn-sm">⚙️ Open Settings</a>
+  <Button href="/settings" size="sm">⚙️ Open Settings</Button>
   <code class="text-xs break-all opacity-50">{message}</code>
 </div>

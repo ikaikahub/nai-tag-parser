@@ -1,4 +1,10 @@
 <script lang="ts">
+  import { Switch } from '$lib/components/ui/switch/index.js';
+  import { Progress } from '$lib/components/ui/progress/index.js';
+  import { Slider } from '$lib/components/ui/slider/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { untrack } from 'svelte';
   import { MediaQuery, SvelteMap } from 'svelte/reactivity';
@@ -12,7 +18,7 @@
   import ResolutionPicker from './ResolutionPicker.svelte';
   import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
-  import TagSuggester from './TagSuggester.svelte';
+  import BaseSidebar from './BaseSidebar.svelte';
   import ToggleButton from './ToggleButton.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
   import { toggleFavourite } from '$lib/db/images';
@@ -21,7 +27,6 @@
   import { resolveModel } from '$lib/napi';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
-  import { getLastCompletedTag, getTagQuery } from '$lib/tagQuery';
   import { refreshAccount } from '$lib/state/account.svelte';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
@@ -50,25 +55,9 @@
   // the Prompts tab, which stays mounted while another tab shows
   let { visible }: { visible: boolean } = $props();
 
-  const MODES = [
-    { id: 'generate', label: 'Generate prompt' },
-    { id: 'suggest', label: 'Suggest tags' },
-  ] as const;
-
-  let mode = $state(MODES.find((option) => option.id === promptPage.mode)?.id ?? 'generate');
   let tagsSelection = $state({ start: 0, end: 0 });
-  let suggestQuery = $state('');
-
-  // Suggest tags starts from the tag next to the cursor in the Input box, or the last tag when it's not on screen
-  function tagNearCursor() {
-    const cursor = tagsSelection.start;
-    return getTagQuery(tags, cursor)?.query ?? getLastCompletedTag(tags, cursor) ?? '';
-  }
-
-  function switchMode(next: (typeof MODES)[number]['id']) {
-    if (next === 'suggest') suggestQuery = tagNearCursor();
-    mode = next;
-  }
+  // the sidebar's drawer on phones
+  let drawerOpen = $state(false);
 
   const RATINGS = [
     { value: 'general', label: 'General' },
@@ -214,7 +203,7 @@
   $effect(() => {
     Object.assign(
       promptPage,
-      $state.snapshot({ mode, tags, task, predictMeta, appendCaption, rating, length, count, columns, previewsOn, previewSize, previewSetup }),
+      $state.snapshot({ tags, task, predictMeta, appendCaption, rating, length, count, columns, previewsOn, previewSize, previewSetup }),
     );
   });
 
@@ -346,9 +335,7 @@
           .filter(Boolean)
           .join('\n');
       }
-      // the caret starts after the text, so Suggest starts from its last tag
       tagsSelection = { start: tags.length, end: tags.length };
-      suggestQuery = tagNearCursor();
     });
   });
 
@@ -784,14 +771,14 @@
     {#if preview?.failed}
       <span class={['opacity-60', promptPage.rows ? 'text-xs' : 'text-sm']}>{preview.failed}</span>
     {:else if promptPage.rows}
-      <span class="loading loading-spinner loading-sm opacity-70"></span>
+      <Spinner class="opacity-70" />
     {:else}
       <!-- the same status as a Generate page card, the bar holds still while it waits or a model loads -->
       {@const progress = previewProgress.get(candidate.id)}
       {@const status = progress?.status(now)}
       {@const done = progress?.fraction(now)}
       <div class="flex flex-col items-center gap-2 px-2 text-center text-sm opacity-70">
-        <span class="loading loading-spinner"></span>
+        <Spinner class="size-6" />
         {#if status}<span>{status}</span>{/if}
       </div>
       {#if done != null}
@@ -842,43 +829,20 @@
   {/if}
 {/snippet}
 
-{#snippet modeSwitch()}
-  <div class="join">
-    {#each MODES as option (option.id)}
-      <button class={['btn btn-sm join-item', mode === option.id && 'btn-primary']} onclick={() => switchMode(option.id)}>
-        {option.label}
-      </button>
-    {/each}
-  </div>
-{/snippet}
 
-<!-- on PC the sidebar and the candidates each scroll on their own, on phones they stack and the page scrolls -->
-<div class="flex h-full flex-col overflow-y-auto p-4 [scrollbar-width:thin] md:overflow-hidden">
-  <div class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-2">
-    <h1 class="text-lg font-bold">{mode === 'generate' ? '🍆 Generate prompt' : '🍆 Suggest tags'}</h1>
-    {@render modeSwitch()}
-  </div>
-  <!-- both modes stay mounted so switching back keeps what was typed and found -->
-  <div class={['md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-width:thin]', mode !== 'suggest' && 'hidden']}>
-    <TagSuggester visible={visible && mode === 'suggest'} initialQuery={suggestQuery} />
-  </div>
-  <div class={['flex flex-col gap-4 md:min-h-0 md:flex-1 md:flex-row', mode !== 'generate' && 'hidden']}>
+<div class="flex h-full">
+  <BaseSidebar bind:open={drawerOpen} icon="🍆" title="prompt settings">
     <!-- on desktop Enter in any of the fields generates, Shift+Enter still makes a new line in the tags -->
-    <div
-      class="flex flex-col gap-3 md:w-80 md:shrink-0 md:overflow-y-auto md:pr-1 md:[scrollbar-width:thin]"
-      onkeydown={generateOnEnter}
-      role="presentation"
-    >
+    <div class="flex flex-col gap-3" onkeydown={generateOnEnter} role="presentation">
       <div class="flex gap-1">
         <SelectMenu bind:value={settings.tipoFile} options={TIPO_FILES} class="min-w-0 flex-1" title="Model" />
-        <button
-          class={['btn btn-sm', deleteArmed && 'btn-error']}
+        <Button variant={deleteArmed ? 'destructive' : 'outline'} size="sm"
           title="Delete this model's download"
           disabled={!downloaded || generating}
           onclick={deleteModel}
         >
           {deleteArmed ? 'Delete?' : '🗑️'}
-        </button>
+        </Button>
       </div>
 
       <PromptEditor
@@ -913,8 +877,8 @@
 
       <div class="flex items-center gap-2">
         <span class="flex-1 text-sm">🖼️ Automatically generate previews</span>
-        <button class="btn btn-ghost btn-sm btn-square" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</button>
-        <ToggleButton bind:checked={previewsOn}>{previewsOn ? 'On' : 'Off'}</ToggleButton>
+        <Button variant="ghost" size="icon-sm" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</Button>
+        <Switch bind:checked={previewsOn} aria-label="Automatically generate previews" />
       </div>
       <!-- shown either way, a preview button on a single candidate uses these too -->
       <ModelBar
@@ -940,54 +904,6 @@
           />
         </div>
       </Dialog>
-
-      <!-- stays in reach at the bottom while the settings above scroll -->
-      <div class="sticky bottom-0 z-10 bg-base-100 py-2">
-        {#if downloaded === false}
-          <div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
-            <span>{modelLabel} needs to be downloaded once.</span>
-            {#if download}
-              <progress class="progress w-full" value={download.downloaded} max={download.total ?? undefined}></progress>
-              <span class="text-xs opacity-60">
-                {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
-              </span>
-            {:else}
-              <button class="btn btn-sm btn-primary" onclick={downloadModel}>⬇️ Download</button>
-            {/if}
-          </div>
-        {:else}
-          <div class="flex gap-2">
-            <button class="btn btn-primary relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
-              {#if generating && tipoEstimateNow !== null}
-                <span
-                  class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
-                  style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
-                ></span>
-              {/if}
-              <span class="relative">
-                {#if generating}
-                  Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
-                {:else}
-                  Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
-                {/if}
-              </span>
-            </button>
-            <input class="input w-16 shrink-0" type="number" min="1" max="16" title="Candidates" aria-label="Candidates" bind:value={count} />
-            <button
-              class="btn"
-              title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted or used other preview settings get a new copy"
-              disabled={!canRegenerate}
-              onclick={regeneratePreviews}
-            >
-              🔄
-            </button>
-            <button class="btn btn-error" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
-              ❌
-            </button>
-          </div>
-        {/if}
-      </div>
-
       {#if previewsPending}
         <span class="text-sm opacity-70">
           🖼️ {previewsPending} preview{previewsPending === 1 ? '' : 's'} left{previewsSecondsLeft !== null
@@ -995,60 +911,101 @@
             : ''}
         </span>
       {/if}
-      {#if error}<span class="text-sm text-error">⚠️ {error}</span>{/if}
-
-      <span class="text-xs opacity-50">Uses TIPO by KBlueLeaf (Kohaku License 1.0), running on this device.</span>
+      {#if error}<span class="text-sm text-destructive">⚠️ {error}</span>{/if}
     </div>
-
-    <div class="flex min-w-0 flex-1 flex-col gap-3 md:overflow-y-auto md:[scrollbar-width:thin]">
-      <div class="flex flex-wrap items-center gap-3">
-        <input
-          class="input input-sm min-w-48 flex-1"
-          name="promptSearch"
-          bind:value={promptSearch.query}
-          placeholder="Search tags, separated by commas, parts of tags work too"
-        />
-        {#if promptPage.rows}
-          <button
-            class={['btn btn-sm', promptPage.merge && 'btn-primary']}
-            aria-pressed={promptPage.merge}
-            title="Shows candidates with the same tags in any order as one row"
-            onclick={() => (promptPage.merge = !promptPage.merge)}
-          >
-            🔗 Merge same prompts
-          </button>
-        {:else}
-          <label class="flex items-center gap-2 text-sm">
-            Columns
-            <input class="range range-xs w-32" type="range" name="columns" min="1" max="6" bind:value={columns} />
-            <span class="w-3 tabular-nums">{columns}</span>
-          </label>
-        {/if}
-        <button class="btn btn-sm" onclick={() => (promptPage.rows = !promptPage.rows)}>
-          {promptPage.rows ? '▦ Cards' : '☰ Rows'}
-        </button>
-      </div>
-      <!-- each card keeps its own height, so a long prompt doesn't leave a gap under its neighbours -->
-      <div
-        class={['content-start gap-3', promptPage.rows ? 'flex flex-col' : 'grid items-start']}
-        style:grid-template-columns={promptPage.rows ? undefined : `repeat(${columns}, minmax(0, 1fr))`}
-      >
-        {#each candidateRows as [{ item: first }, ...others] (first.id)}
-          {@render entry(first, false, others)}
-        {:else}
-          {#if !promptHistory.loading}
-            <p class="col-span-full text-sm opacity-50">
-              {promptSearch.query.trim() ? 'No prompts have all of those tags.' : 'Generated prompts show up here.'}
-            </p>
+    {#snippet footer()}
+      {#if downloaded === false}
+        <div class="flex flex-col gap-2 rounded-lg bg-card p-3 text-sm">
+          <span>{modelLabel} needs to be downloaded once.</span>
+          {#if download}
+            <Progress class="w-full" value={download.total ? download.downloaded : null} max={download.total ?? 100} />
+            <span class="text-xs opacity-60">
+              {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB
+            </span>
+          {:else}
+            <Button size="sm" onclick={downloadModel}>⬇️ Download</Button>
           {/if}
-        {/each}
-      </div>
-      {#if promptHistory.loading}
-        <span class="loading loading-spinner mx-auto"></span>
-      {:else if !promptHistory.done}
-        <!-- the next page loads as this comes into view -->
-        <div class="h-px" {@attach loadWhenVisible}></div>
+        </div>
+      {:else}
+        <div class="flex gap-2">
+          <Button class="relative min-w-0 flex-1 overflow-hidden" disabled={!canGenerate} onclick={generate}>
+            {#if generating && tipoEstimateNow !== null}
+              <span
+                class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear"
+                style:width="{fraction(tipoEstimateNow, tipoStartedAt) * 100}%"
+              ></span>
+            {/if}
+            <span class="relative">
+              {#if generating}
+                Generating{tipoEstimateNow !== null ? ` · ${countdown(tipoEstimateNow, tipoStartedAt)}` : '…'}
+              {:else}
+                Generate {count}{tipoEstimate !== null ? ` · ~${formatSeconds(tipoEstimate)}` : ''}
+              {/if}
+            </span>
+          </Button>
+          <Input class="w-16 shrink-0" type="number" min="1" max="16" title="Candidates" aria-label="Candidates" bind:value={count} />
+          <Button variant="outline"
+     
+            title="Regenerate previews: the newest candidates without one get theirs, ones that had tags blacklisted or used other preview settings get a new copy"
+            disabled={!canRegenerate}
+            onclick={regeneratePreviews}>
+            🔄
+          </Button>
+          <Button variant="destructive" title="Stop the prompts and previews still being made" disabled={!canCancel} onclick={cancel}>
+            ❌
+          </Button>
+        </div>
       {/if}
+    {/snippet}
+  </BaseSidebar>
+
+  <section class="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3 max-md:pb-15">
+    <div class="flex flex-wrap items-center gap-3">
+      <Input
+        class="h-8 min-w-48 flex-1"
+        name="promptSearch"
+        bind:value={promptSearch.query}
+        placeholder="Search tags, separated by commas, parts of tags work too"
+      />
+      {#if promptPage.rows}
+        <Button variant={promptPage.merge ? 'default' : 'outline'} size="sm"
+          aria-pressed={promptPage.merge}
+          title="Shows candidates with the same tags in any order as one row"
+          onclick={() => (promptPage.merge = !promptPage.merge)}
+        >
+          🔗 Merge same prompts
+        </Button>
+      {:else}
+        <label class="flex items-center gap-2 text-sm">
+          Columns
+          <Slider type="single" class="w-32" min={1} max={6} bind:value={columns} />
+          <span class="w-3 tabular-nums">{columns}</span>
+        </label>
+      {/if}
+      <Button variant="outline" size="sm" onclick={() => (promptPage.rows = !promptPage.rows)}>
+        {promptPage.rows ? '▦ Cards' : '☰ Rows'}
+      </Button>
     </div>
-  </div>
+    <!-- each card keeps its own height, so a long prompt doesn't leave a gap under its neighbours -->
+    <div
+      class={['content-start gap-3', promptPage.rows ? 'flex flex-col' : 'grid items-start']}
+      style:grid-template-columns={promptPage.rows ? undefined : `repeat(${columns}, minmax(0, 1fr))`}
+    >
+      {#each candidateRows as [{ item: first }, ...others] (first.id)}
+        {@render entry(first, false, others)}
+      {:else}
+        {#if !promptHistory.loading}
+          <p class="col-span-full text-sm opacity-50">
+            {promptSearch.query.trim() ? 'No prompts have all of those tags.' : 'Generated prompts show up here.'}
+          </p>
+        {/if}
+      {/each}
+    </div>
+    {#if promptHistory.loading}
+      <Spinner class="size-6 mx-auto" />
+    {:else if !promptHistory.done}
+      <!-- the next page loads as this comes into view -->
+      <div class="h-px" {@attach loadWhenVisible}></div>
+    {/if}
+  </section>
 </div>

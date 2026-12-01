@@ -8,6 +8,6 @@
   <h2 class="text-base font-semibold">{title}</h2>
   {@render action?.()}
 </div>
-<ul class="list mx-4 rounded-box bg-base-200">
+<ul class="list mx-4 rounded-lg bg-card">
   {@render children()}
 </ul>

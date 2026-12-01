@@ -1,7 +1,27 @@
 <script lang="ts">
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
+  import type { Resolution } from '$lib/presets';
+  import { settings } from '$lib/state/settings.svelte';
 
-  let { onselect }: { onselect: (id: number) => void } = $props();
+  type PendingGeneration = {
+    readonly id: number;
+    readonly size: Resolution;
+    // the first streamed preview, once there is one
+    readonly preview: string | null;
+    readonly fraction: number | null;
+  };
+
+  let {
+    pending,
+    onselect,
+    onselectpending,
+  }: {
+    pending: readonly PendingGeneration[];
+    onselect: (id: number) => void;
+    onselectpending: (id: number) => void;
+  } = $props();
 
   let buttons: Record<number, HTMLElement> = $state({});
 
@@ -15,19 +35,35 @@
   }
 </script>
 
-<div class="flex h-full w-28 shrink-0 flex-col gap-1 overflow-y-auto border-l border-base-300 bg-base-200 p-1 [scrollbar-width:thin]" {onscroll}>
+<div class="flex h-full w-28 shrink-0 flex-col gap-1 overflow-y-auto border-l border-border bg-card p-1" {onscroll}>
+  {#each pending as job (job.id)}
+    <button
+      class="relative grid shrink-0 place-items-center overflow-hidden rounded-lg border-2 border-transparent bg-muted"
+      style:aspect-ratio="{job.size.width} / {job.size.height}"
+      title="Generating"
+      onclick={() => onselectpending(job.id)}
+    >
+      {#if job.preview}
+        <img src={job.preview} alt="" class={['absolute inset-0 size-full object-cover opacity-70', settings.blurStreamed && 'blur-sm']} />
+      {/if}
+      <Spinner class="relative size-5 opacity-80" />
+      {#if job.fraction !== null}
+        <span class="absolute bottom-0 left-0 h-1 bg-primary/70 transition-[width] duration-100 ease-linear" style:width="{job.fraction * 100}%"></span>
+      {/if}
+    </button>
+  {/each}
   {#each history.items as entry (entry.id)}
     <button
       bind:this={buttons[entry.id]}
       class={[
-        'relative shrink-0 overflow-hidden rounded-box border-2',
+        'relative shrink-0 overflow-hidden rounded-lg border-2',
         historySelection.entryId === entry.id ? 'border-primary' : 'border-transparent',
       ]}
       onclick={() => onselect(entry.id)}
     >
       <img src={entry.images[0].src} alt="" loading="lazy" width={entry.width} height={entry.height} class="h-auto w-full" />
       {#if entry.images.length > 1}
-        <span class="badge badge-sm absolute right-0.5 bottom-0.5">x{entry.images.length}</span>
+        <Badge variant="secondary" class="absolute right-0.5 bottom-0.5">x{entry.images.length}</Badge>
       {/if}
       {#if entry.images.some((image) => image.favourite)}
         <span class="absolute top-0.5 right-0.5 text-xs leading-none" title="Has a favourite">💖</span>
@@ -35,6 +71,6 @@
     </button>
   {/each}
   {#if history.loading}
-    <span class="loading loading-spinner mx-auto"></span>
+    <Spinner class="size-6 mx-auto" />
   {/if}
 </div>

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import BaseSidebar from '$lib/components/BaseSidebar.svelte';
   import PromptEditor from '$lib/components/PromptEditor.svelte';
   import OverlayBox from '$lib/components/OverlayBox.svelte';
@@ -9,7 +12,7 @@
   import GenerationView from '$lib/components/GenerationView.svelte';
   import CollapseTab from '$lib/components/CollapseTab.svelte';
   import { addNewestHistory, history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { page } from '$app/state';
   import { MediaQuery } from 'svelte/reactivity';
   import ImageSettings from '$lib/components/ImageSettings.svelte';
@@ -163,12 +166,16 @@
     requestAnimationFrame(step);
   }
 
-  function scrollToEntry(id: number) {
-    historySelection.entryId = id;
-    const target = feed?.querySelector(`[data-id="${id}"]`);
+  function scrollFeedToItem(selector: string) {
+    const target = feed?.querySelector(selector);
     if (!feed || !target) return;
     const edge = feedAxis.edge;
     scrollFeedTo(target.getBoundingClientRect()[edge] - feed.getBoundingClientRect()[edge] + feed[feedAxis.start]);
+  }
+
+  function scrollToEntry(id: number) {
+    historySelection.entryId = id;
+    scrollFeedToItem(`[data-id="${id}"]`);
   }
 
   // an image picked on another tab can be older than what's loaded, so history pages load until it shows up
@@ -179,6 +186,39 @@
     }
     await tick();
     scrollToEntry(id);
+  }
+
+  // the image of a batch shown on its own, and which side it came in from
+  let focused = $state<{ entryId: number; imageId: number; direction: 1 | -1 | 0 } | null>(null);
+
+  // moving to another generation some other way, like the history panel, closes the open image
+  $effect(() => {
+    const entryId = historySelection.entryId;
+    untrack(() => focused && focused.entryId !== entryId && (focused = null));
+  });
+
+  // steps one image at a time in the order they're laid out, left to right then top to bottom, carrying on into the
+  // next generation. from a batch's grid the first step opens its first or last image, and stepping into another
+  // batch keeps showing its images one at a time
+  function stepImage(direction: 1 | -1) {
+    const index = history.items.findIndex((entry) => entry.id === historySelection.entryId);
+    const entry = history.items[index];
+    if (!entry) return stepHistory(direction);
+    const edgeIndex = (images: readonly unknown[]) => (direction === 1 ? 0 : images.length - 1);
+    if (entry.images.length > 1) {
+      const current = focused?.entryId === entry.id ? entry.images.findIndex((image) => image.id === focused?.imageId) : -1;
+      const next = current === -1 ? edgeIndex(entry.images) : current + direction;
+      if (next >= 0 && next < entry.images.length) {
+        focused = { entryId: entry.id, imageId: entry.images[next].id, direction: current === -1 ? 0 : direction };
+        return;
+      }
+    }
+    const nextEntry = history.items[index + direction];
+    focused =
+      nextEntry && nextEntry.images.length > 1
+        ? { entryId: nextEntry.id, imageId: nextEntry.images[edgeIndex(nextEntry.images)].id, direction: 0 }
+        : null;
+    stepHistory(direction);
   }
 
   function stepHistory(direction: 1 | -1) {
@@ -313,9 +353,13 @@
       e.preventDefault();
       // holding Enter repeats the key, which would queue a job for every repeat
       if (!e.repeat) generateImage();
-    } else if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key) && !isField) {
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isField) {
       e.preventDefault();
-      stepHistory(e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1);
+      stepImage(e.key === 'ArrowRight' ? 1 : -1);
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !isField) {
+      e.preventDefault();
+      focused = null;
+      stepHistory(e.key === 'ArrowDown' ? 1 : -1);
     }
   }
 </script>
@@ -364,19 +408,18 @@
     {#snippet footer()}
       <div class="flex gap-2">
         <!-- while jobs run it shows the oldest one, and pressing it queues another with what's set now -->
-        <button
-          class="btn btn-primary relative min-w-0 flex-1 overflow-hidden"
+        <Button class="relative min-w-0 flex-1 overflow-hidden"
+         
           disabled={!canGenerate}
           title={currentJob ? 'Queue another generation with the prompt and settings as they are now' : undefined}
-          onclick={generateImage}
-        >
+          onclick={generateImage}>
           {#if currentJob}
             {@const progress = currentJob.progress.fraction(now)}
             {@const status = currentJob.progress.status(now)}
             {#if progress !== null}
               <span class="absolute inset-y-0 left-0 bg-primary/40 transition-[width] duration-100 ease-linear" style:width="{progress * 100}%"></span>
             {/if}
-            <span class="loading loading-spinner loading-sm relative"></span>
+            <Spinner class="relative" />
             <span class="relative">
               Generating{status ? ` · ${status}` : '…'}{jobs.length > 1 ? ` · +${jobs.length - 1} queued` : ''}
             </span>
@@ -387,12 +430,12 @@
           {:else}
             Generate · {cost === null ? 'Too large' : `${cost === 0 ? 'Free' : `${cost} Anlas`}${estimate}`}
           {/if}
-        </button>
+        </Button>
         <!-- NovelAI can't stop a request it's already working on, so its Cancel only shows while one could be taken back -->
         {#if comfy || canCancel}
-          <button class="btn btn-error" title="Cancel the most recently queued generation" disabled={!canCancel} onclick={cancelNewest}>
+          <Button variant="destructive" title="Cancel the most recently queued generation" disabled={!canCancel} onclick={cancelNewest}>
             Cancel
-          </button>
+          </Button>
         {/if}
       </div>
     {/snippet}
@@ -406,6 +449,8 @@
           class={[
             'flex h-full snap-mandatory [overflow-anchor:none] [scrollbar-width:none]',
             isDesktop.current ? 'snap-y flex-col gap-[10dvh] overflow-y-auto' : 'snap-x gap-4 overflow-x-auto',
+            // while a batch's image is open on a phone, a swipe steps to the next image instead of the next generation
+            focused && !isDesktop.current && 'overflow-hidden!',
           ]}
           onscroll={onFeedScroll}
           {@attach stepOnWheel}
@@ -413,16 +458,23 @@
           <!-- every job has a card of its own, the newest on top like the history under them -->
           {#each jobs.toReversed() as job (job.id)}
             {@const status = job.progress.status(now)}
-            <div class="relative h-full w-full shrink-0 snap-start snap-always">
+            <div class="relative h-full w-full shrink-0 snap-start snap-always" data-job={job.id}>
               <GenerationView pending size={job.size} images={job.previews.map((src, index) => ({ id: index, src }))} />
               {#if status}
-                <span class="badge absolute top-3 left-1/2 -translate-x-1/2 bg-base-300/80 text-sm whitespace-nowrap">{status}</span>
+                <Badge variant="secondary" class="absolute top-3 left-1/2 -translate-x-1/2 text-sm whitespace-nowrap">{status}</Badge>
               {/if}
             </div>
           {/each}
           {#each history.items as entry (entry.id)}
             <div class="h-full w-full shrink-0 snap-start snap-always" data-id={entry.id} {@attach observeFeedItem}>
-              <GenerationView images={entry.images} size={entry} />
+              <GenerationView
+                images={entry.images}
+                size={entry}
+                focusedId={focused?.entryId === entry.id ? focused.imageId : null}
+                slideDirection={focused?.entryId === entry.id ? focused.direction : 0}
+                onfocus={(imageId) => (focused = imageId === null ? null : { entryId: entry.id, imageId, direction: 0 })}
+                onswipe={stepImage}
+              />
             </div>
           {/each}
         </div>
@@ -431,17 +483,15 @@
       {/if}
 
       {#if scrolledAway}
-        <button
-          class="btn btn-sm absolute top-2 left-1/2 -translate-x-1/2"
-          transition:fade={{ duration: ANIMATION_MS }}
-          onclick={() => scrollFeedTo(0)}
-        >
-          {isDesktop.current ? '⬆️' : '⬅️'} Newest
-        </button>
+        <div class="absolute top-2 left-1/2 -translate-x-1/2" transition:fade={{ duration: ANIMATION_MS }}>
+          <Button variant="outline" size="sm" onclick={() => scrollFeedTo(0)}>
+            {isDesktop.current ? '⬆️' : '⬅️'} Newest
+          </Button>
+        </div>
       {/if}
 
       {#if error}
-        <div class="alert alert-error absolute inset-x-2 bottom-2">{error}</div>
+        <div class="absolute inset-x-2 bottom-2 rounded-lg border border-destructive/40 bg-destructive/15 p-3 text-sm text-destructive">{error}</div>
       {/if}
     </div>
 
@@ -455,7 +505,17 @@
       </CollapseTab>
       {#if settings.historyOpen}
         <div class="h-full" transition:slide={{ axis: 'x', duration: ANIMATION_MS }}>
-          <HistoryPanel onselect={scrollToEntry} />
+          <!-- running jobs sit on top as placeholders, newest first like the feed -->
+          <HistoryPanel
+            pending={jobs.toReversed().map((job) => ({
+              id: job.id,
+              size: job.size,
+              preview: job.previews.find((preview) => preview !== null) ?? null,
+              fraction: job.progress.fraction(now),
+            }))}
+            onselect={scrollToEntry}
+            onselectpending={(id) => scrollFeedToItem(`[data-job="${id}"]`)}
+          />
         </div>
       {/if}
     </div>

@@ -33,15 +33,15 @@
 {#snippet block(label: string, text: string)}
   <div class="flex flex-col gap-1">
     <span class="text-xs font-semibold opacity-60">{label}</span>
-    <p class="rounded-box bg-base-200 p-2 text-sm break-words whitespace-pre-wrap select-text">{text || '–'}</p>
+    <p class="rounded-lg bg-card p-2 text-sm break-words whitespace-pre-wrap select-text">{text || '–'}</p>
   </div>
 {/snippet}
 
 <Dialog bind:open title="Prompt that will be sent">
   {#if preview?.error}
-    <p class="text-sm text-error">⚠️ {preview.error}</p>
+    <p class="text-sm text-destructive">⚠️ {preview.error}</p>
   {:else if preview}
-    <div class="flex max-h-[60dvh] flex-col gap-3 overflow-y-auto [scrollbar-width:thin]">
+    <div class="flex max-h-[60dvh] flex-col gap-3 overflow-y-auto">
       {#each preview.blocks as { label, text } (label)}
         {@render block(label, text)}
       {/each}

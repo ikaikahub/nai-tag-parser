@@ -19,6 +19,8 @@
 
 <script lang="ts">
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { buttonVariants } from '$lib/components/ui/button/index.js';
   import type { Snippet } from 'svelte';
   import type { GenerationAction } from './GenerationCard.svelte';
 
@@ -67,11 +69,11 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
-  class={['flex items-center gap-3 rounded-box bg-base-200 p-2 max-md:flex-wrap', mergedCount && 'cursor-pointer']}
+  class={['flex items-center gap-3 rounded-lg bg-card p-2 max-md:flex-wrap', mergedCount && 'cursor-pointer']}
   onclick={toggleFromRow}
 >
   <!-- as tall as the row and as wide as the image's shape needs, so nothing is cropped -->
-  <div class="relative grid h-16 min-w-16 shrink-0 place-items-center overflow-hidden rounded-field bg-base-300">
+  <div class={['relative grid h-16 shrink-0 place-items-center overflow-hidden rounded-md', !src && 'min-w-16 bg-muted']}>
     {#if src}
       <!-- an explicit height, a percentage one doesn't resolve inside the grid and the image overflowed instead -->
       <img {src} alt="" loading="lazy" class="block h-16 w-auto max-w-32 object-contain" />
@@ -81,15 +83,16 @@
       <span class="text-xs opacity-60">No image</span>
     {/if}
     {#if reordered}
-      <span class="badge badge-xs absolute top-0.5 right-0.5" title="Same tags in another order">⇄</span>
+      <Badge variant="secondary" class="absolute top-0.5 right-0.5 px-1" title="Same tags in another order">⇄</Badge>
     {/if}
     {#if mergedCount}
-      <span
-        class="badge badge-sm absolute right-0.5 bottom-0.5"
+      <Badge
+        variant="secondary"
+        class="absolute right-0.5 bottom-0.5"
         title={mergedReordered ? 'Prompts with the same tags, some in another order. Tap to show them' : 'Prompts with the same tags. Tap to show them'}
       >
         +{mergedCount}{mergedReordered ? ' ⇄' : ''}
-      </span>
+      </Badge>
     {/if}
   </div>
   <div class="flex min-w-0 flex-1 flex-col">
@@ -107,7 +110,7 @@
     </button>
   {/if}
   <DropdownMenu.Root>
-    <DropdownMenu.Trigger class="btn btn-sm shrink-0 max-md:ml-auto">Use ▾</DropdownMenu.Trigger>
+    <DropdownMenu.Trigger class={[buttonVariants({ variant: 'outline', size: 'sm' }), 'shrink-0 max-md:ml-auto']}>Use ▾</DropdownMenu.Trigger>
     <DropdownMenu.Content align="end" class="min-w-44">
       {#each actions as action (action.label)}
         <DropdownMenu.Item disabled={action.disabled} title={action.title} onSelect={action.onclick}>{action.label}</DropdownMenu.Item>
@@ -116,5 +119,5 @@
   </DropdownMenu.Root>
 </div>
 {#if expanded && merged}
-  <div class="-mt-1 flex flex-col gap-2 border-l-2 border-base-300 pl-3">{@render merged()}</div>
+  <div class="-mt-1 flex flex-col gap-2 border-l-2 border-border pl-3">{@render merged()}</div>
 {/if}

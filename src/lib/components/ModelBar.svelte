@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import SelectMenu from './SelectMenu.svelte';
   import { ANIMA_MODELS, animaModel, loraName } from '$lib/comfy';
   import { MODELS, MODES } from '$lib/napi';
@@ -42,8 +44,8 @@
   {#if anima}
     <SelectMenu value={lora} options={loraOptions} class="flex-1" title="LoRA" onchange={onlorachange} />
     {#if lora}
-      <input
-        class="input input-sm w-12 shrink-0 px-1.5 text-center"
+      <Input
+        class="h-8 w-12 shrink-0 px-1.5 text-center"
         type="number"
         name="loraStrength"
         title="LoRA strength"
@@ -55,14 +57,14 @@
     {/if}
   {/if}
   {#if hasEffort}
-    <button class="btn btn-sm" title="Effort" onclick={() => (effort = effort === 'high' ? 'medium' : 'high')}>
+    <Button variant="outline" size="sm" title="Effort" onclick={() => (effort = effort === 'high' ? 'medium' : 'high')}>
       {effort === 'high' ? '🔥 High' : '🌙 Medium'}
-    </button>
+    </Button>
   {/if}
   <!-- the furry mode is a NovelAI prompt prefix, Anima has no such thing -->
   {#if !anima}
-    <button class="btn btn-sm" title="Mode" onclick={() => (mode = mode === 'anime' ? 'furry' : 'anime')}>
+    <Button variant="outline" size="sm" title="Mode" onclick={() => (mode = mode === 'anime' ? 'furry' : 'anime')}>
       {MODES[mode].label}
-    </button>
+    </Button>
   {/if}
 </div>

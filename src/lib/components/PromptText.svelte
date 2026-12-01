@@ -33,13 +33,13 @@
     characterNumber === null ? 'oklch(0.45 0.02 260)' : `oklch(0.45 0.09 ${(characterNumber * 137.508) % 360})`;
 
   function segmentBackground(segment: Segment) {
-    if (segment.disabled) return 'color-mix(in oklab, var(--color-base-content) 8%, transparent)';
+    if (segment.disabled) return 'color-mix(in oklab, var(--color-foreground) 8%, transparent)';
     if (segment.kind === 'marker' && /\/[cu]/.test(segment.text)) return markerColour(segment.characterNumber);
   }
 
   const KIND_CLASSES: Record<Segment['kind'], string> = {
     marker: 'text-primary/70',
-    emphasis: 'text-base-content/50',
+    emphasis: 'text-foreground/50',
     text: '',
   };
 </script>

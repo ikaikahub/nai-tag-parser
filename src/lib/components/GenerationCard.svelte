@@ -13,6 +13,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import type { Resolution } from '$lib/presets';
 
   let {
@@ -36,9 +37,9 @@
   } = $props();
 </script>
 
-<div class="flex min-w-0 flex-col gap-2 rounded-box bg-base-200 p-2">
+<div class="flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2">
   {#if size}
-    <div class="relative grid w-full place-items-center overflow-hidden rounded-box bg-base-300" style:aspect-ratio="{size.width} / {size.height}">
+    <div class="relative grid w-full place-items-center overflow-hidden rounded-lg bg-muted" style:aspect-ratio="{size.width} / {size.height}">
       {#if src}
         <img {src} alt="" loading="lazy" class="size-full object-cover" />
       {:else if placeholder}
@@ -64,9 +65,9 @@
   </ScrollArea>
   <div class="mt-auto flex flex-wrap gap-1">
     {#each actions as action (action.label)}
-      <button class={['btn btn-xs', action.quiet && 'btn-ghost']} title={action.title} disabled={action.disabled} onclick={action.onclick}>
+      <Button variant={action.quiet ? 'ghost' : 'outline'} size="xs" title={action.title} disabled={action.disabled} onclick={action.onclick}>
         {action.label}
-      </button>
+      </Button>
     {/each}
   </div>
 </div>

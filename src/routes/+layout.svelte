@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { Switch } from '$lib/components/ui/switch/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Kbd } from '$lib/components/ui/kbd/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import '../app.css';
   import { asset } from '$app/paths';
   import Dialog from '$lib/components/Dialog.svelte';
   import PromptText from '$lib/components/PromptText.svelte';
-  import ToggleButton from '$lib/components/ToggleButton.svelte';
   import UpdateNotice from '$lib/components/UpdateNotice.svelte';
   import { exportBackup, importBackup } from '$lib/backup.svelte';
   import { account, refreshAccount } from '$lib/state/account.svelte';
@@ -17,6 +21,7 @@
   import { page } from '$app/state';
   import GeneratePage from './+page.svelte';
   import PromptsPage from './prompts/+page.svelte';
+  import SuggestPage from './suggest/+page.svelte';
   import HistoryPage from './history/+page.svelte';
   import { parseTags, tagKey } from '$lib/tags';
 
@@ -25,6 +30,7 @@
   const TABS = [
     { href: '/', label: 'Generate', emoji: '🖌️', component: GeneratePage },
     { href: '/prompts', label: 'Prompts', emoji: '🍆', component: PromptsPage },
+    { href: '/suggest', label: 'Suggest', emoji: '🔎', component: SuggestPage },
     { href: '/history', label: 'Gallery', emoji: '🖼️', component: HistoryPage },
   ];
 
@@ -119,7 +125,7 @@ more base tags
 </script>
 
 <div class="flex h-dvh flex-col">
-  <header class="flex h-10 shrink-0 items-center gap-4 border-b border-base-300 bg-base-200 px-3 md:h-12">
+  <header class="flex h-10 shrink-0 items-center gap-4 border-b border-border bg-card px-3 md:h-12">
     <div class="flex h-full min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
       <img src={asset('/favicon.png')} alt="" class="size-6 shrink-0" /><span class="shrink-0 max-md:hidden">Bocchi Tagger</span>
       <!-- the tabs scroll sideways when the screen is too narrow for all of them -->
@@ -140,7 +146,7 @@ more base tags
           </a>
         {/each}
       </nav>
-      <button class="btn btn-ghost btn-sm btn-square shrink-0" title="Help" onclick={() => (helpOpen = true)}>❓</button>
+      <Button variant="ghost" size="icon-sm" class="shrink-0" title="Help" onclick={() => (helpOpen = true)}>❓</Button>
     </div>
     {#if account.usage}
       <div class="ml-auto flex gap-4 text-sm max-md:hidden">
@@ -148,8 +154,10 @@ more base tags
         <span class="font-semibold">{(account.usage.fixed_anlas + account.usage.purchased_anlas).toLocaleString()} Anlas</span>
       </div>
     {/if}
-    <button
-      class={['btn btn-ghost btn-sm btn-square', !account.usage && 'ml-auto']}
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      class={[!account.usage && 'ml-auto']}
       title="Settings"
       onclick={() => {
         backupMessage = '';
@@ -157,7 +165,7 @@ more base tags
       }}
     >
       ⚙️
-    </button>
+    </Button>
   </header>
 
   <main class="relative min-h-0 min-w-0 flex-1">
@@ -180,16 +188,16 @@ more base tags
     <p class="text-sm opacity-80">
       A NovelAI API key is required to use Bocchi Tagger. The key is stored locally on this device.
     </p>
-    <input class="input w-full font-mono" name="apiKey" autocomplete="off" placeholder="pst-..." bind:value={keyInput} />
+    <Input class="w-full font-mono" name="apiKey" autocomplete="off" placeholder="pst-..." bind:value={keyInput} />
     <p class="text-xs opacity-60">NovelAI → Account Settings → Get Persistent API Token</p>
-    <button class="btn btn-primary" disabled={!keyInput.trim()}>Save</button>
+    <Button disabled={!keyInput.trim()}>Save</Button>
   </form>
 </Dialog>
 
 <Dialog bind:open={helpOpen} title="How to use Bocchi Tagger">
   <div class="flex flex-col gap-3">
     <h4 class="font-semibold">Prompt syntax</h4>
-    <div class="rounded-box bg-base-200 p-3 text-sm leading-6 break-words whitespace-pre-wrap">
+    <div class="rounded-lg bg-card p-3 text-sm leading-6 break-words whitespace-pre-wrap">
       <PromptText text={PROMPT_EXAMPLE} />
     </div>
 
@@ -198,7 +206,7 @@ more base tags
       {#each KEYBINDS as [keys, action] (action)}
         <li class="flex items-center justify-between gap-3">
           <span class="flex gap-1">
-            {#each keys as key (key)}<kbd class="kbd kbd-sm">{key}</kbd>{/each}
+            {#each keys as key (key)}<Kbd>{key}</Kbd>{/each}
           </span>
           <span class="text-right opacity-80">{action}</span>
         </li>
@@ -217,8 +225,8 @@ more base tags
   <div class="flex flex-col gap-4">
     <label class="flex flex-col gap-1">
       <span class="text-sm">🔑 API key</span>
-      <input
-        class="input w-full font-mono"
+      <Input
+        class="w-full font-mono"
         name="apiKey"
         autocomplete="off"
         placeholder="pst-..."
@@ -226,21 +234,21 @@ more base tags
         onchange={refreshAccount}
       />
       <span class="text-xs opacity-60">NovelAI → Account Settings → Get Persistent API Token</span>
-      {#if account.error}<span class="text-xs text-error">{account.error}</span>{/if}
+      {#if account.error}<span class="text-xs text-destructive">{account.error}</span>{/if}
     </label>
 
     <div class="flex items-center justify-between gap-2">
       <span class="text-sm">📡 Stream image generation</span>
-      <ToggleButton bind:checked={settings.streamGeneration}>{settings.streamGeneration ? 'On' : 'Off'}</ToggleButton>
+      <Switch bind:checked={settings.streamGeneration} aria-label="Stream image generation" />
     </div>
     <div class="flex items-center justify-between gap-2">
       <span class="text-sm">🌫️ Blur streamed previews</span>
-      <ToggleButton bind:checked={settings.blurStreamed}>{settings.blurStreamed ? 'On' : 'Off'}</ToggleButton>
+      <Switch bind:checked={settings.blurStreamed} aria-label="Blur streamed previews" />
     </div>
 
     <label class="flex flex-col gap-1">
       <span class="text-sm">🖥️ ComfyUI address</span>
-      <input class="input w-full font-mono" name="comfyAddress" placeholder="http://127.0.0.1:8188" bind:value={settings.comfyAddress} />
+      <Input class="w-full font-mono" name="comfyAddress" placeholder="http://127.0.0.1:8188" bind:value={settings.comfyAddress} />
       <span class="text-xs opacity-60">
         For the Anima models. ComfyUI needs the Anima model in models/diffusion_models, qwen_3_06b_base in text_encoders and
         qwen_image_vae in vae.
@@ -251,7 +259,7 @@ more base tags
       <div class="flex flex-col gap-1">
         <span class="text-xs opacity-60">{title}</span>
         <form
-          class="join w-full"
+          class="flex w-full gap-1"
           onsubmit={(event) => {
             event.preventDefault();
             const field = event.currentTarget.elements.namedItem('preset') as HTMLInputElement;
@@ -260,13 +268,13 @@ more base tags
             field.value = '';
           }}
         >
-          <input class="input input-sm join-item w-full" name="preset" autocomplete="off" placeholder="tags, separated by commas" />
-          <button class="btn btn-sm join-item" title="Add preset">➕</button>
+          <Input class="h-8 w-full" name="preset" autocomplete="off" placeholder="tags, separated by commas" />
+          <Button variant="outline" size="sm" title="Add preset">➕</Button>
         </form>
         {#each presets as tags, index (tags)}
-          <div class="flex items-center gap-2 rounded-box bg-base-200 px-2 py-1 text-sm">
+          <div class="flex items-center gap-2 rounded-lg bg-card px-2 py-1 text-sm">
             <span class="min-w-0 flex-1 break-words">{tags}</span>
-            <button class="btn btn-ghost btn-xs btn-square" title="Delete preset" onclick={() => presets.splice(index, 1)}>🗑️</button>
+            <Button variant="ghost" size="icon-xs" title="Delete preset" onclick={() => presets.splice(index, 1)}>🗑️</Button>
           </div>
         {/each}
       </div>
@@ -276,7 +284,7 @@ more base tags
       <span class="text-sm">🚫 Prompt blacklist</span>
       <span class="text-xs opacity-60">Left out of the prompts 🍆 makes. Clicking a tag there adds or removes it too</span>
       <form
-        class="join w-full"
+        class="flex w-full gap-1"
         onsubmit={(event) => {
           event.preventDefault();
           const field = event.currentTarget.elements.namedItem('blacklist') as HTMLInputElement;
@@ -285,18 +293,18 @@ more base tags
           field.value = '';
         }}
       >
-        <input class="input input-sm join-item w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium)" />
-        <button class="btn btn-sm join-item" title="Add to the blacklist">➕</button>
+        <Input class="h-8 w-full" name="blacklist" autocomplete="off" placeholder="bodypillow_(medium)" />
+        <Button variant="outline" size="sm" title="Add to the blacklist">➕</Button>
       </form>
       {#if settings.promptBlacklist.length}
         <div class="flex flex-wrap gap-1">
           {#each settings.promptBlacklist as tag, index (tag)}
-            <span class="badge gap-1 pr-0">
+            <Badge variant="secondary" class="gap-1 pr-0">
               {tag}
-              <button class="btn btn-ghost btn-xs btn-square" title="Remove from the blacklist" onclick={() => settings.promptBlacklist.splice(index, 1)}>
+              <Button variant="ghost" size="icon-xs" title="Remove from the blacklist" onclick={() => settings.promptBlacklist.splice(index, 1)}>
                 🗑️
-              </button>
-            </span>
+              </Button>
+            </Badge>
           {/each}
         </div>
       {/if}
@@ -315,8 +323,8 @@ more base tags
       <span class="text-sm">💾 Backup</span>
       <span class="text-xs opacity-60">Overlays, favourites, prompt, settings and API key</span>
       <div class="flex gap-2">
-        <button class="btn btn-sm flex-1" onclick={exportFile}>Export</button>
-        <button class="btn btn-sm flex-1" onclick={importFile}>Import</button>
+        <Button variant="outline" size="sm" class="flex-1" onclick={exportFile}>Export</Button>
+        <Button variant="outline" size="sm" class="flex-1" onclick={importFile}>Import</Button>
       </div>
       {#if backupMessage}<span class="text-xs">{backupMessage}</span>{/if}
     </div>

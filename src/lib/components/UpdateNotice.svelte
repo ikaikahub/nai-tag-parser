@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
   import { getVersion } from '@tauri-apps/api/app';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { relaunch } from '@tauri-apps/plugin-process';
@@ -64,11 +65,11 @@
 </script>
 
 {#if available}
-  <div class="toast toast-center toast-bottom z-50" role="status">
-    <div class="alert max-w-[90vw] text-sm shadow-lg">
+  <div class="fixed inset-x-0 bottom-4 z-50 flex justify-center" role="status">
+    <div class="flex max-w-[90vw] items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
       <span>{installError ?? (installing ? `Updating to ${available.tag}…` : `${available.tag} is available`)}</span>
-      <button class="btn btn-sm btn-primary" disabled={installing} onclick={install}>Update</button>
-      <button class="btn btn-ghost btn-sm btn-square" aria-label="Dismiss update" disabled={installing} onclick={() => (available = null)}>✕</button>
+      <Button size="sm" disabled={installing} onclick={install}>Update</Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Dismiss update" disabled={installing} onclick={() => (available = null)}>✕</Button>
     </div>
   </div>
 {/if}

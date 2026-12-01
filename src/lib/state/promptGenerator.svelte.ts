@@ -153,7 +153,6 @@ batches.newest = newest?.batch ?? -1;
 // the Prompts page as it was left, kept between launches. the choices are checked against the page's own lists
 // there, an empty Input starts from the main prompt and a missing preview size or setup from the main page's
 export const promptPage = await persisted('prompts-page.json', {
-  mode: 'generate' as string,
   tags: '',
   task: 'none' as string,
   predictMeta: false,

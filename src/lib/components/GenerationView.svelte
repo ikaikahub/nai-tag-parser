@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { ANIMATION_MS } from '$lib/theme';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import ZoomableImage from './ZoomableImage.svelte';
   import type { Resolution } from '$lib/presets';
   import { settings } from '$lib/state/settings.svelte';
@@ -9,15 +12,35 @@
   type Image = { id: number; src: string | null; fileName?: string; relative_path?: string; favourite?: 0 | 1 };
   type Box = { left: number; top: number; width: number; height: number };
 
-  let { images, size, pending = false }: { images: Image[]; size: Resolution; pending?: boolean } = $props();
+  let {
+    images,
+    size,
+    pending = false,
+    focusedId = null,
+    slideDirection = 0,
+    onfocus,
+    onswipe,
+  }: {
+    images: Image[];
+    size: Resolution;
+    pending?: boolean;
+    // in a batch, the image shown alone at full size, which the page keeps so stepping can move it between batches
+    focusedId?: number | null;
+    // which side the focused image came in from, 0 when it was tapped
+    slideDirection?: 1 | -1 | 0;
+    onfocus?: (imageId: number | null) => void;
+    // a sideways swipe on a focused image that isn't zoomed, 1 for the next image
+    onswipe?: (direction: 1 | -1) => void;
+  } = $props();
 
   const GAP = 8;
+  // further than this sideways between press and release is a swipe
+  const SWIPE_DISTANCE = 40;
+  const SLIDE_PX = 48;
 
   let containerWidth = $state(0);
   let containerHeight = $state(0);
 
-  // in a batch, tapping an image shows it alone at full size until it's tapped again
-  let focusedId = $state<number | null>(null);
   const showsOne = $derived(images.length === 1 || images.some((image) => image.id === focusedId));
 
   // the largest grid of cells that fits, centred, with any short row first
@@ -65,24 +88,53 @@
   }
 
   let zoomables: Record<number, ZoomableImage> = $state({});
+  let boxElements: Record<number, HTMLElement> = $state({});
 
   // any tap on a focused image closes it, zoomed or not, and it goes back into the grid unzoomed
   function toggleFocus(image: Image) {
     if (images.length === 1) return;
     if (focusedId === image.id) {
       zoomables[image.id]?.resetZoom();
-      focusedId = null;
+      onfocus?.(null);
     } else {
-      focusedId = image.id;
+      onfocus?.(image.id);
     }
+  }
+
+  // a stepped-to image slides in from the side it came from, like a gallery app
+  $effect(() => {
+    const id = focusedId;
+    const direction = untrack(() => slideDirection);
+    if (id === null || !direction) return;
+    boxElements[id]?.animate(
+      [{ transform: `translateX(${direction * SLIDE_PX}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
+      { duration: ANIMATION_MS * 2, easing: 'ease-out' },
+    );
+  });
+
+  // a zoomed image takes the pointer itself to pan, so a swipe only reaches here when it isn't zoomed
+  let swipeStart: { x: number; y: number } | null = null;
+
+  function endSwipe(e: PointerEvent) {
+    if (!swipeStart) return;
+    const dx = e.clientX - swipeStart.x;
+    const dy = e.clientY - swipeStart.y;
+    swipeStart = null;
+    if (Math.abs(dx) > SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy)) onswipe?.(dx < 0 ? 1 : -1);
   }
 </script>
 
 <div bind:clientWidth={containerWidth} bind:clientHeight={containerHeight} class="relative size-full">
   {#each images as image (image.id)}
     {@const box = boxOf(image)}
+    {@const focused = image.id === focusedId}
     <div
-      class={['group absolute', !box && 'hidden']}
+      bind:this={boxElements[image.id]}
+      class={['group absolute', !box && 'hidden', focused && 'touch-none']}
+      onpointerdown={(e) => focused && e.isPrimary && (swipeStart = { x: e.clientX, y: e.clientY })}
+      onpointerup={endSwipe}
+      onpointercancel={() => (swipeStart = null)}
+      role="presentation"
       style:left="{box?.left ?? 0}px"
       style:top="{box?.top ?? 0}px"
       style:width="{box?.width ?? 0}px"
@@ -93,7 +145,7 @@
           {#if image.src}
             <img src={image.src} alt="" draggable="false" class={['size-full object-contain', settings.blurStreamed && 'blur-lg']} />
           {:else}
-            <span class="loading loading-spinner"></span>
+            <Spinner class="size-6" />
           {/if}
         </div>
       {:else if image.src}
@@ -103,7 +155,7 @@
             src={image.src}
             {size}
             ontap={() => toggleFocus(image)}
-            onzoomstart={() => images.length > 1 && (focusedId = image.id)}
+            onzoomstart={() => images.length > 1 && focusedId !== image.id && onfocus?.(image.id)}
           />
         </div>
         <div class="absolute right-2 bottom-2 z-10 flex gap-2 text-lg leading-none">

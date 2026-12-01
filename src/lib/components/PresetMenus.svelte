@@ -16,11 +16,13 @@
   bind:value={() => currentQuality?.id ?? quality, (id) => (quality = id)}
   options={qualityOptions.map((preset) => ({ value: preset.id, label: `Quality: ${preset.label}` }))}
   class="max-w-40"
+  minimal
   title={currentQuality?.tags || 'No quality tags'}
 />
 <SelectMenu
   bind:value={() => currentUc?.id ?? ucPreset, (id) => (ucPreset = id)}
   options={ucOptions.map((preset) => ({ value: preset.id, label: `UC: ${preset.label}` }))}
   class="max-w-40"
+  minimal
   title={currentUc?.tags || 'No UC preset tags'}
 />

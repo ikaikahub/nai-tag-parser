@@ -17,7 +17,7 @@
 
 <button
   class={[
-    'absolute z-20 border border-base-300 bg-base-200 text-xs leading-none hover:bg-base-300',
+    'absolute z-20 border border-border bg-card text-xs leading-none hover:bg-muted',
     SIDE_CLASSES[side],
     className,
   ]}

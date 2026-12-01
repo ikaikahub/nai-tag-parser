@@ -25,5 +25,5 @@
 </script>
 
 <pre
-  class="min-h-0 flex-1 overflow-y-auto rounded-box bg-black/40 p-2 font-mono text-xs leading-snug break-words whitespace-pre-wrap select-text [scrollbar-width:thin]"
+  class="min-h-0 flex-1 overflow-y-auto rounded-lg bg-black/40 p-2 font-mono text-xs leading-snug break-words whitespace-pre-wrap select-text"
 >{image ? text : 'Click an image to see its details'}</pre>

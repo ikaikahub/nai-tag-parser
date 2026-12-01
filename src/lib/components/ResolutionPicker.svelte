@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
   import SelectMenu from './SelectMenu.svelte';
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
 
@@ -75,17 +76,17 @@
       class="flex-1"
       onchange={pickCategory}
     />
-    <div class="join">
+    <div class="flex gap-1">
       {#each ORIENTATIONS as o (o.id)}
-        <button
-          class="btn btn-sm join-item"
-          class:btn-primary={orientation === o.id}
+        <Button
+          variant={orientation === o.id ? 'default' : 'outline'}
+          size="icon-sm"
           title={o.id}
           disabled={!preset || !RESOLUTIONS[preset.category][o.id]}
           onclick={() => pickOrientation(o.id)}
         >
           {o.label}
-        </button>
+        </Button>
       {/each}
     </div>
   </div>

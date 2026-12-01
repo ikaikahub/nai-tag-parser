@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
@@ -184,7 +185,7 @@
 
 <svelte:document {onselectionchange} />
 
-<div class="relative rounded-field border border-base-content/20 bg-base-100 focus-within:border-base-content/50">
+<div class="relative rounded-md border border-foreground/20 bg-background focus-within:border-foreground/50">
   <div class={[TEXT_LAYOUT, 'pointer-events-none', singleTag ? 'min-h-10' : 'min-h-32']} aria-hidden="true">
     <PromptText text={value} />{' '}
   </div>
@@ -201,8 +202,8 @@
     spellcheck="false"
     class={[
       TEXT_LAYOUT,
-      'absolute inset-0 size-full resize-none overflow-hidden bg-transparent text-transparent caret-base-content outline-none',
-      'placeholder:text-base-content/40',
+      'absolute inset-0 size-full resize-none overflow-hidden bg-transparent text-transparent caret-foreground outline-none',
+      'placeholder:text-foreground/40',
     ]}
     {oninput}
     {onkeydown}
@@ -211,10 +212,10 @@
   ></textarea>
 
   <div class="absolute top-2 right-2 flex gap-0.5">
-    <button type="button" class="btn btn-xs btn-square" title="Copy field to clipboard" onclick={copy}>{copied ? '✅' : '📋'}</button>
-    <button type="button" class="btn btn-xs btn-square" title="Replace field with clipboard" onclick={paste}>
+    <Button variant="outline" size="icon-xs" type="button" title="Copy field to clipboard" onclick={copy}>{copied ? '✅' : '📋'}</Button>
+    <Button variant="outline" size="icon-xs" type="button" title="Replace field with clipboard" onclick={paste}>
       📥
-    </button>
+    </Button>
   </div>
 
   {#if popup}
@@ -223,7 +224,7 @@
       bind:this={suggestionList}
       role="listbox"
       tabindex="-1"
-      class="absolute z-30 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-box border border-base-300 bg-base-200 shadow-lg"
+      class="absolute z-30 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-lg border border-border bg-card shadow-lg"
       style:top="{caret.top}px"
       style:left="min({caret.left}px, 100% - min(18rem, 100%))"
       onmousedown={(e) => e.preventDefault()}
@@ -235,7 +236,7 @@
           aria-selected={index === popup.index}
           class={[
             'flex w-full items-center gap-2 px-2 py-1 text-left text-xs',
-            index === popup.index ? 'bg-primary/20' : 'hover:bg-base-300',
+            index === popup.index ? 'bg-primary/20' : 'hover:bg-muted',
           ]}
           onclick={() => accept(item)}
           onmouseenter={() => {

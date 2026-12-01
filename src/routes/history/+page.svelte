@@ -1,4 +1,9 @@
 <script lang="ts">
+  import BaseSidebar from '$lib/components/BaseSidebar.svelte';
+  import { Switch } from '$lib/components/ui/switch/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { page } from '$app/state';
   import GenerationCard from '$lib/components/GenerationCard.svelte';
   import GenerationRow from '$lib/components/GenerationRow.svelte';
@@ -13,6 +18,8 @@
   import { usePrompt } from '$lib/state/mainPage.svelte';
 
   const SEARCH_DELAY_MS = 200;
+  // the sidebar's drawer on phones
+  let drawerOpen = $state(false);
   const images = gallery.feed;
   const visible = $derived(page.route.id === '/history');
 
@@ -98,37 +105,40 @@
   {/if}
 {/snippet}
 
-<div class="flex h-full flex-col">
-  <div class="flex flex-wrap items-center gap-2 border-b border-base-300 p-2">
-    <input
-      class="input input-sm min-w-48 flex-1"
-      name="historySearch"
-      bind:value={galleryFilter.include}
-      placeholder="Tags separated by commas, parts of tags work too (hair finds long hair)"
-    />
-    <button
-      class={['btn btn-sm', galleryFilter.favourites && 'btn-primary']}
-      aria-pressed={galleryFilter.favourites}
-      onclick={() => (galleryFilter.favourites = !galleryFilter.favourites)}
-    >
-      💖 Favourites only
-    </button>
+<div class="flex h-full">
+  <BaseSidebar bind:open={drawerOpen} icon="🔍" title="filters">
+    <label class="flex flex-col gap-1">
+      <span class="text-sm">Tags</span>
+      <Input
+        name="historySearch"
+        bind:value={galleryFilter.include}
+        placeholder="Separated by commas, hair finds long hair"
+      />
+    </label>
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-sm">💖 Favourites only</span>
+      <Switch bind:checked={galleryFilter.favourites} aria-label="Favourites only" />
+    </div>
+    <div class="flex flex-col gap-1">
+      <span class="text-sm">View</span>
+      <div class="flex gap-1">
+        <Button variant={galleryView.rows ? 'outline' : 'default'} size="sm" class="flex-1" onclick={() => (galleryView.rows = false)}>
+          ▦ Cards
+        </Button>
+        <Button variant={galleryView.rows ? 'default' : 'outline'} size="sm" class="flex-1" onclick={() => (galleryView.rows = true)}>
+          ☰ Rows
+        </Button>
+      </div>
+    </div>
     {#if galleryView.rows}
-      <button
-        class={['btn btn-sm', galleryView.merge && 'btn-primary']}
-        aria-pressed={galleryView.merge}
-        title="Shows images with the same tags in any order as one row"
-        onclick={() => (galleryView.merge = !galleryView.merge)}
-      >
-        🔗 Merge same prompts
-      </button>
+      <div class="flex items-center justify-between gap-2" title="Shows images with the same tags in any order as one row">
+        <span class="text-sm">🔗 Merge same prompts</span>
+        <Switch bind:checked={galleryView.merge} aria-label="Merge same prompts" />
+      </div>
     {/if}
-    <button class="btn btn-sm" onclick={() => (galleryView.rows = !galleryView.rows)}>
-      {galleryView.rows ? '▦ Cards' : '☰ Rows'}
-    </button>
-  </div>
+  </BaseSidebar>
 
-  <div class="flex-1 overflow-y-auto p-3 [scrollbar-width:thin]">
+  <section class="min-w-0 flex-1 overflow-y-auto p-3 max-md:pb-15">
     <div
       class={[
         'gap-3',
@@ -151,10 +161,10 @@
     </div>
 
     {#if images.loading}
-      <span class="loading loading-spinner mx-auto mt-3 block"></span>
+      <Spinner class="size-6 mx-auto mt-3 block" />
     {:else if !images.done}
       <!-- the next page loads as this comes into view -->
       <div class="h-px" {@attach loadWhenVisible}></div>
     {/if}
-  </div>
+  </section>
 </div>

@@ -41,7 +41,6 @@
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2",
     "cn": "^0.5.2",
-    "daisyui": "^5.7.50",
     "shadcn-svelte": "^1.8.2",
     "svelte": "^5.56.3",
     "svelte-check": "^4.6.0",

@@ -21,7 +21,7 @@
 
 <li class={[!onclick && 'list-row items-center']}>
   {#if onclick}
-    <button class="list-row w-full items-center text-left active:bg-base-300" {onclick}>
+    <button class="list-row w-full items-center text-left active:bg-muted" {onclick}>
       {@render content()}
       <span class="text-xl leading-none opacity-40">›</span>
     </button>

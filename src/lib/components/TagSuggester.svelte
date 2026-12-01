@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
+  import BaseSidebar from './BaseSidebar.svelte';
   import PromptEditor from './PromptEditor.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import TagTypeToggles from './TagTypeToggles.svelte';
@@ -32,10 +35,12 @@
   let loading = $state(false);
   let error = $state('');
   let copiedKey = $state<string | null>(null);
+  // the sidebar's drawer on phones
+  let drawerOpen = $state(false);
   // bumped by each new search so a slower older one can't overwrite its results
   let searchVersion = 0;
 
-  // an empty Tag starts from the parent's pick the first time it's shown, after that it keeps what was typed
+  // an empty Tag starts from the given tag the first time it's shown, after that it keeps what was typed
   let prefilled = false;
   $effect(() => {
     if (!visible || prefilled) return;
@@ -106,8 +111,8 @@
   }
 </script>
 
-<div class="flex flex-col gap-4 md:flex-row">
-  <div class="flex flex-col gap-3 md:w-80 md:shrink-0">
+<div class="flex h-full">
+  <BaseSidebar bind:open={drawerOpen} icon="🔎" title="tag search">
     <div class="flex flex-col gap-1">
       <span class="text-sm">Tag</span>
       <PromptEditor bind:value={query} bind:selection={querySelection} placeholder="1girl" singleTag />
@@ -124,9 +129,9 @@
     </div>
 
     <span class="text-xs opacity-60">Click a tag to copy it, or 📋 to copy it with every tag above it. Hover a tag for its stats. Related tags and stats come from dbtagger's Danbooru data.</span>
-  </div>
+  </BaseSidebar>
 
-  <div class="flex min-w-0 flex-1 flex-col gap-1">
+  <section class="flex min-w-0 flex-1 flex-col gap-1 overflow-y-auto p-3 max-md:pb-15">
     {#if results.length}
       <div class="flex gap-1 text-xs font-semibold opacity-60">
         <span class="w-6 shrink-0"></span>
@@ -142,14 +147,14 @@
 
     {#each results as tag, index (tag.value)}
       {@const upToKey = `up-to:${tag.value}`}
-      <div class="flex items-center gap-1 rounded-box hover:bg-base-200">
-        <button
-          class="btn btn-ghost btn-xs btn-square shrink-0"
+      <div class="flex items-center gap-1 rounded-lg hover:bg-card">
+        <Button variant="ghost" size="icon-xs" class="shrink-0"
+         
           title="Copy this tag and every tag above it"
           onclick={() => copy(results.slice(0, index + 1).map(promptTag).join(', '), upToKey)}
         >
           {copiedKey === upToKey ? '✅' : '📋'}
-        </button>
+        </Button>
         <button
           class="grid min-w-0 flex-1 cursor-pointer grid-cols-[minmax(0,1fr)_4.5rem_4rem] items-center md:grid-cols-[minmax(0,1fr)_5rem_5.5rem_5rem] gap-2 px-2 py-1 text-left text-sm"
           title={statsTooltip(tag)}
@@ -160,20 +165,20 @@
           <span class="opacity-70 max-md:hidden">{tag.category === 'tag' ? 'general' : tag.category}</span>
           <span class="text-right tabular-nums">{formatScore(settings.relatedTagSort, tag.scores[settings.relatedTagSort])}</span>
         </button>
-        <button
-          class="btn btn-ghost btn-xs btn-square shrink-0"
+        <Button variant="ghost" size="icon-xs" class="shrink-0"
+         
           title="Open the Danbooru wiki page"
           onclick={() => openUrl(`https://danbooru.donmai.us/wiki_pages/${encodeURIComponent(tag.value)}`)}
         >
           ↗
-        </button>
-        <button
-          class="btn btn-ghost btn-xs btn-square shrink-0"
+        </Button>
+        <Button variant="ghost" size="icon-xs" class="shrink-0"
+         
           title="Search Gelbooru for this tag"
           onclick={() => openUrl(`https://gelbooru.com/index.php?page=post&s=list&tags=${encodeURIComponent(tag.value)}`)}
         >
           🔎
-        </button>
+        </Button>
       </div>
     {:else}
       {#if !loading}
@@ -183,10 +188,10 @@
       {/if}
     {/each}
 
-    {#if error}<span class="text-sm text-error">⚠️ {error}</span>{/if}
-    {#if loading}<span class="loading loading-spinner self-center"></span>{/if}
+    {#if error}<span class="text-sm text-destructive">⚠️ {error}</span>{/if}
+    {#if loading}<Spinner class="size-6 self-center" />{/if}
     {#if hasMore && !loading}
-      <button class="btn btn-sm self-center" onclick={() => load(false)}>Show more</button>
+      <Button variant="outline" size="sm" class="self-center" onclick={() => load(false)}>Show more</Button>
     {/if}
-  </div>
+  </section>
 </div>

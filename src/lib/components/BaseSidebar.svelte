@@ -13,7 +13,7 @@
     title,
     children,
     footer,
-  }: { open?: boolean; icon: string; title: string; children: Snippet; footer: Snippet } = $props();
+  }: { open?: boolean; icon: string; title: string; children: Snippet; footer?: Snippet } = $props();
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -105,9 +105,9 @@
 {#if !settings.sidebarCollapsed || !isDesktop.current}
   <aside
     class={[
-      'flex shrink-0 flex-col gap-3 bg-base-200 p-2 md:h-full md:w-(--w)',
+      'flex shrink-0 flex-col gap-3 bg-card p-2 md:h-full md:w-(--w)',
       'max-md:fixed max-md:inset-x-0 max-md:bottom-(--keyboard-inset,0px) max-md:z-20 max-md:gap-0 max-md:rounded-t-box',
-      'max-md:border-t max-md:border-base-300 max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))]',
+      'max-md:border-t max-md:border-border max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))]',
       'max-md:transition-[bottom] max-md:duration-200 max-md:ease-out',
     ]}
     style:--w="{settings.sidebarWidth}px"
@@ -142,13 +142,13 @@
       </div>
     </div>
 
-    {@render footer()}
+    {@render footer?.()}
   </aside>
 {/if}
 
 <div class="relative z-20 hidden shrink-0 md:block">
   <div
-    class={['h-full w-1 bg-base-300', !settings.sidebarCollapsed && 'cursor-col-resize hover:bg-primary']}
+    class={['h-full w-1 bg-muted', !settings.sidebarCollapsed && 'cursor-col-resize hover:bg-primary']}
     role="separator"
     aria-orientation="vertical"
     onpointerdown={startResize}
