@@ -69,16 +69,62 @@ export const ANIMA_WORKFLOW: ComfyWorkflow = {
   '45': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
 };
 
-// defaults from the model card: Turbo is distilled for CFG 1 and 8-12 steps, the others want 30-50 steps at CFG 4-5
-export const ANIMA_MODELS = [
-  { id: 'anima-turbo', label: 'Anima Turbo', file: 'anima-turbo-v1.1.safetensors', steps: 8, cfg: 1, scoreTags: true },
-  { id: 'anima-aesthetic', label: 'Anima Aesthetic', file: 'anima-aesthetic-v1.1.safetensors', steps: 30, cfg: 4, scoreTags: false },
-  { id: 'anima-base', label: 'Anima Base', file: 'anima-base-v1.0.safetensors', steps: 30, cfg: 4, scoreTags: true },
+// defaults from the model card: Turbo is distilled for CFG 1 and 8-12 steps, the others want 30-50 steps at CFG 4-5.
+// each family's id also stands for the newest official file of it that ComfyUI has, so updating keeps its settings
+export const ANIMA_FAMILIES = [
+  { id: 'anima-turbo', label: 'Anima Turbo', steps: 8, cfg: 1, scoreTags: true },
+  { id: 'anima-aesthetic', label: 'Anima Aesthetic', steps: 30, cfg: 4, scoreTags: false },
+  { id: 'anima-base', label: 'Anima Base', steps: 30, cfg: 4, scoreTags: true },
 ] as const;
 
-export type AnimaModel = (typeof ANIMA_MODELS)[number];
+type AnimaFamily = (typeof ANIMA_FAMILIES)[number]['id'];
 
-export const animaModel = (id: string): AnimaModel | undefined => ANIMA_MODELS.find((model) => model.id === id);
+export type AnimaModel = { id: string; family: AnimaFamily; label: string; steps: number; cfg: number; scoreTags: boolean };
+
+const MODEL_FILE = /\.(safetensors|ckpt|pt|bin|gguf)$/i;
+const OFFICIAL_FILE = /^(anima-(?:turbo|aesthetic|base))-v([\d.]+)\.safetensors$/;
+
+const officialMatch = (file: string) => file.split(/[\\/]/).at(-1)!.match(OFFICIAL_FILE);
+
+// any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise
+export function animaModel(id: string): AnimaModel | undefined {
+  const named = ANIMA_FAMILIES.find((family) => family.id === id);
+  if (named) return { ...named, family: named.id };
+  if (!MODEL_FILE.test(id)) return undefined;
+  const [turbo, aesthetic, base] = ANIMA_FAMILIES;
+  const family = /turbo/i.test(id) ? turbo : /aesthetic/i.test(id) ? aesthetic : base;
+  return { ...family, id, family: family.id, label: loraName(id) };
+}
+
+const newestOfficial = (family: string, installed: readonly string[]) =>
+  installed
+    .filter((file) => officialMatch(file)?.[1] === family)
+    .toSorted((first, second) => officialMatch(first)![2].localeCompare(officialMatch(second)![2], undefined, { numeric: true }))
+    .at(-1);
+
+// the file ComfyUI loads for a model, undefined when it doesn't have it
+export function modelFile(id: string, installed: readonly string[]) {
+  if (ANIMA_FAMILIES.some((family) => family.id === id)) return newestOfficial(id, installed);
+  return installed.includes(id) ? id : undefined;
+}
+
+// the model a saved workflow's file stands for. an official version that was since replaced means its family
+export function modelIdOfFile(file: string, installed: readonly string[]) {
+  const family = officialMatch(file)?.[1];
+  return family && (!installed.includes(file) || newestOfficial(family, installed) === file) ? family : file;
+}
+
+// the Anima models to pick from, ComfyUI's other diffusion models are left out by name. before it has answered
+// the three families stand in
+export function animaChoices(installed: readonly string[]) {
+  const files = installed.filter((file) => /anima/i.test(file));
+  if (!files.length) return ANIMA_FAMILIES.map(({ id, label }) => ({ value: id as string, label }));
+  return files.map((file) => {
+    const id = modelIdOfFile(file, installed);
+    const family = ANIMA_FAMILIES.find((each) => each.id === id);
+    return { value: id, label: family ? `${family.label} v${officialMatch(file)![2]}` : loraName(file) };
+  });
+}
 
 // how a ComfyUI dropdown lists its choices: the ones that add noise, then the deterministic ones, each fastest
 // first, with the ones labelled ai after the rest of their speed and bad after those
@@ -129,7 +175,7 @@ export const ANIMA_SAMPLERS: ChoiceGuide = {
     dpmpp_sde_gpu: 'varied+',
     dpm_2_ancestral: 'ai++',
     dpmpp_2s_ancestral: 'ai++',
-    lcm: 'looks the best',
+    lcm: 'looks the best on turbo',
   },
   addsNoise: new Set([
     'euler_ancestral',

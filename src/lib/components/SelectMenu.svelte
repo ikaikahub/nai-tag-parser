@@ -10,6 +10,7 @@
     disabled = false,
     title,
     onchange,
+    onopen,
   }: {
     value: T;
     // the suffix sits right after the label and the hint is pushed to the right, both greyed out in the list.
@@ -21,6 +22,8 @@
     disabled?: boolean;
     title?: string;
     onchange?: (value: T) => void;
+    // for lists worth reloading each time they're looked at
+    onopen?: () => void;
   } = $props();
 
   const current = $derived(options.find((option) => option.value === value));
@@ -34,7 +37,7 @@
   }
 </script>
 
-<Select.Root type="single" value={String(value)} onValueChange={pick} {disabled}>
+<Select.Root type="single" value={String(value)} onValueChange={pick} onOpenChange={(open) => open && onopen?.()} {disabled}>
   <Select.Trigger
     size="sm"
     class={[

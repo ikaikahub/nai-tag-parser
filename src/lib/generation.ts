@@ -1,7 +1,19 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel, SAMPLERS } from '$lib/napi';
-import { addEasyCache, addLoras, ANIMA_MODELS, ANIMA_WORKFLOW, animaModel, applySettings, findNodes, generateComfyImages, type ComfyListeners } from '$lib/comfy';
-import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
+import {
+  addEasyCache,
+  addLoras,
+  ANIMA_WORKFLOW,
+  animaModel,
+  applySettings,
+  findNodes,
+  generateComfyImages,
+  modelFile,
+  modelIdOfFile,
+  type ComfyListeners,
+} from '$lib/comfy';
+import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
+import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
 import { animaLookupTags, buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
@@ -66,7 +78,7 @@ export function recordSettings(record: GenerationRecord, seed: number) {
     const sampler = workflow[nodes.sampler].inputs;
     const latent = workflow[nodes.latent].inputs;
     const file = Object.values(workflow).find((node) => node.inputs.unet_name)?.inputs.unet_name;
-    const model = ANIMA_MODELS.find((anima) => anima.file === file)?.label ?? String(file ?? 'ComfyUI');
+    const model = file ? animaModel(modelIdOfFile(String(file), comfyOptions.models))!.label : 'ComfyUI';
     const size = { width: latent.width as number, height: latent.height as number };
     return formatSettings(model, size, sampler.steps as number, sampler.cfg as number, sampler.sampler_name as string, seed);
   }
@@ -115,8 +127,8 @@ export function withSeed(record: GenerationRecord, seed: number): GenerationReco
 // the model a saved request ran on, as the timings and the model picker know it
 function recordModel(record: GenerationRecord) {
   if (!isComfyRecord(record)) return record.model;
-  const files = Object.values(record.workflow).map((node) => node.inputs.unet_name);
-  return ANIMA_MODELS.find((anima) => files.includes(anima.file))?.id ?? null;
+  const file = Object.values(record.workflow).find((node) => node.inputs.unet_name)?.inputs.unet_name;
+  return file ? modelIdOfFile(String(file), comfyOptions.models) : null;
 }
 
 export function estimateRecordSeconds(record: GenerationRecord) {
@@ -184,7 +196,7 @@ export function buildGeneration({
     const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '', categories);
     const loraFiles = lora ? [{ file: lora, strength: loraStrength }] : [];
     const comfySettings = {
-      model: anima.file,
+      model: modelFile(baseModel, comfyOptions.models) ?? baseModel,
       seed,
       seedControl: 'fixed' as const,
       steps: params.steps,
@@ -227,14 +239,14 @@ export function restoreGenerationSettings(record: GenerationRecord, withSeed: bo
     const { workflow } = record;
     const nodes = findNodes(workflow);
     const workflowNodes = Object.values(workflow);
-    const model = ANIMA_MODELS.find((anima) => workflowNodes.some((node) => node.inputs.unet_name === anima.file));
+    const model = recordModel(record);
     if (!model) return;
     const loraNode = workflowNodes.find((node) => node.class_type === 'LoraLoaderModelOnly');
     const easyCacheNode = workflowNodes.find((node) => node.class_type === 'EasyCache');
     const sampler = workflow[nodes.sampler].inputs;
     const latent = workflow[nodes.latent].inputs;
 
-    switchModel(model.id);
+    switchModel(model);
     switchLora((loraNode?.inputs.lora_name as string | undefined) ?? '');
     if (loraNode) generationSettings.loraStrength = loraNode.inputs.strength_model as number;
     generationSettings.size = { width: latent.width as number, height: latent.height as number };
@@ -301,6 +313,20 @@ function imageExtension(bytes: Uint8Array) {
   return 'webp';
 }
 
+// a saved request can name a model file ComfyUI no longer has, like an older version, which the installed one
+// stands in for. with none that does, ComfyUI says what's missing
+async function withInstalledModel(record: ComfyRecord): Promise<ComfyRecord> {
+  const loader = findNodes(record.workflow).loader;
+  const named = String(record.workflow[loader].inputs.unet_name);
+  if (comfyOptions.models.includes(named)) return record;
+  await refreshComfyOptions();
+  const file = modelFile(modelIdOfFile(named, comfyOptions.models), comfyOptions.models);
+  if (!file) return record;
+  const copy = structuredClone(record);
+  copy.workflow[loader].inputs.unet_name = file;
+  return copy;
+}
+
 // progress comes from both backends, previews only when the caller asks for them, which turns NovelAI streaming on
 export type GenerationListeners = ComfyListeners;
 
@@ -309,7 +335,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const setup = options.setup ?? setupFor(generationSettings.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
   const categories = !options.record && animaModel(setup.model) ? await tagCategories(animaLookupTags(promptText)) : undefined;
-  const record = options.record ?? buildGeneration({ ...options, setup, categories });
+  const requested = options.record ?? buildGeneration({ ...options, setup, categories });
+  const record = isComfyRecord(requested) ? await withInstalledModel(requested) : requested;
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 

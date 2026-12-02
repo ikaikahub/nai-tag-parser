@@ -50,7 +50,10 @@ export async function importBackup() {
   for (const overlay of backup.overlays ?? []) {
     if (overlayStore.overlays.some((saved) => saved.text === overlay.text)) continue;
     const nameTaken = overlayStore.overlays.some((saved) => saved.name === overlay.name);
-    overlayStore.overlays.push({ ...overlay, name: nameTaken ? `${overlay.name} (imported)` : overlay.name });
+    // the id is kept so overlays inside others still find it
+    const idTaken = overlayStore.overlays.some((saved) => saved.id === overlay.id);
+    const id = !overlay.id || idTaken ? crypto.randomUUID() : overlay.id;
+    overlayStore.overlays.push({ ...overlay, id, lastUsed: overlay.lastUsed ?? 0, name: nameTaken ? `${overlay.name} (imported)` : overlay.name });
   }
   const savedPrompts = new Set(favourites.prompts.map((favourite) => JSON.stringify(favourite)));
   const novelAiPrompts = backup.favourites.prompts.filter((favourite) => favourite.backend === 'novelai') as FavouritePrompt[];

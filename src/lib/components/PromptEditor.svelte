@@ -2,7 +2,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
-  import { isOverlayLine, overlayFill } from '$lib/prompt';
+  import { overlayFill, overlayTokens } from '$lib/overlayText';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
 
@@ -22,7 +22,7 @@
     // one tag on one line, a completion replaces it without the comma
     singleTag?: boolean;
     // typing a /o line with one of these names fills its tags in underneath
-    overlays?: readonly { readonly name: string; readonly text: string }[];
+    overlays?: readonly { readonly name: string; readonly body: string }[];
   } = $props();
 
   // what the box held before the edit being handled, set from outside edits too
@@ -119,7 +119,7 @@
     const tag = getTagQuery(textarea.value, cursor);
     // an overlay's name isn't a tag to complete
     const line = textarea.value.slice(textarea.value.lastIndexOf('\n', cursor - 1) + 1, cursor);
-    if (!tag || cursor <= tag.start || isOverlayLine(line)) return closePopup();
+    if (!tag || cursor <= tag.start || overlayTokens(line).some((token) => token.name !== null)) return closePopup();
     if (popup?.query === tag.query) return;
 
     const id = ++requestId;
@@ -138,18 +138,41 @@
   function replaceText(start: number, end: number, insert: string, caretAfter: number) {
     if (!textarea) return;
     textarea.setSelectionRange(start, end);
-    if (!document.execCommand('insertText', false, insert)) textarea.setRangeText(insert, start, end);
+    // inserting nothing doesn't delete in every webview
+    const edited = insert ? document.execCommand('insertText', false, insert) : start === end || document.execCommand('delete');
+    if (!edited) textarea.setRangeText(insert, start, end);
     textarea.setSelectionRange(caretAfter, caretAfter);
     value = textarea.value;
   }
 
-  // replaces the whole prompt as one edit, so Ctrl+Z brings the old prompt back
-  export function overwrite(text: string) {
+  // editing commands only act on the focused box. a box that wasn't focused is focused without bringing up a phone's
+  // keyboard, and left as it was found
+  function whileFocused(edit: () => void) {
     if (!textarea) return;
+    const wasFocused = document.activeElement === textarea;
+    if (!wasFocused) textarea.inputMode = 'none';
     textarea.focus();
-    replaceText(0, textarea.value.length, text, text.length);
+    edit();
     // the edit counts as typing, which would otherwise open suggestions for the last tag
     closePopup();
+    if (!wasFocused) {
+      textarea.blur();
+      textarea.inputMode = 'text';
+    }
+  }
+
+  // replaces the whole prompt as one edit, so Ctrl+Z brings the old prompt back
+  export function overwrite(text: string) {
+    whileFocused(() => replaceText(0, textarea!.value.length, text, text.length));
+  }
+
+  // the same as Ctrl+Z and Ctrl+Shift+Z
+  export function undo() {
+    whileFocused(() => document.execCommand('undo'));
+  }
+
+  export function redo() {
+    whileFocused(() => document.execCommand('redo'));
   }
 
   function accept(item: TagSuggestion) {
@@ -235,11 +258,17 @@
     onblur={closePopup}
   ></textarea>
 
-  <div class="absolute top-2 right-2 flex gap-0.5">
+  <div class="absolute top-2 right-2 grid grid-cols-2 gap-0.5">
     <Button variant="outline" size="icon-xs" type="button" title="Copy field to clipboard" onclick={copy}>{copied ? '✅' : '📋'}</Button>
     <Button variant="outline" size="icon-xs" type="button" title="Replace field with clipboard" onclick={paste}>
       📥
     </Button>
+    {#if !singleTag}
+      <!-- under the paste button, Ctrl+Z brings the text back -->
+      <Button variant="outline" size="icon-xs" class="col-start-2" title="Clear the field" disabled={!value} onclick={() => overwrite('')}>
+        🧹
+      </Button>
+    {/if}
   </div>
 
   {#if popup}

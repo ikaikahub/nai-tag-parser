@@ -1,4 +1,5 @@
 import { formatTags, joinTags, parseTags, tagKey } from '$lib/tags';
+import { innermostSpan, overlaySpans, overlayTokens, unwrapOverlays } from '$lib/overlayText';
 import type { TagCategory } from '$lib/tagSuggestions';
 
 // markers: // disables the rest of the block, /c starts a character block, /u starts its undesired part
@@ -9,8 +10,8 @@ const UNDESIRED = '/u';
 const BLOCK_END = '/';
 const MARKER = /\/\/|\/c|\/u/g;
 const MARKER_RUN = /^(?:\/\/|\/c|\/u)+/;
-// a line of its own that names the overlay the block below it came from. the name isn't sent
-const OVERLAY_HEADER = /^\s*\/o\s+(\S.*?)\s*$/;
+// stands where a character goes, until an overlay with a gender fills it
+export const PLACEHOLDER = '<char>';
 
 // NovelAI emphasis: { ] multiply by 1.05, } [ divide, 1.5:: sets a weight and :: resets it
 const EMPHASIS = /(-?\d*\.?\d+::|::|[{}[\]])/;
@@ -81,25 +82,22 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     else block.positive += content;
   };
 
+  const spans = overlaySpans(text);
+  let lineOffset = 0;
   for (const [lineIndex, line] of text.split('\n').entries()) {
+    const offset = lineOffset;
+    lineOffset += line.length + 1;
     const segments: Segment[] = [];
     lines.push(segments);
     if (!line.trim()) {
       finishBlock();
       continue;
     }
-    const overlay = line.match(OVERLAY_HEADER)?.[1];
-    if (overlay) {
-      finishBlock();
-      Object.assign(block, { overlay, startLine: lineIndex, startsAtLineStart: true });
-      segments.push({ text: line, kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
-      continue;
-    }
-
     const emit = (segmentText: string, kind: Segment['kind']) => {
       if (block.startLine === -1 && segmentText.trim()) {
         block.startLine = lineIndex;
-        block.startsAtLineStart = !segments.some((segment) => segment.text.trim());
+        block.startsAtLineStart = !segments.some((segment) => segment.text.trim() && !segment.text.startsWith('/o'));
+        block.overlay = innermostSpan(spans, offset + line.length - line.trimStart().length)?.name ?? null;
       }
       const weight = kind === 'text' ? numericWeight * bracketWeight : 1;
       const emphasised = kind === 'text' && (numericSet || openBrackets > 0);
@@ -141,7 +139,8 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
       }
     };
 
-    for (const token of line.split(/(\s+)/)) {
+    const readText = (part: string) => {
+    for (const token of part.split(/(\s+)/)) {
       if (!token) continue;
       if (!token.trim()) {
         emit(token, 'text');
@@ -172,7 +171,20 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
         if (run !== token) emitContent(token.slice(run.length));
       }
     }
-    addContent('\n');
+    };
+
+    // the /o markers aren't sent. one ends a character's block, the base prompt runs on through them
+    const tokens = overlayTokens(line);
+    let read = 0;
+    for (const token of tokens) {
+      readText(line.slice(read, token.start));
+      if (block.character) finishBlock();
+      segments.push({ text: line.slice(token.start, token.end), kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
+      read = token.end;
+    }
+    readText(line.slice(read));
+    // a line of only markers leaves no empty line behind
+    if (!tokens.length || segments.some((segment) => segment.kind !== 'marker' && segment.text.trim())) addContent('\n');
   }
   finishBlock();
   return { lines, blocks };
@@ -428,80 +440,6 @@ export function characterBlockText(block: Block) {
   return [CHARACTER, positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
 }
 
-// an overlay's block runs from its /o line to a blank line, the next /o line or a /c starting the next character
-function overlayLines(lines: readonly string[], name: string) {
-  const start = lines.findIndex((line) => line.match(OVERLAY_HEADER)?.[1] === name);
-  if (start === -1) return null;
-  let end = start + 1;
-  const endsBlock = (line: string, index: number) => !line.trim() || OVERLAY_HEADER.test(line) || (index > start + 1 && /^\s*\/c/.test(line));
-  while (end < lines.length && !endsBlock(lines[end], end)) end++;
-  return { start, end };
-}
-
-// a /o line being typed, which may not have a name yet
-const OVERLAY_LINE = /^\s*\/o(?:\s+(.*?))?\s*$/;
-
-export const isOverlayLine = (line: string) => OVERLAY_LINE.test(line);
-
-// what to change after a /o line's name was edited: the old name's tags go if they're still as they were filled in,
-// and the new name's come in under it when there's nothing there. null when nothing should change
-export function overlayFill(previous: string, next: string, caret: number, overlays: readonly { readonly name: string; readonly text: string }[]) {
-  const before = previous.split('\n');
-  const lines = next.split('\n');
-  // typing a name never changes how many lines there are
-  if (before.length !== lines.length) return null;
-  const lineIndex = next.slice(0, caret).split('\n').length - 1;
-  const oldName = before[lineIndex].match(OVERLAY_LINE)?.[1] ?? '';
-  const newName = lines[lineIndex].match(OVERLAY_LINE)?.[1] ?? '';
-  if (oldName === newName || (!isOverlayLine(before[lineIndex]) && !isOverlayLine(lines[lineIndex]))) return null;
-
-  const tagsOf = (name: string) => overlays.find((overlay) => overlay.name === name)?.text.trim();
-  // the block under the line ends at a blank line, another /o line or the next character
-  let end = lineIndex + 1;
-  const endsBlock = (index: number) =>
-    !lines[index].trim() || isOverlayLine(lines[index]) || (index > lineIndex + 1 && /^\s*\/c/.test(lines[index]));
-  while (end < lines.length && !endsBlock(end)) end++;
-  const block = lines.slice(lineIndex + 1, end).join('\n').trim();
-  const kept = block && block === tagsOf(oldName) ? '' : block;
-  const filled = kept || (tagsOf(newName) ?? '');
-  if (filled === block) return null;
-
-  const start = lines.slice(0, lineIndex + 1).join('\n').length;
-  return { start, end: lines.slice(0, end).join('\n').length, insert: filled ? `\n${filled}` : '' };
-}
-
-export const overlayNames = (text: string) => new Set(text.split('\n').flatMap((line) => line.match(OVERLAY_HEADER)?.[1] ?? []));
-
-export function withOverlay(text: string, overlay: { readonly name: string; readonly text: string }) {
-  return [text.trimEnd(), `/o ${overlay.name}\n${overlay.text.trim()}`].filter(Boolean).join('\n\n');
-}
-
-export function withoutOverlay(text: string, name: string) {
-  const lines = text.split('\n');
-  const range = overlayLines(lines, name);
-  if (!range) return text;
-  // the blank line that separated it goes too
-  const blankAfter = range.end < lines.length && !lines[range.end].trim();
-  const blankBefore = range.start === 0 || !lines[range.start - 1].trim();
-  lines.splice(range.start, range.end - range.start + (blankAfter && blankBefore ? 1 : 0));
-  return lines.join('\n').trimEnd();
-}
-
-export function withOverlayRenamed(text: string, oldName: string, newName: string) {
-  return text
-    .split('\n')
-    .map((line) => (line.match(OVERLAY_HEADER)?.[1] === oldName ? `/o ${newName}` : line))
-    .join('\n');
-}
-
-// puts a /o line above a block that's already in the prompt, in a paragraph of its own
-export function withOverlayHeader(text: string, startLine: number, name: string) {
-  const lines = text.split('\n');
-  const header = startLine > 0 && lines[startLine - 1].trim() ? ['', `/o ${name}`] : [`/o ${name}`];
-  lines.splice(startLine, 0, ...header);
-  return lines.join('\n');
-}
-
 const countTag = (count: number, word: string) => (count >= 6 ? `6+${word}s` : count === 1 ? `1${word}` : `${count}${word}s`);
 
 // swaps the count tags in the prompt's first paragraph for these, like 1girl, 1boy. a prompt that starts with a
@@ -510,14 +448,158 @@ export function withCountTags(text: string, girls: number, boys: number) {
   const count = [girls && countTag(girls, 'girl'), boys && countTag(boys, 'boy')].filter(Boolean).join(', ');
   const lines = text.split('\n');
   const startsBlock = (line: string) => /^\s*\/[ocu/]/.test(line);
-  if (!lines[0]?.trim() || startsBlock(lines[0])) return [count, text.trim()].filter(Boolean).join('\n\n');
-  for (let index = 0; index < lines.length && lines[index].trim() && !startsBlock(lines[index]); index++) {
+  let first = 0;
+  while (first < lines.length - 1 && /^\s*\/o\s+\S/.test(lines[first])) first++;
+  if (!lines[first]?.trim() || startsBlock(lines[first])) return [count, text.trim()].filter(Boolean).join('\n\n');
+  for (let index = first; index < lines.length && lines[index].trim() && !startsBlock(lines[index]); index++) {
     lines[index] = lines[index]
       .split(',')
       .filter((piece) => !COUNT_TAG.test(tagKey(piece)))
       .join(',')
       .replace(/^\s*,\s*/, '');
   }
-  lines[0] = [count, lines[0].trim()].filter(Boolean).join(', ');
+  lines[first] = [count, lines[first].trim()].filter(Boolean).join(', ');
   return lines.join('\n');
+}
+
+// what fills a placeholder: the overlay's character tags and any undesired tags. the gender word is kept apart, it only
+// goes in after a /c, the base prompt gets a count tag instead
+export function placeholderFiller(overlayText: string, gender: Gender) {
+  const blocks = parsePrompt(overlayText).blocks;
+  const tags = blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !GENDER_WORDS.has(tagKey(plainTag(tag))));
+  return {
+    tags: formatTags(tags),
+    word: gender === 'female' ? 'girl' : 'boy',
+    undesired: formatTags(blocks.flatMap((block) => parseTags(block.undesired))),
+  };
+}
+
+type Filler = ReturnType<typeof placeholderFiller>;
+
+const inCharacterBlock = (text: string, line: number) => !!parsePrompt(text).blocks.findLast((block) => block.startLine <= line)?.character;
+
+// where the filled tags are, only as whole tags, so a name doesn't match inside a longer one like name (series)
+export function findFilled(text: string, filler: Filler) {
+  const lines = text.split('\n');
+  for (const filled of [`${filler.word}, ${filler.tags}`, filler.tags]) {
+    const escaped = filled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wholeTags = new RegExp(`(?<=(?:^|,|/c)\\s*)${escaped}(?=\\s*(?:,|$|/u|/o))`);
+    const line = lines.findIndex((each) => wholeTags.test(each));
+    if (line !== -1) return { line, wholeTags, character: inCharacterBlock(text, line) };
+  }
+  return null;
+}
+
+// the line after the block that holds the given line, where its undesired tags go
+function blockEnd(lines: readonly string[], index: number) {
+  let end = index + 1;
+  while (end < lines.length && lines[end].trim() && !/^\s*\/(c|o|$)/.test(lines[end])) end++;
+  return end;
+}
+
+export function fillPlaceholder(text: string, filler: Filler) {
+  const lines = text.split('\n');
+  const index = lines.findIndex((line) => line.includes(PLACEHOLDER));
+  if (index === -1) return text;
+  const filled = inCharacterBlock(text, index) ? `${filler.word}, ${filler.tags}` : filler.tags;
+  lines[index] = lines[index].replace(PLACEHOLDER, () => filled);
+  if (filler.undesired) {
+    const end = blockEnd(lines, index);
+    // it goes before a /o closing the block, to stay inside it
+    const [, content, closes] = lines[end - 1].match(/^(.*?)((?:\s*\/o)*)\s*$/)!;
+    lines.splice(end - 1, 1, content, `${UNDESIRED} ${filler.undesired}${closes}`);
+  }
+  return lines.join('\n');
+}
+
+// puts the placeholder back where the filled tags still are as they were filled in
+export function emptyPlaceholder(text: string, filler: Filler) {
+  const found = findFilled(text, filler);
+  if (!found) return text;
+  const lines = text.split('\n');
+  lines[found.line] = lines[found.line].replace(found.wholeTags, () => PLACEHOLDER);
+  const unwanted = `${UNDESIRED} ${filler.undesired}`;
+  const undesired = lines.findIndex((line, index) => index > found.line && line.startsWith(unwanted));
+  if (filler.undesired && undesired !== -1) {
+    const closes = lines[undesired].slice(unwanted.length);
+    lines[undesired - 1] += closes;
+    lines.splice(undesired, 1);
+  }
+  return lines.join('\n');
+}
+
+// takes a character's name off the lines outside /c blocks, for one that has its own block. generation puts the names
+// at the front itself
+export function withoutBaseTag(text: string, tag: string) {
+  const { blocks } = parsePrompt(text);
+  if (!blocks.some((block) => block.character && parseTags(block.positive).some((each) => tagKey(plainTag(each)) === tagKey(tag)))) return text;
+  return text
+    .split('\n')
+    .map((line, index) => {
+      if (/^\s*\/c/.test(line) || blocks.findLast((block) => block.startLine <= index)?.character) return line;
+      const pieces = line.split(',');
+      const kept = pieces.filter((piece) => tagKey(plainTag(piece)) !== tagKey(tag));
+      return kept.length === pieces.length ? line : kept.join(',').trim();
+    })
+    .join('\n');
+}
+
+// takes filled tags out altogether
+export function withoutFilled(text: string, filler: Filler) {
+  const found = findFilled(text, filler);
+  if (!found) return text;
+  const lines = text.split('\n');
+  lines[found.line] = lines[found.line]
+    .replace(found.wholeTags, '')
+    .replace(/,(\s*,)+/g, ',')
+    .replace(/^\s*,\s*|\s*,\s*$/g, '');
+  return lines.join('\n');
+}
+
+// the prompt as a template: each named character becomes <char>. a /c block with one loses its gender word, and the
+// count tags go, filling a placeholder brings them back
+export function placeholderPrompt(text: string, isCharacter: (tag: string) => boolean) {
+  const hasCharacter = (body: string) => parsePrompt(body).blocks.some((block) => parseTags(block.positive).some((tag) => isCharacter(plainTag(tag))));
+  const unwrapped = unwrapOverlays(text, (span) => hasCharacter(text.slice(span.nameEnd, span.bodyEnd)));
+  const lines = unwrapped.split('\n');
+  const { blocks } = parsePrompt(unwrapped);
+  // which lines belong to a /c block with a named character
+  const named = blocks.map((block, index) => ({
+    start: block.startLine,
+    end: blocks[index + 1]?.startLine ?? lines.length,
+    character: block.character,
+    replaces: block.character && parseTags(block.positive).some((tag) => isCharacter(plainTag(tag))),
+  }));
+  const placed = new Set<number>();
+
+  return lines
+    .map((whole, lineIndex) => {
+      // the /o markers at the end of a line are kept as they are
+      const [, line, tail] = whole.match(/^(.*?)((?:\s*(?<=^|[\s,])\/o(?:\s+[^/]+)?)*)\s*$/)!;
+      const blockIndex = named.findLastIndex((block) => block.start <= lineIndex);
+      const block = named[blockIndex];
+      if (!line.trim() || (block?.character && !block.replaces)) return whole;
+      const [, marker, wanted, undesired] = line.match(/^(\s*(?:\/c\s*)?)(.*?)(\s*\/u.*)?$/)!;
+      const pieces = wanted.split(',').map((piece) => piece.trim()).filter(Boolean);
+      const kept = pieces.flatMap((piece) => {
+        const tag = plainTag(piece);
+        if (block?.replaces) {
+          if (GENDER_WORDS.has(tagKey(tag))) return [];
+          if (!isCharacter(tag)) return [piece];
+          // one placeholder per /c block
+          if (placed.has(blockIndex)) return [];
+          placed.add(blockIndex);
+          return [PLACEHOLDER];
+        }
+        if (COUNT_TAG.test(tagKey(tag))) return [];
+        return [isCharacter(tag) ? PLACEHOLDER : piece];
+      });
+      if (!kept.length && !marker.trim() && !undesired) return tail.trim() || null;
+      const comma = kept.length && wanted.trim().endsWith(',') ? ',' : '';
+      return `${marker}${kept.join(', ')}${comma}${undesired ?? ''}${tail}`.trimEnd();
+    })
+    .filter((line) => line !== null)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }

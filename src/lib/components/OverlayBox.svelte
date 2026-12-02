@@ -1,25 +1,146 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
-  import { genderOf, overlayNames, parsePrompt, withOverlayRenamed } from '$lib/prompt';
-  import { parseTags } from '$lib/tags';
-  import { acceptSuggestion, overlayStore, toggleOverlay, type Overlay } from '$lib/state/overlays.svelte';
+  import { baseGender, characterBlockText, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
+  import { overlaySpans, renameSpans, spanBody, withOverlay } from '$lib/overlayText';
+  import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
+  import { parseTags, tagKey } from '$lib/tags';
+  import {
+    addBlockOverlay,
+    addCharacterOverlay,
+    addOverlay,
+    fromStored,
+    isOverlayOn,
+    overlayChanges,
+    overlayStore,
+    overlayTags,
+    removeOverlay,
+    setOverlayText,
+    sortedOverlays,
+    toggleOverlay,
+    toStored,
+    type Overlay,
+  } from '$lib/state/overlays.svelte';
 
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
 
   const GENDER_EMOJI = { female: '♀️', male: '♂️' } as const;
   const CHIP = 'flex max-w-full items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
 
-  const inPrompt = $derived(overlayNames(text));
-  const isEmpty = $derived(!overlayStore.overlays.length && !overlayStore.suggestions.length);
+  // Danbooru's categories for the prompt's tags, which say who is a named character
+  let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
+  const plainTag = (tag: string) => tag.replace(/[{}[\]]|-?[\d.]+::|::|\/c|\/u/g, '').trim();
+  const blocks = $derived(parsePrompt(text).blocks);
+  const promptTags = $derived(blocks.flatMap((block) => parseTags(block.positive)).map(plainTag));
+  $effect(() => {
+    const tags = promptTags;
+    let current = true;
+    // a moment after typing stops
+    const timer = setTimeout(() => tagCategories(tags).then((found) => current && (categories = found)), 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  });
+  const isCharacter = (tag: string) => categories.get(tagKey(tag)) === 'character';
 
-  const blocksOf = (overlay: Overlay) => parsePrompt(overlay.text).blocks;
-  const tagCount = (overlay: Overlay) =>
-    blocksOf(overlay).reduce((count, block) => count + parseTags(block.positive).length + parseTags(block.undesired).length, 0);
+  const isSaved = (stored: string) => overlayStore.overlays.some((overlay) => overlay.text === stored);
+  const spans = $derived(overlaySpans(text));
+  // a template's characters can't be saved from inside the template's own copy of them
+  const savedCharacter = (name: string) =>
+    overlayStore.overlays.some(
+      (overlay) => (overlay.gender || overlayTags(overlay).length === 1) && overlayTags(overlay).includes(tagKey(name)),
+    );
+
+  // the characters that can be saved: one for each named character, and each /c block without one
+  type Addable = { readonly key: string; readonly name: string; readonly add: () => void };
+
+  const namesIn = (prompt: string) => [
+    ...new Set(parsePrompt(prompt).blocks.flatMap((block) => parseTags(block.positive)).map(plainTag).filter(isCharacter)),
+  ];
+
+  const addable = $derived.by(() => {
+    const list: Addable[] = namesIn(text)
+      .filter((name) => !savedCharacter(name))
+      .map((name) => ({ key: `tag ${name}`, name, add: () => onedit(addCharacterOverlay(text, name)) }));
+    blocks
+      .filter((block) => block.character)
+      .forEach((block, index) => {
+        if (!block.positive.trim() || block.positive.includes(PLACEHOLDER) || isSaved(characterBlockText(block))) return;
+        if (parseTags(block.positive).map(plainTag).some(isCharacter)) return;
+        const name = `character ${index + 1}`;
+        list.push({ key: `block ${block.startLine}`, name, add: () => onedit(addBlockOverlay(text, block, name)) });
+      });
+    return list;
+  });
+
+  // a /o with a name that isn't saved yet can be saved with what's under it
+  const unsaved = $derived(spans.filter((span) => !overlayStore.overlays.some((overlay) => overlay.name === span.name) && spanBody(text, span)));
+
+  function saveSpan(span: (typeof spans)[number]) {
+    const body = spanBody(text, span);
+    const bodyBlocks = parsePrompt(body).blocks;
+    const gender = bodyBlocks.length === 1 ? (genderOf(parseTags(bodyBlocks[0].positive)) ?? (bodyBlocks[0].character ? baseGender(blocks) : null)) : null;
+    addOverlay(span.name, toStored(body), gender);
+    if (!span.closed) onedit(`${text.slice(0, span.bodyEnd)} /o${text.slice(span.bodyEnd)}`);
+  }
+
+  const wholePrompt = $derived(toStored(text.trim()));
+
+  // the template button goes away once the prompt is a template, or the same one is saved
+  const template = $derived(promptTags.some(isCharacter) ? placeholderPrompt(text, isCharacter) : '');
+  const inTemplate = $derived(
+    overlayStore.overlays.some((overlay) => overlay.text.includes(PLACEHOLDER) && spans.some((span) => span.name === overlay.name)),
+  );
+  const canTemplate = $derived(template.includes(PLACEHOLDER) && !inTemplate && !isSaved(toStored(template)));
+
+  // saves and ticks each character, saves the prompt with <char> in their places, and marks the prompt as the
+  // template's
+  function addTemplate() {
+    let next = text.trim();
+    for (const name of namesIn(next)) {
+      // one that's saved already still loses its name from the base prompt, which would be a second <char>
+      next = savedCharacter(name) ? withoutBaseTag(next, name) : addCharacterOverlay(next, name);
+    }
+    const overlay = addOverlay('Unnamed template', toStored(placeholderPrompt(next, isCharacter)), null);
+    onedit(withOverlay('', overlay.name, next));
+  }
+
+  // long character names are cut down before the row has to scroll: without the series in brackets, then the first word
+  const SHORTEST_NAME = 2;
+  let row = $state<HTMLDivElement>();
+  let rowWidth = $state(0);
+  let nameLevel = $state(0);
+
+  function shortName(name: string, level: number) {
+    if (!level) return name;
+    const bare = name.replace(/\s*\\?\(.*$/, '') || name;
+    return level === 1 ? bare : bare.split(' ')[0];
+  }
+
+  $effect(() => {
+    void [rowWidth, canTemplate, unsaved.length, ...addable.map((each) => each.name)];
+    let current = true;
+    (async () => {
+      for (let level = 0; current && level <= SHORTEST_NAME; level++) {
+        nameLevel = level;
+        await tick();
+        if (!row || row.scrollWidth <= row.clientWidth) break;
+      }
+    })();
+    return () => (current = false);
+  });
+
+  // a template's tags are the ones around its characters
+  function updateOverlay(overlay: Overlay, body: string) {
+    const updated = overlay.text.includes(PLACEHOLDER) ? placeholderPrompt(body, isCharacter) : body;
+    setOverlayText(overlay, toStored(updated));
+  }
 
   // the overlay the menu or an edit window is for
   let target = $state<Overlay | null>(null);
@@ -47,7 +168,7 @@
   }
 
   function startEdit() {
-    tagsInput = target?.text ?? '';
+    tagsInput = fromStored(target?.text ?? '');
     tagsSelection = { start: tagsInput.length, end: tagsInput.length };
     editOpen = true;
   }
@@ -59,7 +180,7 @@
       deleteArmed = true;
       return;
     }
-    overlayStore.overlays = overlayStore.overlays.filter((overlay) => overlay !== target);
+    if (target) removeOverlay(target);
   }
 
   // the prompt's /o line follows the new name, so the box stays ticked
@@ -68,15 +189,17 @@
     if (!target || !trimmedName || nameTaken) return;
     const oldName = target.name;
     target.name = trimmedName;
-    onedit(withOverlayRenamed(text, oldName, trimmedName));
+    onedit(renameSpans(text, (name) => (name === oldName ? trimmedName : undefined)));
     renameOpen = false;
   }
 
-  // an overlay's block ends at a blank line, so blank lines are joined. the prompt keeps the block it already has
+  // the prompt keeps the block it already has
   function saveTags() {
     if (!target) return;
-    target.text = tagsInput.trim().replace(/\n\s*\n/g, '\n');
-    target.gender = genderOf(blocksOf(target).flatMap((block) => parseTags(block.positive))) ?? target.gender;
+    setOverlayText(target, toStored(tagsInput.trim()));
+    // only a single character has a gender to fill a <char> with
+    const edited = parsePrompt(tagsInput.trim()).blocks;
+    target.gender = edited.length > 1 ? null : (genderOf(edited.flatMap((block) => parseTags(block.positive))) ?? target.gender);
     editOpen = false;
   }
 
@@ -88,30 +211,67 @@
   }
 </script>
 
-{#snippet label(overlay: Overlay)}
+{#snippet label(overlay: Overlay, changes: ReturnType<typeof overlayChanges>)}
   <span class="min-w-0 truncate">{overlay.name}</span>
   {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
-  <span class="shrink-0 text-xs opacity-60">+{tagCount(overlay)} tags</span>
+  <span class="shrink-0 text-xs opacity-60">
+    {overlayTags(overlay).length} tags{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
+  </span>
+  {#if changes && (changes.added || changes.removed)}
+    <button
+      type="button"
+      class="shrink-0 cursor-pointer rounded border border-primary/50 px-1.5 text-xs text-primary hover:bg-primary/10"
+      onclick={(e) => {
+        // the chip is a label, which would tick the box
+        e.preventDefault();
+        updateOverlay(overlay, changes.body);
+      }}
+    >
+      Update
+    </button>
+  {/if}
 {/snippet}
 
 <div class="flex flex-col gap-1">
-  <span class="text-sm">🧩 Overlays</span>
-  {#if isEmpty}
-    <p class="text-xs opacity-60">Characters written as /c blocks show up here after generating, ready to save</p>
-  {:else}
+  <div bind:this={row} bind:clientWidth={rowWidth} class="scroll-fade-x flex shrink-0 gap-1">
+    {#each addable as character (character.key)}
+      <Button variant="outline" size="xs" title="Save {character.name} as an overlay" onclick={character.add}>
+        ➕ {shortName(character.name, nameLevel)}
+      </Button>
+    {/each}
+    {#each unsaved as span (span.start)}
+      <Button variant="outline" size="xs" title="Save /o {span.name} as an overlay" onclick={() => saveSpan(span)}>
+        ➕ {span.name}
+      </Button>
+    {/each}
+    <Button
+      variant="outline"
+      size="xs"
+      disabled={!wholePrompt || isSaved(wholePrompt)}
+      title="Add the prompt as an overlay"
+      onclick={() => addOverlay('Unnamed', wholePrompt, null)}
+    >
+      ➕ Prompt
+    </Button>
+    {#if canTemplate}
+      <Button variant="outline" size="xs" title="Add the prompt as a reusable template overlay" onclick={addTemplate}>➕ Template</Button>
+    {/if}
+  </div>
+  {#if overlayStore.overlays.length}
     <!-- the viewport fills its root, so the height limit goes on the viewport -->
     <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-32">
         <div class="flex flex-wrap gap-1">
-          {#each overlayStore.overlays as overlay (overlay.name)}
+          {#each sortedOverlays(text) as overlay (overlay.id)}
             <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
               <ContextMenu.Trigger>
                 {#snippet child({ props })}
-                  <label {...props} class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={overlay.text}>
-                    {@render label(overlay)}
+                  <label {...props} for="overlay-{overlay.id}" class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={fromStored(overlay.text)}>
+                    {@render label(overlay, overlayChanges(text, overlay))}
                     <input
+                      id="overlay-{overlay.id}"
                       type="checkbox"
                       class="ml-1 size-4 accent-primary"
-                      checked={inPrompt.has(overlay.name)}
+                      checked={isOverlayOn(text, overlay)}
                       onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
                     />
                   </label>
@@ -123,17 +283,6 @@
                 <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
               </ContextMenu.Content>
             </ContextMenu.Root>
-          {/each}
-          <!-- suggestions come last, dashed so they read as not saved yet -->
-          {#each overlayStore.suggestions as suggestion (suggestion.source)}
-            <button
-              class={[CHIP, 'border-dashed border-foreground/30 opacity-70 hover:opacity-100']}
-              title={suggestion.text}
-              onclick={() => onedit(acceptSuggestion(text, suggestion))}
-            >
-              {@render label(suggestion)}
-              <span class="ml-1">➕</span>
-            </button>
           {/each}
         </div>
     </ScrollArea>

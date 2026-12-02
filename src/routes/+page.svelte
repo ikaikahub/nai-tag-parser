@@ -29,7 +29,7 @@
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { overlayStore, suggestOverlays, suggestPatterns } from '$lib/state/overlays.svelte';
+  import { fromStored, overlayStore } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -55,8 +55,7 @@
   const canGenerate = $derived(comfy ? !!settings.comfyAddress.trim() : cost !== null && !!settings.apiKey);
 
   $effect(() => {
-    void settings.comfyAddress;
-    if (comfy) refreshComfyOptions();
+    if (settings.comfyAddress.trim()) refreshComfyOptions();
   });
 
   const estimatedSeconds = $derived(
@@ -306,8 +305,6 @@
       );
       refreshAccount();
       await addNewestHistory();
-      if (job.options.promptText) suggestOverlays(job.options.promptText);
-      suggestPatterns();
     } catch (e) {
       // a cancelled job fails as interrupted, which is what was asked for
       if (!signal.aborted && !handleUnreachable(e)) error = e instanceof Error ? e.message : String(e);
@@ -319,7 +316,7 @@
   // undoable on a computer, a phone would pop up its keyboard for the focus that takes
   function editPrompt(text: string) {
     if (text === prompt.text) return;
-    if (isDesktop.current && promptEditor) promptEditor.overwrite(text);
+    if (promptEditor) promptEditor.overwrite(text);
     else prompt.text = text;
   }
 
@@ -376,11 +373,20 @@
       bind:value={prompt.text}
       bind:selection
       placeholder="Tags"
-      overlays={overlayStore.overlays}
+      overlays={overlayStore.overlays.map(({ name, text }) => ({ name, body: fromStored(text) }))}
     />
 
     <div class="flex items-center gap-1">
       <PresetMenus model={generationSettings.model} bind:quality={generationSettings.quality} bind:ucPreset={generationSettings.ucPreset} />
+      <!-- pointerdown is cancelled so the prompt box keeps focus and a phone keeps its keyboard -->
+      <div class="ml-auto flex">
+        <Button variant="ghost" size="icon-xs" title="Undo" onpointerdown={(e) => e.preventDefault()} onclick={() => promptEditor?.undo()}>
+          ⏪
+        </Button>
+        <Button variant="ghost" size="icon-xs" title="Redo" onpointerdown={(e) => e.preventDefault()} onclick={() => promptEditor?.redo()}>
+          ⏩
+        </Button>
+      </div>
       <button
         class="ml-auto cursor-pointer text-xs underline decoration-dotted opacity-50 hover:opacity-80"
         onclick={() => (previewOpen = true)}

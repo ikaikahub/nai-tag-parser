@@ -30,15 +30,16 @@ const NO_LORA: LoraChoice = { lora: '', loraStrength: 1 };
 // everything one generation runs with, the sidebar's settings or the prompt generator's own for its previews
 export type GenerationSetup = ModelSettings & LoraChoice & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
 
-const isTurbo = (model: string, lora: string) => model === 'anima-turbo' || /turbo/i.test(lora);
+const isTurbo = (model: string, lora: string) => animaModel(model)?.family === 'anima-turbo' || /turbo/i.test(lora);
 
 // what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo.
-// distilled Turbo already looks polished, quality and UC tags only push it further into the AI look
+// distilled Turbo already looks polished, quality and UC tags only push it further into the AI look. what any other
+// LoRA wants isn't known, so with one they start off too
 export function modelDefaults(model: string, lora = ''): ModelSettings {
     const anima = animaModel(model);
     if (anima) {
         const turbo = /turbo/i.test(lora);
-        const presets = isTurbo(model, lora) ? 'none' : null;
+        const presets = lora || isTurbo(model, lora) ? 'none' : null;
         return {
             params: {
                 steps: turbo ? 8 : anima.steps,

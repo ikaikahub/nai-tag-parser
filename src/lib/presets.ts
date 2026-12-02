@@ -86,9 +86,6 @@ export const UC_PRESETS: Record<string, UcPreset[]> = {
     'nai-diffusion-5-curated': V5,
     'nai-diffusion-4-5-full': V45_FULL,
     'nai-diffusion-4-5-curated': V45_CURATED,
-    'anima-turbo': ANIMA,
-    'anima-aesthetic': ANIMA_AESTHETIC,
-    'anima-base': ANIMA,
 };
 
 // a custom preset's id is its tags, so it stays picked as long as the same text is in the list
@@ -101,7 +98,11 @@ export const qualityPresets = (model: string): UcPreset[] => [
     ...customPresets(model, 'quality'),
 ];
 
-export const ucPresets = (model: string): UcPreset[] => [...(UC_PRESETS[model] ?? []), ...customPresets(model, 'uc')];
+export const ucPresets = (model: string): UcPreset[] => {
+    const anima = animaModel(model);
+    const builtIn = anima ? (anima.family === 'anima-aesthetic' ? ANIMA_AESTHETIC : ANIMA) : (UC_PRESETS[model] ?? []);
+    return [...builtIn, ...customPresets(model, 'uc')];
+};
 
 // a custom preset that was deleted falls back to the model's first one
 export const findPreset = (presets: UcPreset[], id: string): UcPreset | undefined => presets.find((preset) => preset.id === id) ?? presets[0];

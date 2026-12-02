@@ -139,10 +139,12 @@
   });
 
   let pan: { pointerX: number; pointerY: number; x: number; y: number } | null = $state(null);
-  let press: { x: number; y: number } | null = null;
+  // held longer than this is a long press, which opens the image menu
+  const TAP_MS = 450;
+  let press: { x: number; y: number; at: number } | null = null;
 
   function onpointerdown(e: PointerEvent & { currentTarget: HTMLElement }) {
-    press = { x: e.clientX, y: e.clientY };
+    press = { x: e.clientX, y: e.clientY, at: e.timeStamp };
     if (!zoomed || pinch || !e.isPrimary) return;
     // while zoomed, dragging pans the image instead of scrolling the feed
     e.stopPropagation();
@@ -159,7 +161,7 @@
 
   function onpointerup(e: PointerEvent) {
     pan = null;
-    const tapped = press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < TAP_DISTANCE;
+    const tapped = press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < TAP_DISTANCE && e.timeStamp - press.at < TAP_MS;
     press = null;
     // dragging further than a tap pans instead, so a zoomed image can still be moved around
     if (tapped && !pinch && e.isPrimary && e.button === 0) ontap?.();
