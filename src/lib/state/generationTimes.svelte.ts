@@ -36,7 +36,10 @@ export function estimateTime(key: string, amount: number) {
 
 export const recordGenerationTime = (model: string, work: GenerationWork, seconds: number) => recordTime(model, workOf(work), seconds);
 
-export const estimateGenerationSeconds = (model: string, work: GenerationWork) => estimateTime(model, workOf(work));
+export const estimateGenerationSeconds = (model: string, work: GenerationWork, fallbackModel?: string) => {
+  const amount = workOf(work);
+  return estimateTime(model, amount) ?? (fallbackModel ? estimateTime(fallbackModel, amount) : null);
+};
 
 export const formatSeconds = (seconds: number) =>
   seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${(seconds % 60).toFixed(1)}s`;

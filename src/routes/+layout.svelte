@@ -10,9 +10,10 @@
   import { Toaster } from '$lib/components/ui/sonner/index.js';
   import PromptText from '$lib/components/PromptText.svelte';
   import UpdateNotice from '$lib/components/UpdateNotice.svelte';
+  import ComfyServerList from '$lib/components/ComfyServerList.svelte';
   import { exportBackup, importBackup } from '$lib/backup.svelte';
   import { account, refreshAccount } from '$lib/state/account.svelte';
-  import { settings } from '$lib/state/settings.svelte';
+  import { comfyAddresses, settings } from '$lib/state/settings.svelte';
   import { generationSettings } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
   import { comfyUnavailable } from '$lib/state/comfy.svelte';
@@ -228,7 +229,11 @@ more base tags
 
 <Dialog bind:open={comfyUnavailable.open} title="🖥️ ComfyUI unavailable">
   <p class="text-sm opacity-80">
-    Couldn't reach ComfyUI at {settings.comfyAddress}. Check that it's running and that the address in ⚙️ Settings is right.
+    {#if comfyAddresses().length}
+      Couldn't reach any configured ComfyUI server ({comfyAddresses().join(', ')}). Check that it's running and that the addresses in ⚙️ Settings are right.
+    {:else}
+      No ComfyUI servers are configured. Add one in ⚙️ Settings.
+    {/if}
   </p>
 </Dialog>
 
@@ -257,14 +262,7 @@ more base tags
       <Switch bind:checked={settings.blurStreamed} aria-label="Blur streamed previews" />
     </div>
 
-    <label class="flex flex-col gap-1">
-      <span class="text-sm">🖥️ ComfyUI address</span>
-      <Input class="w-full font-mono" name="comfyAddress" placeholder="http://127.0.0.1:8188" bind:value={settings.comfyAddress} />
-      <span class="text-xs opacity-60">
-        For the Anima models. ComfyUI needs the Anima model in models/diffusion_models, qwen_3_06b_base in text_encoders and
-        qwen_image_vae in vae.
-      </span>
-    </label>
+    <ComfyServerList open={settingsOpen} />
 
     {#snippet presetList(title: string, presets: string[])}
       <div class="flex flex-col gap-1">

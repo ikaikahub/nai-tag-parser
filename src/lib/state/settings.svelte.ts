@@ -33,6 +33,7 @@ export const settings = await persisted('settings.json', {
   blurStreamed: true,
   relatedTagSort: 'balance' as RelatedTagSort,
   comfyAddress: 'http://127.0.0.1:8188',
+  comfyAddresses: null as string[] | null,
   // tags the 🍆 page leaves out of the prompts it makes
   promptBlacklist: [] as string[],
   tipoFile: 'q8_0' as TipoFile,
@@ -44,6 +45,14 @@ export const settings = await persisted('settings.json', {
 });
 
 const blacklistKeys = $derived(new Set(settings.promptBlacklist.map(tagKey)));
+
+// migrate the old single-address setting to the prioritized list once
+if (settings.comfyAddresses === null) {
+  const legacy = settings.comfyAddress.trim();
+  settings.comfyAddresses = legacy ? [legacy] : [];
+}
+
+export const comfyAddresses = () => (settings.comfyAddresses ?? []).map((address) => address.trim()).filter(Boolean);
 
 // tags left out of new TIPO candidates and struck out of the ones already made
 export const isBlacklisted = (value: string) => blacklistKeys.has(tagKey(value));

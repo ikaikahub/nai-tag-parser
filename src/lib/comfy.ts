@@ -86,7 +86,23 @@ export type AnimaModel = { id: string; family: AnimaFamily; label: string; steps
 const MODEL_FILE = /\.(safetensors|ckpt|pt|bin|gguf)$/i;
 const OFFICIAL_FILE = /^(anima-(?:turbo|aesthetic|base))-v([\d.]+)\.safetensors$/;
 
-const officialMatch = (file: string) => file.split(/[\\/]/).at(-1)!.match(OFFICIAL_FILE);
+export const fileBaseName = (file: string) => file.split(/[\\/]/).at(-1)!;
+const normalizePath = (file: string) => file.replace(/\\/g, '/').toLowerCase();
+const officialMatch = (file: string) => fileBaseName(file).match(OFFICIAL_FILE);
+
+export function serverLabel(address: string) {
+  try {
+    return new URL(address.trim()).host;
+  } catch {
+    return address.trim();
+  }
+}
+
+export function normalizeServerAddress(raw: string) {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+}
 
 // any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise
 export function animaModel(id: string): AnimaModel | undefined {
@@ -107,7 +123,28 @@ const newestOfficial = (family: string, installed: readonly string[]) =>
 // the file ComfyUI loads for a model, undefined when it doesn't have it
 export function modelFile(id: string, installed: readonly string[]) {
   if (ANIMA_FAMILIES.some((family) => family.id === id)) return newestOfficial(id, installed);
-  return installed.includes(id) ? id : undefined;
+  if (installed.includes(id)) return id;
+  const normalized = normalizePath(id);
+  const pathMatch = installed.find((file) => normalizePath(file) === normalized);
+  if (pathMatch) return pathMatch;
+  const family = officialMatch(id)?.[1];
+  if (family) return newestOfficial(family, installed);
+  const base = fileBaseName(id).toLowerCase();
+  return installed.find((file) => fileBaseName(file).toLowerCase() === base);
+}
+
+// resolves a saved LoRA name across path separator or subfolder differences, undefined when missing
+export function matchLora(lora: string, installed: readonly string[]): string | undefined {
+  if (!lora) return '';
+  if (installed.includes(lora)) return lora;
+  const normalized = normalizePath(lora);
+  const pathMatch = installed.find((file) => normalizePath(file) === normalized);
+  if (pathMatch) return pathMatch;
+  const base = fileBaseName(lora).toLowerCase();
+  const baseMatch = installed.find((file) => fileBaseName(file).toLowerCase() === base);
+  if (baseMatch) return baseMatch;
+  const stem = loraName(fileBaseName(lora)).toLowerCase();
+  return installed.find((file) => loraName(fileBaseName(file)).toLowerCase() === stem);
 }
 
 // the model a saved workflow's file stands for. an official version that was since replaced means its family
@@ -618,6 +655,12 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
     promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
     if (listeners.signal?.aborted) cancel();
     return await downloadResult(address, await waitForResult(address, promptId, waitForNextPoll));
+  } catch (error) {
+    if (error instanceof ComfyError && !(error instanceof ComfyUnreachableError)) {
+      const prefix = `[${serverLabel(address)}] `;
+      if (!error.message.startsWith(prefix)) throw new ComfyError(`${prefix}${error.message}`, { cause: error });
+    }
+    throw error;
   } finally {
     listeners.signal?.removeEventListener('abort', cancel);
     socket?.disconnect().catch(() => {});

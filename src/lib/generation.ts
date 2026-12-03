@@ -1,18 +1,25 @@
 import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel, SAMPLERS } from '$lib/napi';
+import { toast } from 'svelte-sonner';
+import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel, SAMPLERS, type GenerateRequest } from '$lib/napi';
 import {
   addEasyCache,
   addLoras,
   ANIMA_WORKFLOW,
   animaModel,
   applySettings,
+  ComfyUnreachableError,
+  fileBaseName,
   findNodes,
   generateComfyImages,
+  loraName,
+  matchLora,
   modelFile,
   modelIdOfFile,
+  serverLabel,
   type ComfyListeners,
+  type ComfyOptions,
 } from '$lib/comfy';
-import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
+import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup } from '$lib/state/comfy.svelte';
 import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
 import { animaLookupTags, buildAnimaPrompt, buildPrompt } from '$lib/prompt';
@@ -24,23 +31,30 @@ import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } 
 
 const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
 
-// times are kept per model as it actually ran, so NovelAI's medium effort is learned apart from high
-export const timingModel = (model: string, effort: 'high' | 'medium') => (animaModel(model) ? model : resolveModel(model, effort));
+// times are kept per server and model as it actually ran, so NovelAI's medium effort and different GPUs are learned apart
+export const timingModel = (model: string, effort: 'high' | 'medium', server?: string | null) => {
+  if (!animaModel(model)) return resolveModel(model, effort);
+  return server ? `${serverLabel(server)}|${model}` : model;
+};
 
 // ComfyUI skips the negative prompt's pass when CFG is exactly 1
 export const comfyPasses = (cfg: number) => (cfg === 1 ? 1 : 2);
 
 // how long a generation with this setup should take, null until its model has been timed. medium effort always runs
 // with its own steps
-export function estimateSetupSeconds(setup: GenerationSetup, size: Resolution, samples: number) {
+export function estimateSetupSeconds(setup: GenerationSetup, size: Resolution, samples: number, server = comfyOptions.server) {
   const anima = !!animaModel(setup.model);
   const medium = !anima && resolveModel(setup.model, setup.effort) !== setup.model;
-  return estimateGenerationSeconds(timingModel(setup.model, setup.effort), {
-    steps: medium ? MEDIUM_PARAMS.steps : setup.params.steps,
-    ...size,
-    samples,
-    passes: anima ? comfyPasses(setup.params.scale) : 1,
-  });
+  return estimateGenerationSeconds(
+    timingModel(setup.model, setup.effort, server),
+    {
+      steps: medium ? MEDIUM_PARAMS.steps : setup.params.steps,
+      ...size,
+      samples,
+      passes: anima ? comfyPasses(setup.params.scale) : 1,
+    },
+    anima ? setup.model : undefined,
+  );
 }
 
 export function workOf(record: GenerationRecord): GenerationWork {
@@ -131,9 +145,11 @@ function recordModel(record: GenerationRecord) {
   return file ? modelIdOfFile(String(file), comfyOptions.models) : null;
 }
 
-export function estimateRecordSeconds(record: GenerationRecord) {
+export function estimateRecordSeconds(record: GenerationRecord, server = comfyOptions.server) {
   const model = recordModel(record);
-  return model === null ? null : estimateGenerationSeconds(model, workOf(record));
+  if (model === null) return null;
+  const key = isComfyRecord(record) && server ? `${serverLabel(server)}|${model}` : model;
+  return estimateGenerationSeconds(key, workOf(record), isComfyRecord(record) ? model : undefined);
 }
 
 // a saved request's model, sampling and size as a setup, for making new prompts with it. its quality tags and UC
@@ -320,17 +336,44 @@ function decodeBase64(base64: string): Uint8Array {
   return bytes;
 }
 
-// a saved request can name a model file ComfyUI no longer has, like an older version, which the installed one
-// stands in for. with none that does, ComfyUI says what's missing
-async function withInstalledModel(record: ComfyRecord): Promise<ComfyRecord> {
-  const loader = findNodes(record.workflow).loader;
-  const named = String(record.workflow[loader].inputs.unet_name);
-  if (comfyOptions.models.includes(named)) return record;
-  await refreshComfyOptions();
-  const file = modelFile(modelIdOfFile(named, comfyOptions.models), comfyOptions.models);
-  if (!file) return record;
+// adapts a saved ComfyUI workflow to the target server's installed models, LoRAs, samplers, and schedulers
+function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server: string): ComfyRecord {
   const copy = structuredClone(record);
-  copy.workflow[loader].inputs.unet_name = file;
+  const nodes = findNodes(copy.workflow);
+  const loaderInputs = copy.workflow[nodes.loader].inputs;
+  const named = String(loaderInputs[nodes.modelInput]);
+  const file = options.models.length ? modelFile(named, options.models) : undefined;
+  if (file) loaderInputs[nodes.modelInput] = file;
+
+  for (const [id, node] of Object.entries(copy.workflow)) {
+    if (node.class_type !== 'LoraLoaderModelOnly' || typeof node.inputs.lora_name !== 'string') continue;
+    const matched = matchLora(node.inputs.lora_name, options.loras);
+    if (matched !== undefined) {
+      node.inputs.lora_name = matched;
+      continue;
+    }
+    const missingName = loraName(fileBaseName(node.inputs.lora_name));
+    for (const downstream of Object.values(copy.workflow)) {
+      const ref = downstream.inputs.model;
+      if (Array.isArray(ref) && ref[0] === id) downstream.inputs.model = node.inputs.model;
+    }
+    delete copy.workflow[id];
+    toast.warning(`LoRA "${missingName}" isn't on ${serverLabel(server)}, running without it`);
+  }
+
+  const samplerInputs = copy.workflow[nodes.sampler].inputs;
+  const samplerName = String(samplerInputs.sampler_name);
+  if (options.samplers.length && !options.samplers.includes(samplerName)) {
+    const fallback = options.samplers.includes('euler') ? 'euler' : options.samplers[0];
+    samplerInputs.sampler_name = fallback;
+    toast.warning(`Sampler "${samplerName}" isn't on ${serverLabel(server)}, switched to ${fallback}`);
+  }
+  const schedulerName = String(samplerInputs.scheduler);
+  if (options.schedulers.length && !options.schedulers.includes(schedulerName)) {
+    const fallback = options.schedulers.includes('simple') ? 'simple' : options.schedulers[0];
+    samplerInputs.scheduler = fallback;
+    toast.warning(`Scheduler "${schedulerName}" isn't on ${serverLabel(server)}, switched to ${fallback}`);
+  }
   return copy;
 }
 
@@ -340,14 +383,15 @@ export type GenerationListeners = ComfyListeners;
 export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
   const promptText = options.promptText ?? prompt.text;
   const setup = options.setup ?? setupFor(generationSettings.model);
+  const isComfy = options.record ? isComfyRecord(options.record) : !!animaModel(setup.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
-  const categories = !options.record && animaModel(setup.model) ? await tagCategories(animaLookupTags(promptText)) : undefined;
-  const requested = options.record ?? buildGeneration({ ...options, setup, categories });
-  const record = isComfyRecord(requested) ? await withInstalledModel(requested) : requested;
+  const categories = !options.record && isComfy ? await tagCategories(animaLookupTags(promptText)) : undefined;
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 
+  let record: GenerationRecord;
   let images: { bytes: Uint8Array; extension: string; seed: number }[];
+  let activeServer: string | null = null;
   // the estimate is the time of a run with everything loaded, so ComfyUI's loading is taken out of the timing,
   // and so is the wait behind other jobs in its queue, it starts once the first node runs
   let runningSince: number | null = null;
@@ -357,29 +401,75 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   let firstStepAt: number | null = null;
   let lastStepAt = 0;
   let lastStep = 0;
-  if (isComfyRecord(record)) {
-    // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
-    const seed = record.workflow[ANIMA_NODES.sampler].inputs.seed as number;
-    const onstage = (stage: string) => {
-      const now = performance.now();
-      if (stage !== 'Waiting in queue') runningSince ??= now;
-      if (loadingSince !== null) loadingMs += now - loadingSince;
-      loadingSince = stage.startsWith('Loading') ? now : null;
-      if (stage === 'Sampling') samplingSince = now;
-      listeners.onstage?.(stage);
-    };
-    const onprogress = (step: number, steps: number) => {
-      firstStepAt ??= performance.now();
-      lastStepAt = performance.now();
-      lastStep = step;
-      listeners.onprogress?.(step, steps);
-    };
-    images = (await generateComfyImages(settings.comfyAddress, record.workflow, { ...listeners, onstage, onprogress })).map(
-      (image) => ({ ...image, seed }),
-    );
+
+  if (isComfy) {
+    const tried = new Set<string>();
+    for (;;) {
+      const server = await ensureComfyServer(tried);
+      if (!server) throw new ComfyUnreachableError('No reachable ComfyUI server');
+
+      const serverOptions: ComfyOptions = {
+        models: [...comfyOptions.models],
+        samplers: [...comfyOptions.samplers],
+        schedulers: [...comfyOptions.schedulers],
+        loras: [...comfyOptions.loras],
+      };
+
+      let candidateRecord: ComfyRecord;
+      if (options.record) {
+        candidateRecord = adaptRecordForServer(options.record as ComfyRecord, serverOptions, server);
+      } else {
+        const serverSetup = structuredClone(setup);
+        reconcileComfySetup(serverSetup, serverOptions, server, { notify: true });
+        candidateRecord = buildGeneration({ ...options, setup: serverSetup, categories }) as ComfyRecord;
+      }
+
+      runningSince = null;
+      loadingMs = 0;
+      loadingSince = null;
+      samplingSince = 0;
+      firstStepAt = null;
+      lastStepAt = 0;
+      lastStep = 0;
+
+      // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
+      const seed = candidateRecord.workflow[ANIMA_NODES.sampler].inputs.seed as number;
+      const onstage = (stage: string) => {
+        const now = performance.now();
+        if (stage !== 'Waiting in queue') runningSince ??= now;
+        if (loadingSince !== null) loadingMs += now - loadingSince;
+        loadingSince = stage.startsWith('Loading') ? now : null;
+        if (stage === 'Sampling') samplingSince = now;
+        listeners.onstage?.(stage);
+      };
+      const onprogress = (step: number, steps: number) => {
+        firstStepAt ??= performance.now();
+        lastStepAt = performance.now();
+        lastStep = step;
+        listeners.onprogress?.(step, steps);
+      };
+
+      try {
+        images = (await generateComfyImages(server, candidateRecord.workflow, { ...listeners, onstage, onprogress })).map(
+          (image) => ({ ...image, seed }),
+        );
+        record = candidateRecord;
+        activeServer = server;
+        break;
+      } catch (error) {
+        if (error instanceof ComfyUnreachableError && !listeners.signal?.aborted) {
+          comfyServerStatus[server] = 'offline';
+          tried.add(server);
+          continue;
+        }
+        throw error;
+      }
+    }
   } else {
     if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
-    images = (await generateImages(settings.apiKey, record, listeners.onpreview, listeners.onprogress)).map((image) => {
+    const novelAiRecord = (options.record ?? buildGeneration({ ...options, setup })) as GenerateRequest;
+    record = novelAiRecord;
+    images = (await generateImages(settings.apiKey, novelAiRecord, listeners.onpreview, listeners.onprogress)).map((image) => {
       const bytes = decodeBase64(image.image);
       return { bytes, extension: imageExtension(bytes), seed: image.seed };
     });
@@ -391,8 +481,9 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     // much slower than the rest. anything past two steps' time is taken as loading, the same as the bar does
     const stepMs = firstStepAt !== null && lastStep > 1 ? (lastStepAt - firstStepAt) / (lastStep - 1) : 0;
     const firstStepLoadingMs = firstStepAt !== null && stepMs > 0 ? Math.max(firstStepAt - samplingSince - 2 * stepMs, 0) : 0;
+    const ranModel = (isComfyRecord(record) ? recordModel(record) : null) ?? setup.model;
     recordGenerationTime(
-      timingModel(setup.model, setup.effort),
+      timingModel(ranModel, setup.effort, activeServer),
       workOf(record),
       (performance.now() - (runningSince ?? startedAt) - loadingMs - firstStepLoadingMs) / 1000,
     );

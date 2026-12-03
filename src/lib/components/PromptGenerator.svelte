@@ -16,7 +16,7 @@
   import SelectMenu from './SelectMenu.svelte';
   import BaseSidebar from './BaseSidebar.svelte';
   import ToggleButton from './ToggleButton.svelte';
-  import { animaModel, comfyReachable } from '$lib/comfy';
+  import { animaModel } from '$lib/comfy';
   import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
   import { deleteImageRows, selectedEntries, type SelectedEntry } from '$lib/db/images';
   import { clearSelection, currentSelection, selectedCount } from '$lib/state/gallerySelection.svelte';
@@ -34,7 +34,7 @@
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { comfyOptions, comfyUnavailable, handleUnreachable, reconcileComfySetup, refreshComfyOptions, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
   import { generationSettings, modelDefaults, prompt, setupFor, type GenerationSetup } from '$lib/state/generate.svelte';
   import { gallery, galleryQuery, history, refreshHistory } from '$lib/state/history.svelte';
   import { isBlacklisted, settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
@@ -204,6 +204,22 @@
   // the LoRAs, samplers and schedulers come from ComfyUI, which the sidebar only asks while it has an Anima model
   $effect(() => {
     if (visible && previewComfy) refreshComfyOptions();
+  });
+
+  $effect(() => {
+    const server = comfyOptions.server;
+    if (!server || !previewComfy) return;
+    void comfyOptions.models;
+    void comfyOptions.loras;
+    void comfyOptions.samplers;
+    void comfyOptions.schedulers;
+    untrack(() =>
+      reconcileComfySetup(previewSetup, comfyOptions, server, {
+        setModel: (model) => (previewSetup = setupFor(model)),
+        setLora: (lora) => (previewSetup = setupFor(previewSetup.model, lora)),
+        notify: visible,
+      }),
+    );
   });
 
   // saved as it changes, so the page comes back the same next launch
@@ -549,7 +565,7 @@
   // dropped at once and the popup says why
   async function skipUnreachableComfy(batch: Candidate[]) {
     const onComfy = batch.filter((candidate) => candidate.preview && runsOnComfy(candidate.preview));
-    if (!onComfy.length || (await comfyReachable(settings.comfyAddress))) return;
+    if (!onComfy.length || (await resolveActiveComfyServer())) return;
     comfyUnavailable.open = true;
     for (const candidate of onComfy) {
       candidate.preview!.failed = '⚠️ No preview';

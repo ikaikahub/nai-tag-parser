@@ -18,7 +18,7 @@
   import ImageSettings from '$lib/components/ImageSettings.svelte';
   import ModelBar from '$lib/components/ModelBar.svelte';
   import PromptPreview from '$lib/components/PromptPreview.svelte';
-  import { settings } from '$lib/state/settings.svelte';
+  import { comfyAddresses, settings } from '$lib/state/settings.svelte';
   import { comfyPasses, runGeneration, timingModel, type GenerationOptions } from '$lib/generation';
   import { registerMainPage } from '$lib/state/mainPage.svelte';
   import { estimateGenerationSeconds, formatSeconds, GenerationProgress } from '$lib/state/generationTimes.svelte';
@@ -27,8 +27,8 @@
   import { maxSamples, type Resolution } from '$lib/presets';
   import { generationSettings, prompt, resetModelSettings, setupFor, switchLora, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
-  import { animaModel, comfyReachable } from '$lib/comfy';
-  import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { animaModel } from '$lib/comfy';
+  import { comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
   import { fromStored, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
@@ -52,19 +52,23 @@
 
   // Anima models run on the user's own ComfyUI server, so there's no key or Anlas involved
   const comfy = $derived(!!animaModel(generationSettings.model));
-  const canGenerate = $derived(comfy ? !!settings.comfyAddress.trim() : cost !== null && !!settings.apiKey);
+  const canGenerate = $derived(comfy ? comfyAddresses().length > 0 : cost !== null && !!settings.apiKey);
 
   $effect(() => {
-    if (settings.comfyAddress.trim()) refreshComfyOptions();
+    if (comfyAddresses().length) refreshComfyOptions();
   });
 
   const estimatedSeconds = $derived(
-    estimateGenerationSeconds(timingModel(generationSettings.model, generationSettings.effort), {
-      steps: medium ? MEDIUM_PARAMS.steps : generationSettings.params.steps,
-      ...generationSettings.size,
-      samples: generationSettings.samples,
-      passes: comfy ? comfyPasses(generationSettings.params.scale) : 1,
-    }),
+    estimateGenerationSeconds(
+      timingModel(generationSettings.model, generationSettings.effort, comfyOptions.server),
+      {
+        steps: medium ? MEDIUM_PARAMS.steps : generationSettings.params.steps,
+        ...generationSettings.size,
+        samples: generationSettings.samples,
+        passes: comfy ? comfyPasses(generationSettings.params.scale) : 1,
+      },
+      comfy ? generationSettings.model : undefined,
+    ),
   );
 
   const estimate = $derived(estimatedSeconds === null ? '' : ` · ~${formatSeconds(estimatedSeconds)}`);
@@ -289,7 +293,7 @@
     // a NovelAI job taken back while it was waiting never starts
     if (signal.aborted) return removeJob(job);
     // an address that doesn't answer would otherwise leave the job waiting until the connection gives up
-    if (job.comfy && !(await comfyReachable(settings.comfyAddress))) {
+    if (job.comfy && !(await resolveActiveComfyServer())) {
       comfyUnavailable.open = true;
       return removeJob(job);
     }
@@ -450,7 +454,7 @@
               Generating{status ? ` · ${status}` : '…'}{jobs.length > 1 ? ` · +${jobs.length - 1} queued` : ''}
             </span>
           {:else if comfy}
-            {settings.comfyAddress.trim() ? `Generate · ComfyUI${estimate}` : 'No ComfyUI address set'}
+            {comfyAddresses().length ? `Generate · ComfyUI${estimate}` : 'No ComfyUI server set'}
           {:else if !settings.apiKey}
             No API key set
           {:else}

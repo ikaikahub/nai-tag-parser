@@ -22,44 +22,49 @@
 	} = $props();
 
 	// when a long list like Sampler is clipped on a single side of the trigger, expand it across the trigger
-	// so it can use the full viewport height
+	// so it can use the full viewport height, and keep it clamped inside the viewport as Floating UI repositions it
 	$effect(() => {
 		const element = ref;
 		const wrapper = element?.parentElement;
 		if (!element || !wrapper) return;
 
-		let positioned = false;
-		const expand = () => {
-			if (positioned || wrapper.style.transform.includes("-200%")) return;
+		let expanded = false;
+		const clamp = () => {
+			if (wrapper.style.transform.includes("-200%")) return;
 			const side = element.dataset.side;
 			if (side !== "top" && side !== "bottom") return;
-			positioned = true;
 
-			const viewport = element.querySelector<HTMLElement>("[data-select-viewport]");
-			const overflow = Math.max(
-				element.scrollHeight - element.clientHeight,
-				viewport ? viewport.scrollHeight - viewport.clientHeight : 0
-			);
-			if (overflow <= 1) return;
-
-			const maxHeight = window.innerHeight - VIEWPORT_PADDING * 2;
-			element.style.maxHeight = `${maxHeight}px`;
+			const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+			const maxHeight = viewportHeight - VIEWPORT_PADDING * 2;
+			if (!expanded) {
+				const viewport = element.querySelector<HTMLElement>("[data-select-viewport]");
+				const overflow = Math.max(
+					element.scrollHeight - element.clientHeight,
+					viewport ? viewport.scrollHeight - viewport.clientHeight : 0
+				);
+				if (overflow <= 1) return;
+				expanded = true;
+				element.style.maxHeight = `${maxHeight}px`;
+			}
 
 			const wrapperTop = wrapper.getBoundingClientRect().top;
-			const height = element.getBoundingClientRect().height;
-			if (side === "bottom") {
-				const clampedTop = Math.max(VIEWPORT_PADDING, window.innerHeight - VIEWPORT_PADDING - height);
-				if (wrapperTop > clampedTop) element.style.top = `${clampedTop - wrapperTop}px`;
-			} else {
-				const overflowBottom = wrapperTop + height - (window.innerHeight - VIEWPORT_PADDING);
-				if (overflowBottom > 0) element.style.top = `${Math.max(VIEWPORT_PADDING - wrapperTop, -overflowBottom)}px`;
-			}
+			const height = Math.min(element.offsetHeight || element.getBoundingClientRect().height, maxHeight);
+			const minTop = VIEWPORT_PADDING;
+			const maxTop = Math.max(VIEWPORT_PADDING, viewportHeight - VIEWPORT_PADDING - height);
+			const clampedTop = Math.min(Math.max(wrapperTop, minTop), maxTop);
+			const offset = Math.round(clampedTop - wrapperTop);
+			element.style.top = offset ? `${offset}px` : "";
 		};
 
-		expand();
-		const observer = new MutationObserver(expand);
-		observer.observe(wrapper, { attributes: true, attributeFilter: ["style"] });
-		return () => observer.disconnect();
+		clamp();
+		const styleObserver = new MutationObserver(clamp);
+		styleObserver.observe(wrapper, { attributes: true, attributeFilter: ["style"] });
+		const sizeObserver = new ResizeObserver(clamp);
+		sizeObserver.observe(element);
+		return () => {
+			styleObserver.disconnect();
+			sizeObserver.disconnect();
+		};
 	});
 </script>
 
