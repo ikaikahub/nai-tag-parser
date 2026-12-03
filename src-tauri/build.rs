@@ -12,9 +12,13 @@ fn copy_directml() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // OUT_DIR is target/<profile>/build/<crate>-<hash>/out
+    // OUT_DIR is under target/<profile>/build/... (hash folder depth varies across Cargo versions)
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let profile_dir = out_dir.ancestors().nth(3).expect("OUT_DIR is inside the target folder");
+    let profile_dir = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(|dir| dir.parent())
+        .expect("OUT_DIR is inside target/<profile>/build");
     let source = profile_dir.join("DirectML.dll");
     let destination = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("directml").join("DirectML.dll");
     println!("cargo:rerun-if-changed={}", source.display());

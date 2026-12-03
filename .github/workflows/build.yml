@@ -47,7 +47,7 @@ jobs:
         run: |
           items=()
           if [ "${{ github.event_name == 'push' || inputs.windows }}" = "true" ]; then items+=('{"platform":"windows-latest","name":"windows","bundles":"nsis"}'); fi
-          if [ "${{ github.event_name == 'push' || inputs.linux }}" = "true" ]; then items+=('{"platform":"ubuntu-22.04","name":"linux","bundles":"appimage,deb,rpm"}'); fi
+          if [ "${{ github.event_name == 'push' || inputs.linux }}" = "true" ]; then items+=('{"platform":"ubuntu-24.04","name":"linux","bundles":"appimage,deb,rpm"}'); fi
           echo "desktop=[$(IFS=,; echo "${items[*]}")]" >> "$GITHUB_OUTPUT"
 
   desktop:
