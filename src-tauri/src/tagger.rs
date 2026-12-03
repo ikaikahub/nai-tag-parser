@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
 use tauri::ipc::{Channel, Request, Response};
 use tauri::{AppHandle, Manager};
 
@@ -96,21 +98,41 @@ pub async fn tagger_delete_model(app: AppHandle, model: TaggerModel) -> Result<(
 
 // a file dropped on the window, which the webview only gets the path of
 #[tauri::command]
-pub fn tagger_read_file(path: String) -> Result<Response, String> {
-    Ok(Response::new(fs::read(path).map_err(|error| error.to_string())?))
+pub async fn tagger_read_file(path: String) -> Result<Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || fs::read(path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    Ok(Response::new(bytes))
 }
 
 // Danbooru turns away browser-like agents but lets a plain app name through, Gelbooru and Pixiv want a browser
 const APP_AGENT: &str = "BocchiTagger/1.0";
 const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(client) = HTTP_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(HTTP_CLIENT.get_or_init(|| client))
+}
+
 async fn get(url: &str, agent: &str, referer: Option<&str>) -> Result<reqwest::Response, String> {
-    let client = reqwest::Client::builder().user_agent(agent).build().map_err(|error| error.to_string())?;
-    let mut request = client.get(url);
+    let mut request = http_client()?.get(url).header(reqwest::header::USER_AGENT, agent);
     if let Some(referer) = referer {
         request = request.header("Referer", referer);
     }
     request.send().await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())
+}
+
+fn host_is(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
 }
 
 // the full image behind a Danbooru, Gelbooru or Pixiv post link, or a link straight to an image. Gelbooru's API
@@ -123,19 +145,19 @@ pub async fn tagger_fetch_url(url: String) -> Result<Response, String> {
     let segments: Vec<&str> = parsed.path_segments().map(|segments| segments.collect()).unwrap_or_default();
     let after = |segment: &str| segments.iter().position(|each| *each == segment).and_then(|index| segments.get(index + 1)).copied();
 
-    let (image_url, agent, referer) = if host.ends_with("donmai.us") {
+    let (image_url, agent, referer) = if host_is(host, "donmai.us") {
         let id = after("posts").ok_or("Not a Danbooru post link")?;
         let text = get(&format!("https://{host}/posts/{id}.json"), APP_AGENT, None).await?.text().await.map_err(|error| error.to_string())?;
         let post: serde_json::Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
         let file = post["file_url"].as_str().or(post["large_file_url"].as_str()).ok_or("Danbooru didn't give that post's image")?;
         (file.to_string(), APP_AGENT, None)
-    } else if host.ends_with("gelbooru.com") {
+    } else if host_is(host, "gelbooru.com") {
         let page = get(parsed.as_str(), BROWSER_AGENT, None).await?.text().await.map_err(|error| error.to_string())?;
         let marker = "<meta property=\"og:image\" content=\"";
         let start = page.find(marker).ok_or("Gelbooru's page has no image, the post may need a login")? + marker.len();
         let end = page[start..].find('"').ok_or("Gelbooru's page has no image")?;
         (page[start..start + end].to_string(), BROWSER_AGENT, Some("https://gelbooru.com/"))
-    } else if host.ends_with("pixiv.net") {
+    } else if host_is(host, "pixiv.net") {
         let id = after("artworks").ok_or("Not a Pixiv artwork link")?;
         let text = get(&format!("https://www.pixiv.net/ajax/illust/{id}"), BROWSER_AGENT, Some("https://www.pixiv.net/"))
             .await?

@@ -20,6 +20,7 @@
   const isAndroid = /Android/i.test(navigator.userAgent);
 
   let resizing: { x: number; width: number } | null = null;
+  let dragWidth = $state<number | null>(null);
 
   function startResize(e: PointerEvent & { currentTarget: HTMLElement }) {
     if (settings.sidebarCollapsed) return;
@@ -29,7 +30,13 @@
   }
 
   function resize(e: PointerEvent) {
-    if (resizing) settings.sidebarWidth = Math.min(Math.max(resizing.width + e.clientX - resizing.x, 240), 800);
+    if (resizing) dragWidth = Math.min(Math.max(resizing.width + e.clientX - resizing.x, 240), 800);
+  }
+
+  function endResize() {
+    resizing = null;
+    if (dragWidth !== null) settings.sidebarWidth = dragWidth;
+    dragWidth = null;
   }
 
   let dragHeight = $state<number | null>(null);
@@ -175,7 +182,7 @@
       'max-md:fixed max-md:inset-x-0 max-md:bottom-(--keyboard-inset,0px) max-md:z-40 max-md:gap-0 max-md:rounded-t-box',
       'max-md:border-t max-md:border-border max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))]',
     ]}
-    style:--w="{settings.sidebarWidth}px"
+    style:--w="{dragWidth ?? settings.sidebarWidth}px"
     transition:slide={{ axis: 'x', duration: ANIMATION_MS }}
   >
     <CollapseTab
@@ -218,7 +225,8 @@
     aria-orientation="vertical"
     onpointerdown={startResize}
     onpointermove={resize}
-    onpointerup={() => (resizing = null)}
+    onpointerup={endResize}
+    onpointercancel={endResize}
   ></div>
   <CollapseTab
     side="right"

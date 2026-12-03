@@ -51,24 +51,29 @@ export async function saveGeneration(
     );
     const generationId = generation.lastInsertId!;
 
-    const tagIds = await ensureTags(tags);
-    if (tagIds.length) {
-        const rows = tagIds.map((_, i) => `($1, $${i + 2})`).join(', ');
-        await db.execute(`INSERT INTO generation_tag (generation_id, tag_id) VALUES ${rows}`, [generationId, ...tagIds]);
-    }
+    try {
+        const tagIds = await ensureTags(tags);
+        if (tagIds.length) {
+            const rows = tagIds.map((_, i) => `($1, $${i + 2})`).join(', ');
+            await db.execute(`INSERT INTO generation_tag (generation_id, tag_id) VALUES ${rows}`, [generationId, ...tagIds]);
+        }
 
-    // in the order the images were given
-    const imageIds: number[] = [];
-    for (const image of images) {
-        const row = await db.execute('INSERT INTO images (relative_path, seed) VALUES ($1, $2)', [image.path, image.seed]);
-        await db.execute('INSERT INTO generation_image (generation_id, image_id) VALUES ($1, $2)', [
-            generationId,
-            row.lastInsertId!,
-        ]);
-        imageIds.push(row.lastInsertId!);
-    }
+        // in the order the images were given
+        const imageIds: number[] = [];
+        for (const image of images) {
+            const row = await db.execute('INSERT INTO images (relative_path, seed) VALUES ($1, $2)', [image.path, image.seed]);
+            await db.execute('INSERT INTO generation_image (generation_id, image_id) VALUES ($1, $2)', [
+                generationId,
+                row.lastInsertId!,
+            ]);
+            imageIds.push(row.lastInsertId!);
+        }
 
-    return { generationId, imageIds };
+        return { generationId, imageIds };
+    } catch (error) {
+        await db.execute('DELETE FROM generations WHERE id = $1', [generationId]).catch(() => {});
+        throw error;
+    }
 }
 
 export type SearchResult = {

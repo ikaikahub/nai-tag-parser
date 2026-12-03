@@ -112,6 +112,10 @@
     results = {};
   }
 
+  $effect(() => () => {
+    if (preview) URL.revokeObjectURL(preview);
+  });
+
   // a new image, model or comparison runs every model showing that hasn't tagged this image yet, one at a time
   $effect(() => {
     const current = image;
@@ -264,7 +268,7 @@
     {/snippet}
   </BaseSidebar>
 
-  <section class="flex min-w-0 flex-1 flex-col overflow-y-auto px-3 pb-3 max-md:pb-15">
+  <section class="isolate flex min-w-0 flex-1 flex-col overflow-y-auto px-3 pb-3 max-md:pb-15">
     <!-- which model, how sure a tag has to be, and which kinds show, like the gallery's toolbar -->
     <div class="sticky top-0 z-10 -mx-3 mb-3 flex flex-wrap items-center gap-1 bg-background px-3 py-3 md:pl-8">
       <Popover.Root>

@@ -11,7 +11,8 @@ use std::io::Write;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_http::reqwest;
@@ -73,6 +74,19 @@ pub struct DownloadProgress {
     pub total: Option<u64>,
 }
 
+static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn download_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(client) = DOWNLOAD_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(DOWNLOAD_CLIENT.get_or_init(|| client))
+}
+
 // a model file saved under another name until it's complete, so a cancelled download never looks finished. the
 // report is about once a megabyte and once at the end, every chunk would be thousands of messages
 pub async fn download_file(url: &str, path: &Path, mut report: impl FnMut(u64, Option<u64>)) -> Result<(), String> {
@@ -81,24 +95,37 @@ pub async fn download_file(url: &str, path: &Path, mut report: impl FnMut(u64, O
     let partial_path = path.with_file_name(partial_name);
     fs::create_dir_all(path.parent().expect("model path has a folder")).map_err(|error| error.to_string())?;
 
-    let mut response = reqwest::get(url).await.and_then(|response| response.error_for_status()).map_err(|error| error.to_string())?;
-    let total = response.content_length();
-    let mut output = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
-    let mut downloaded = 0;
-    let mut last_reported = 0;
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        output.write_all(&chunk).map_err(|error| error.to_string())?;
-        downloaded += chunk.len() as u64;
-        if downloaded - last_reported >= 1 << 20 {
-            last_reported = downloaded;
-            report(downloaded, total);
+    let result: Result<u64, String> = async {
+        let mut response = download_client()?
+            .get(url)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .map_err(|error| error.to_string())?;
+        let total = response.content_length();
+        let mut output = fs::File::create(&partial_path).map_err(|error| error.to_string())?;
+        let mut downloaded = 0;
+        let mut last_reported = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            output.write_all(&chunk).map_err(|error| error.to_string())?;
+            downloaded += chunk.len() as u64;
+            if downloaded - last_reported >= 1 << 20 {
+                last_reported = downloaded;
+                report(downloaded, total);
+            }
         }
+        output.flush().map_err(|error| error.to_string())?;
+        drop(output);
+        fs::rename(&partial_path, path).map_err(|error| error.to_string())?;
+        report(downloaded, total);
+        Ok(downloaded)
     }
-    output.flush().map_err(|error| error.to_string())?;
-    drop(output);
-    fs::rename(&partial_path, path).map_err(|error| error.to_string())?;
-    report(downloaded, total);
-    Ok(())
+    .await;
+
+    if result.is_err() {
+        let _ = fs::remove_file(&partial_path);
+    }
+    result.map(|_| ())
 }
 
 #[tauri::command]
@@ -220,7 +247,8 @@ fn generate(
             let Some(index) = logits_index[sequence] else { continue };
             let token = samplers[sequence].sample(&context, index);
             outputs[sequence].extend(vocab.token_to_piece(token, false, None));
-            let stopped = outputs[sequence].windows(STOP_TEXT.len()).any(|window| window == STOP_TEXT.as_bytes());
+            let tail_start = outputs[sequence].len().saturating_sub(STOP_TEXT.len() + 32);
+            let stopped = outputs[sequence][tail_start..].windows(STOP_TEXT.len()).any(|window| window == STOP_TEXT.as_bytes());
             if vocab.is_eog(token) || stopped {
                 logits_index[sequence] = None;
                 continue;

@@ -173,15 +173,19 @@ export async function tagCategories(tags: readonly string[]): Promise<Map<string
       const res = await fetch(url);
       if (!res.ok) throw new Error(`danbooru tags ${res.status}`);
       const found = new Map(((await res.json()) as { name: string; category: number }[]).map((tag) => [tagKey(tag.name), danbooruCategory(tag.category)]));
-      for (const key of batch) {
+      const params: unknown[] = [];
+      const rowsSql = batch.map((key) => {
         const category = found.get(key) ?? 'tag';
         categories.set(key, category);
         memoryCache.set(cacheKey(key), category);
-        db.execute('INSERT OR REPLACE INTO suggestion_cache (key, value_json, fetched_at) VALUES ($1, $2, $3)', [
-          cacheKey(key),
-          JSON.stringify(category),
-          now,
-        ]).catch((error) => console.warn('[tag-categories] cache write failed', error));
+        const base = params.length;
+        params.push(cacheKey(key), JSON.stringify(category), now);
+        return `($${base + 1}, $${base + 2}, $${base + 3})`;
+      });
+      if (rowsSql.length) {
+        db.execute(`INSERT OR REPLACE INTO suggestion_cache (key, value_json, fetched_at) VALUES ${rowsSql.join(', ')}`, params).catch(
+          (error) => console.warn('[tag-categories] cache write failed', error),
+        );
       }
     } catch (error) {
       console.warn('[tag-categories] Danbooru failed, treating the rest as general', error);

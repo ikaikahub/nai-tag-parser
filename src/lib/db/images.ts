@@ -88,21 +88,30 @@ const PROMPT_SET = `(SELECT group_concat(tag_id, ',') FROM (
     SELECT gt.tag_id FROM generation_tag gt WHERE gt.generation_id = g.id ORDER BY gt.tag_id))`;
 
 // ties go newest first, and images of the same prompt stay next to each other so merging can put them in one row
-export function listImages(filter: ImageFilter, sort: GallerySort, descending: boolean, offset: number, limit: number) {
+export function listImages(
+    filter: ImageFilter,
+    sort: GallerySort,
+    descending: boolean,
+    offset: number,
+    limit: number,
+    includePromptCount = true,
+) {
     const direction = descending ? 'DESC' : 'ASC';
     const bySettings = sort === 'settings';
+    const withCounts = includePromptCount || sort === 'prompts';
+    const order = `${SORT_COLUMNS[sort].map((column) => `${column} ${direction}`).join(', ')}${withCounts ? ', prompt_set' : ''}, id DESC`;
     return db.select<ImageRow[]>(
-        `SELECT *, COUNT(*) OVER (PARTITION BY prompt_set) AS prompt_count FROM (
+        `SELECT *${withCounts ? ', COUNT(*) OVER (PARTITION BY prompt_set) AS prompt_count' : ''} FROM (
              SELECT i.id, gi.generation_id, i.relative_path, i.seed, i.favourite, g.width, g.height, g.prompt_text,
                     COALESCE(g.group_id, g.id) AS entry_id, g.created_at, g.parameters_json,
                     (SELECT COUNT(*) FROM generation_tag gt WHERE gt.generation_id = g.id) AS tag_count,
                     pc.id AS candidate_id, pc.tags_json AS candidate_tags, pc.text AS candidate_text,
-                    ${PROMPT_SET} AS prompt_set,
+                    ${withCounts ? `${PROMPT_SET} AS prompt_set` : '1 AS prompt_count'},
                     ${bySettings ? MODEL_NAME : 'NULL'} AS model_name,
                     ${bySettings ? STEPS : 'NULL'} AS steps
              ${FILTERED_IMAGES}
          )
-         ORDER BY ${SORT_COLUMNS[sort].map((column) => `${column} ${direction}`).join(', ')}, prompt_set, id DESC
+         ORDER BY ${order}
          LIMIT $6 OFFSET $7`,
         [...filterParams(filter), limit, offset],
     );

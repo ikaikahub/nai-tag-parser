@@ -91,9 +91,14 @@ export async function reloadHistory() {
     historySelection.entryId = history.items[0]?.id ?? null;
 }
 
+export const galleryDirty = $state({ value: false });
+
 export async function addNewestHistory() {
     const [entry] = await fetchHistory(0, 1);
-    if (entry && entry.id !== history.items[0]?.id) history.items.unshift(entry);
+    if (entry && entry.id !== history.items[0]?.id) {
+        history.items.unshift(entry);
+        galleryDirty.value = true;
+    }
 }
 
 // picks up a group that got another image, wherever it sits in the loaded list
@@ -145,7 +150,18 @@ export function galleryQuery(): ImageFilter {
 }
 
 export const gallery = pagedFeed(async (offset, limit) =>
-    Promise.all((await listImages(galleryQuery(), galleryView.sortBy, galleryView.sortDescending, offset, limit)).map(withSrc)),
+    Promise.all(
+        (
+            await listImages(
+                galleryQuery(),
+                galleryView.sortBy,
+                galleryView.sortDescending,
+                offset,
+                limit,
+                galleryView.rows || galleryView.sortBy === 'prompts',
+            )
+        ).map(withSrc),
+    ),
 );
 
 export async function deleteImages(selection: ImageSelection) {

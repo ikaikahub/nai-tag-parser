@@ -188,9 +188,11 @@
     {src}
     alt=""
     draggable="false"
+    loading="lazy"
+    decoding="async"
     width={size.width}
     height={size.height}
-    class="max-w-none [grid-area:1/1]"
+    class={['max-w-none [grid-area:1/1]', zoomed && 'will-change-transform']}
     style:width="{fittedWidth}px"
     style:height="{fittedHeight}px"
     style:transform="translate({x}px, {y}px) scale({scale})"

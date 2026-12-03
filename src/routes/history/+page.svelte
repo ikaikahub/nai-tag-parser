@@ -16,7 +16,7 @@
   import { deleteImageRows, selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
   import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
-  import { deleteImages, gallery, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
+  import { deleteImages, gallery, galleryDirty, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
   import ImageViewer from '$lib/components/ImageViewer.svelte';
   import { copyImage, saveImage } from '$lib/images';
@@ -39,19 +39,36 @@
   const images = gallery.feed;
   const visible = $derived(page.route.id === '/history');
 
-  // every image, newest first, reloaded each time the tab shows so new generations are there. a search or the
-  // favourites filter reloads it a moment after it changes
+  // reloads only when filters/sort change, or on first visit / when a new generation arrived while away
+  let filtersInitial = true;
   $effect(() => {
-    if (!visible) return;
     void galleryFilter.include;
     void galleryFilter.exclude;
     void galleryFilter.favourites;
     void galleryView.sortBy;
     void galleryView.sortDescending;
+    if (filtersInitial) {
+      filtersInitial = false;
+      return;
+    }
     // a selection made under other filters would pick different images
     untrack(clearSelection);
-    const timer = setTimeout(gallery.reload, SEARCH_DELAY_MS);
+    const timer = setTimeout(() => {
+      galleryDirty.value = false;
+      gallery.reload();
+    }, SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!visible) return;
+    if (!images.items.length && !images.loading && !images.done) {
+      galleryDirty.value = false;
+      untrack(gallery.reload);
+    } else if (galleryDirty.value) {
+      galleryDirty.value = false;
+      untrack(gallery.refresh);
+    }
   });
 
   // an unfavourited image keeps its card until the list reloads, so a misclick can be undone right there
@@ -139,13 +156,37 @@
     ...(image.src ? [{ label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }] : []),
   ];
 
+  const candidateTagCache = new WeakMap<GalleryItem, CandidateTag[]>();
+  function parsedCandidateTags(image: GalleryItem) {
+    let parsed = candidateTagCache.get(image);
+    if (!parsed) {
+      parsed = JSON.parse(image.candidate_tags!) as CandidateTag[];
+      candidateTagCache.set(image, parsed);
+    }
+    return parsed;
+  }
+
+  const settingsCache = new WeakMap<GalleryItem, string>();
+  function formattedSettings(image: GalleryItem) {
+    let label = settingsCache.get(image);
+    if (label === undefined) {
+      label = recordSettings(JSON.parse(image.parameters_json), image.seed);
+      settingsCache.set(image, label);
+    }
+    return label;
+  }
+
   // Danbooru's categories for the tags of entries that aren't TIPO candidates, looked up as pages load, so they're
   // coloured the same way
   const tagCategoryMap = new SvelteMap<string, TagCategory>();
+  const scannedTagItems = new WeakSet<GalleryItem>();
   $effect(() => {
     const unknown = images.items
-      .filter((item) => item.candidate_tags === null)
-      .flatMap((item) => promptTags(item))
+      .filter((item) => item.candidate_tags === null && !scannedTagItems.has(item))
+      .flatMap((item) => {
+        scannedTagItems.add(item);
+        return promptTags(item);
+      })
       .map((tag) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim())
       .filter((tag) => tag && !untrack(() => tagCategoryMap.has(tagKey(tag))));
     if (!unknown.length) return;
@@ -326,7 +367,7 @@
   {#snippet tags()}
     {#if image.candidate_tags !== null}
       <CandidateTags
-        tags={JSON.parse(image.candidate_tags) as CandidateTag[]}
+        tags={parsedCandidateTags(image)}
         text={image.candidate_text}
         appended={image.prompt_text !== image.candidate_text}
       />
@@ -370,7 +411,7 @@
       {placeholder}
       src={image.src || null}
       date={new Date(image.created_at)}
-      settings={recordSettings(JSON.parse(image.parameters_json), image.seed)}
+      settings={formattedSettings(image)}
       favourite={image.favourite}
       onfavourite={() => toggle(image)}
       {reordered}
@@ -509,7 +550,14 @@
           </div>
         {/if}
         <!-- shows the view it switches to -->
-        <Button variant="outline" size="sm" onclick={() => (galleryView.rows = !galleryView.rows)}>
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => {
+            galleryView.rows = !galleryView.rows;
+            if (galleryView.rows) gallery.refresh();
+          }}
+        >
           {galleryView.rows ? '▦ Cards' : '☰ Rows'}
         </Button>
       </div>

@@ -43,8 +43,10 @@ export const settings = await persisted('settings.json', {
   },
 });
 
+const blacklistKeys = $derived(new Set(settings.promptBlacklist.map(tagKey)));
+
 // tags left out of new TIPO candidates and struck out of the ones already made
-export const isBlacklisted = (value: string) => settings.promptBlacklist.some((tag) => tagKey(tag) === tagKey(value));
+export const isBlacklisted = (value: string) => blacklistKeys.has(tagKey(value));
 
 export function toggleBlacklist(value: string) {
   settings.promptBlacklist = isBlacklisted(value)

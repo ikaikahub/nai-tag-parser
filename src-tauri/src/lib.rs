@@ -2,27 +2,10 @@ mod storage;
 mod tagger;
 mod tipo;
 
-use tauri_plugin_sql::{Builder, Migration, MigrationKind};
-
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+use tauri_plugin_sql::{Migration, MigrationKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let test_migrations = vec![
-        // Define your migrations here
-        Migration {
-            version: 1,
-            description: "create_initial_tables",
-            sql: "CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT);
-                CREATE TABLE test (id INTEGER PRIMARY KEY, test TEXT);",
-            kind: MigrationKind::Up,
-        },
-    ];
-
     let nai_ats_migrations = vec![Migration {
         version: 1,
         description: "create_initial_tables",
@@ -498,6 +481,13 @@ pub fn run() {
         sql: "-- the gallery image that stands for a candidate, a no-image entry until its preview replaces it
                 ALTER TABLE prompt_candidates ADD COLUMN image_id INTEGER NULL;",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 12,
+        description: "gallery_indexes",
+        sql: "CREATE INDEX IF NOT EXISTS generation_image_by_image ON generation_image (image_id);
+              CREATE INDEX IF NOT EXISTS prompt_candidates_by_image ON prompt_candidates (image_id);",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init());
@@ -525,7 +515,6 @@ pub fn run() {
         .manage(tipo::TipoState::default())
         .manage(tipo::TipoCancel::default())
         .invoke_handler(tauri::generate_handler![
-            greet,
             storage::storage_usage,
             storage::delete_database,
             storage::restart_app,
