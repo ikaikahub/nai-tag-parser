@@ -13,6 +13,7 @@
     completes = true,
     singleTag = false,
     overlays,
+    onoverlayfill,
   }: {
     value: string;
     selection: { start: number; end: number };
@@ -23,6 +24,7 @@
     singleTag?: boolean;
     // typing a /o line with one of these names fills its tags in underneath
     overlays?: readonly { readonly name: string; readonly body: string }[];
+    onoverlayfill?: (text: string) => string;
   } = $props();
 
   // what the box held before the edit being handled, set from outside edits too
@@ -39,7 +41,18 @@
     if (!overlays || inputType.startsWith('history')) return;
     const caret = textarea.selectionStart;
     const change = overlayFill(previous, textarea.value, caret, overlays);
-    if (change) replaceText(change.start, change.end, change.insert, caret);
+    if (!change) return;
+    replaceText(change.start, change.end, change.insert, caret);
+    if (!onoverlayfill) return;
+    const current = textarea.value;
+    const updated = onoverlayfill(current);
+    if (updated === current) return;
+    let suffix = 0;
+    while (suffix < current.length && suffix < updated.length && current[current.length - 1 - suffix] === updated[updated.length - 1 - suffix]) {
+      suffix++;
+    }
+    const nextCaret = caret >= current.length - suffix ? caret + updated.length - current.length : updated.length - suffix;
+    replaceText(0, current.length, updated, nextCaret);
   }
 
   // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons

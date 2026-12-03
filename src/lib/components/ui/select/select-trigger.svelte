@@ -3,14 +3,23 @@
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import { cn, type WithoutChild } from "$lib/utils.js";
 
+	const ARROW_ROTATION = {
+		bottom: "",
+		top: "rotate-180",
+		right: "-rotate-90",
+		left: "rotate-90",
+	} as const;
+
 	let {
 		ref = $bindable(null),
 		class: className,
 		children,
 		size = "default",
+		side = "bottom",
 		...restProps
 	}: WithoutChild<SelectPrimitive.TriggerProps> & {
 		size?: "sm" | "default";
+		side?: keyof typeof ARROW_ROTATION;
 	} = $props();
 </script>
 
@@ -25,5 +34,5 @@
 	{...restProps}
 >
 	{@render children?.()}
-	<ChevronDownIcon class="text-muted-foreground size-4 pointer-events-none" />
+	<ChevronDownIcon class={cn("text-muted-foreground size-4 pointer-events-none", ARROW_ROTATION[side])} />
 </SelectPrimitive.Trigger>

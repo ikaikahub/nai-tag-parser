@@ -146,7 +146,7 @@
       {#if pending}
         <div class="grid size-full place-items-center overflow-hidden">
           {#if image.src}
-            <img src={image.src} alt="" draggable="false" class={['size-full object-contain', settings.blurStreamed && 'blur-lg']} />
+            <img src={image.src} alt="" draggable="false" decoding="async" class={['size-full object-contain', settings.blurStreamed && 'blur-lg']} />
           {:else}
             <Spinner class="size-6" />
           {/if}

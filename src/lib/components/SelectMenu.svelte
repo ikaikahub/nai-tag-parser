@@ -8,6 +8,7 @@
     class: triggerClass,
     minimal = false,
     disabled = false,
+    side = 'bottom',
     title,
     onchange,
     onopen,
@@ -20,6 +21,7 @@
     // just the text and an arrow, for small pickers next to something else
     minimal?: boolean;
     disabled?: boolean;
+    side?: 'top' | 'right' | 'bottom' | 'left';
     title?: string;
     onchange?: (value: T) => void;
     // for lists worth reloading each time they're looked at
@@ -40,6 +42,7 @@
 <Select.Root type="single" value={String(value)} onValueChange={pick} onOpenChange={(open) => open && onopen?.()} {disabled}>
   <Select.Trigger
     size="sm"
+    {side}
     class={[
       'min-w-0',
       minimal && 'h-auto data-[size=sm]:h-auto gap-1 border-0 bg-transparent px-1.5 py-1 text-xs shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted',
@@ -49,7 +52,7 @@
   >
     <span class="truncate">{current?.label ?? ''}</span>
   </Select.Trigger>
-  <Select.Content>
+  <Select.Content {side}>
     {#each options as option, index (option.value)}
       {#if option.group && option.group !== options[index - 1]?.group}
         <Select.Label>{option.group}</Select.Label>

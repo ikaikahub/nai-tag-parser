@@ -1,10 +1,9 @@
 <script lang="ts" module>
-  // a way of using a generation, a button on a card and a menu item on a row
+  // a way of using a generation, in the context menu on a card and a menu item on a row
   export type GenerationAction = {
     readonly label: string;
     readonly title?: string;
     readonly disabled?: boolean;
-    // drawn as a plain ghost button on a card
     readonly quiet?: boolean;
     readonly onclick: () => void;
   };
@@ -12,7 +11,6 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import ImageIcons from './ImageIcons.svelte';
   import ImageMenu from './ImageMenu.svelte';
@@ -26,7 +24,7 @@
     onfavourite,
     placeholder,
     tags,
-    actions,
+    onpreview,
     onopen,
     menu,
     selected = false,
@@ -45,13 +43,13 @@
     // shown in place of the image while there's none
     placeholder?: Snippet;
     tags: Snippet;
-    actions: readonly GenerationAction[];
+    onpreview?: () => void;
     // clicking the image opens it in a viewer, or picks it while picking
     onopen?: (event: MouseEvent) => void;
+    // the right click menu on the card
+    menu?: readonly GenerationAction[];
     // picking entries, with the circle, Ctrl or Shift click, or a long press on phones
     selected?: boolean;
-    // the right click menu on the image
-    menu?: readonly GenerationAction[];
     selecting?: boolean;
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
@@ -59,6 +57,8 @@
     oncopy?: () => Promise<void>;
     ondelete?: () => void;
   } = $props();
+
+  let expanded = $state(false);
 </script>
 
 <!-- the selection circle shows on hover, and on every entry while something is selected -->
@@ -78,36 +78,70 @@
   {/if}
 {/snippet}
 
-<div class={['flex min-w-0 flex-col gap-2 rounded-lg bg-card p-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', selected && 'ring-2 ring-primary']} {@attach longPress(() => onlongpress?.())}>
-  {#if size}
-    <div class="group relative grid w-full place-items-center overflow-hidden rounded-lg bg-muted" style:aspect-ratio="{size.width} / {size.height}">
-      <ImageMenu actions={menu} mouseOnly>
-      {#if src && onopen}
-        <button class={['size-full', selecting ? 'cursor-pointer' : 'cursor-zoom-in']} title={selecting ? (selected ? 'Deselect' : 'Select') : 'Open'} onclick={onopen}>
-          <img {src} alt="" draggable="false" loading="lazy" class="size-full object-cover" />
-        </button>
-      {:else if src}
-        <img {src} alt="" draggable="false" loading="lazy" class="size-full object-cover" />
-      {:else if placeholder}
-        {@render placeholder()}
-      {:else}
-        <span class="text-sm opacity-60">No image</span>
-      {/if}
-      </ImageMenu>
-      <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {oncopy} {ondelete} />
-      {@render selectCircle()}
+<ImageMenu actions={menu} mouseOnly>
+  <div
+    class={[
+      'flex min-w-0 flex-col pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]',
+      selected && 'ring-2 ring-primary ring-offset-1 ring-offset-background',
+    ]}
+    {@attach longPress(() => onlongpress?.())}
+  >
+    {#if size}
+      <div class="group relative w-full overflow-hidden">
+        {#if src && onopen}
+          <button
+            class={['block w-full', selecting ? 'cursor-pointer' : 'cursor-zoom-in']}
+            title={selecting ? (selected ? 'Deselect' : 'Select') : 'Open'}
+            onclick={onopen}
+          >
+            <img {src} alt="" width={size.width} height={size.height} draggable="false" loading="lazy" class="block h-auto w-full" />
+          </button>
+        {:else if src}
+          <img {src} alt="" width={size.width} height={size.height} draggable="false" loading="lazy" class="block h-auto w-full" />
+        {:else}
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div
+            class={[
+              'relative grid min-h-28 w-full place-items-center bg-muted/40 py-6',
+              (selecting || onopen) && 'cursor-pointer',
+            ]}
+            onclick={(e) => (selecting ? onopen?.(e) : (expanded = !expanded))}
+          >
+            {#if placeholder}
+              {@render placeholder()}
+            {:else}
+              <span class="text-sm opacity-60">No image</span>
+            {/if}
+          </div>
+        {/if}
+        <ImageIcons favourite={favourite ?? undefined} {onfavourite} {ondownload} {oncopy} {ondelete} />
+        {@render selectCircle()}
+      </div>
+    {/if}
+
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      class={[
+        'cursor-pointer px-1 py-1 text-xs leading-5 break-words whitespace-pre-wrap text-foreground/90',
+        expanded ? 'max-h-48 overflow-y-auto' : 'line-clamp-2',
+      ]}
+      title={expanded ? 'Click to collapse' : 'Click to expand'}
+      onclick={(e) => !(e.target as HTMLElement).closest('button, a') && (expanded = !expanded)}
+    >
+      {@render tags()}
     </div>
-  {/if}
-  <!-- phones hide the native scrollbar until it scrolls, this one shows whenever there's more. the viewport fills
-       its root, so the height limit goes on the viewport -->
-  <ScrollArea type="auto" class="pr-3 text-sm leading-6 break-words whitespace-pre-wrap [&>[data-slot=scroll-area-viewport]]:max-h-24">
-    {@render tags()}
-  </ScrollArea>
-  <div class="mt-auto flex flex-wrap gap-1">
-    {#each actions as action (action.label)}
-      <Button variant={action.quiet ? 'ghost' : 'outline'} size="xs" title={action.title} disabled={action.disabled} onclick={action.onclick}>
-        {action.label}
-      </Button>
-    {/each}
+    {#if !src && onpreview}
+      <div class="px-1 pb-1">
+        <Button
+          variant="outline"
+          size="xs"
+          class="h-5 px-1.5 text-[11px]"
+          title="Uses the preview settings showing now"
+          onclick={onpreview}
+        >
+          Gen. preview
+        </Button>
+      </div>
+    {/if}
   </div>
-</div>
+</ImageMenu>

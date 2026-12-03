@@ -5,6 +5,7 @@
   import * as Popover from '$lib/components/ui/popover/index.js';
   import ToggleButton from '$lib/components/ToggleButton.svelte';
   import { Input } from '$lib/components/ui/input/index.js';
+  import { Slider } from '$lib/components/ui/slider/index.js';
   import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
   import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { page } from '$app/state';
@@ -12,8 +13,8 @@
   import GenerationRow, { TABLE_COLUMNS } from '$lib/components/GenerationRow.svelte';
   import PromptText from '$lib/components/PromptText.svelte';
   import { getGenerationDetails } from '$lib/db/generations';
-  import { selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
-  import { recordSettings, restoreGenerationSettings } from '$lib/generation';
+  import { deleteImageRows, selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
+  import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { deleteImages, gallery, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
@@ -27,7 +28,12 @@
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import { SvelteMap } from 'svelte/reactivity';
   import { usePrompt } from '$lib/state/mainPage.svelte';
-  import { candidateActions, previewProgress, type CandidateTag } from '$lib/state/promptGenerator.svelte';
+  import { candidateActions, previewProgress, promptPage, type CandidateTag } from '$lib/state/promptGenerator.svelte';
+  import { GenerationProgress } from '$lib/state/generationTimes.svelte';
+  import { generationSettings, setupFor } from '$lib/state/generate.svelte';
+  import { animaModel, comfyReachable } from '$lib/comfy';
+  import { comfyUnavailable, handleUnreachable } from '$lib/state/comfy.svelte';
+  import { settings } from '$lib/state/settings.svelte';
 
   const SEARCH_DELAY_MS = 200;
   const images = gallery.feed;
@@ -62,12 +68,48 @@
   }
 
   // ticks while previews run, for their progress
+  const localPreviewProgress = new SvelteMap<number, GenerationProgress>();
+  let previewError = $state('');
   let now = $state(performance.now());
   $effect(() => {
-    if (!previewProgress.size) return;
+    if (!previewProgress.size && !localPreviewProgress.size) return;
     const timer = setInterval(() => (now = performance.now()), 100);
     return () => clearInterval(timer);
   });
+
+  const progressFor = (image: GalleryItem) =>
+    (image.candidate_id !== null ? previewProgress.get(image.candidate_id) : undefined) ?? localPreviewProgress.get(image.id);
+
+  async function generateItemPreview(image: GalleryItem) {
+    if (image.candidate_id !== null) {
+      candidateActions.generatePreview?.(image.candidate_id);
+      return;
+    }
+    if (localPreviewProgress.has(image.id)) return;
+    const setup = promptPage.previewSetup ?? setupFor(generationSettings.model);
+    const size = promptPage.previewSize ?? { ...generationSettings.size };
+    if (animaModel(setup.model) && !(await comfyReachable(settings.comfyAddress))) {
+      comfyUnavailable.open = true;
+      return;
+    }
+    const progress = new GenerationProgress(estimateSetupSeconds(setup, size, 1), setup.params.steps);
+    progress.start(performance.now());
+    localPreviewProgress.set(image.id, progress);
+    previewError = '';
+    try {
+      const result = await runGeneration(
+        { onstage: progress.onstage, onprogress: progress.onprogress },
+        { promptText: image.prompt_text, size, samples: 1, setup },
+      );
+      if (image.favourite && result.images[0]) await setFavourite(result.images[0].id, true);
+      await deleteImageRows([image.id]);
+      await Promise.all([gallery.refresh(), refreshHistory()]);
+    } catch (error) {
+      if (!handleUnreachable(error)) previewError = `Preview failed: ${error instanceof Error ? error.message : error}`;
+    } finally {
+      localPreviewProgress.delete(image.id);
+    }
+  }
 
   const download = (image: GalleryItem) => saveImage(image.relative_path, image.relative_path.split('/').pop() ?? 'image.png');
 
@@ -81,10 +123,10 @@
     }, 1500);
   }
 
-  // the ways of using an image, as its buttons or its Use menu
+  // the ways of using an image, as its buttons or context menu
   const actionsFor = (image: GalleryItem) => [
-    ...(!image.src && image.candidate_id !== null && !previewProgress.has(image.candidate_id)
-      ? [{ label: '🖼️ Generate preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => candidateActions.generatePreview?.(image.candidate_id!) }]
+    ...(!image.src && !progressFor(image)
+      ? [{ label: '🖼️ Gen. preview', title: 'Uses the preview settings showing now', quiet: true, onclick: () => generateItemPreview(image) }]
       : []),
     { label: copiedId === image.id ? '✅ Copied' : '📋 Copy', quiet: true, onclick: () => copy(image) },
     { label: 'Text', title: 'Replaces the prompt, Ctrl+Z brings the old one back', onclick: () => use(image, 'text') },
@@ -92,8 +134,10 @@
     { label: 'Text + settings + seed', onclick: () => use(image, 'seed') },
   ];
 
-  const menuFor = (image: GalleryItem) =>
-    image.src ? [...actionsFor(image), { label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }] : undefined;
+  const menuFor = (image: GalleryItem) => [
+    ...actionsFor(image),
+    ...(image.src ? [{ label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }] : []),
+  ];
 
   // Danbooru's categories for the tags of entries that aren't TIPO candidates, looked up as pages load, so they're
   // coloured the same way
@@ -239,6 +283,31 @@
 
   const filtered = $derived(!!galleryFilter.include.trim() || !!galleryFilter.exclude.trim());
 
+  let gridWidth = $state(0);
+  const autoColumns = (width: number) => Math.max(1, Math.min(6, Math.round(width / 260)));
+  const effectiveColumns = $derived(galleryView.columns ?? autoColumns(gridWidth || 960));
+
+  $effect(() => {
+    if (galleryView.columns === null && gridWidth > 0) galleryView.columns = autoColumns(gridWidth);
+  });
+
+  // shortest-column-first masonry so newest entries stay near the top and infinite scroll never reshuffles earlier cards
+  const masonryColumns = $derived.by(() => {
+    const columns: (typeof rows)[number][][] = Array.from({ length: effectiveColumns }, () => []);
+    const heights = new Array<number>(effectiveColumns).fill(0);
+    for (const row of rows) {
+      let shortest = 0;
+      for (let index = 1; index < effectiveColumns; index++) {
+        if (heights[index] < heights[shortest]) shortest = index;
+      }
+      columns[shortest].push(row);
+      const first = row[0].item;
+      const aspectHeight = first.src && first.width && first.height ? first.height / first.width : 0.45;
+      heights[shortest] += aspectHeight + 0.12;
+    }
+    return columns;
+  });
+
   // the active sort's direction, after its label
   const sortArrow = (column: GallerySort) => (galleryView.sortBy === column ? (galleryView.sortDescending ? ' ↓' : ' ↑') : '');
 
@@ -265,8 +334,8 @@
       <PromptText text={image.prompt_text} categories={tagCategoryMap} />
     {/if}
   {/snippet}
-  {@const progress = image.candidate_id !== null ? previewProgress.get(image.candidate_id) : undefined}
-  <!-- a TIPO candidate's preview being made shows its progress where the image will be -->
+  {@const progress = progressFor(image)}
+  <!-- a preview being made shows its progress where the image will be -->
   {#snippet placeholder()}
     {#if progress}
       {@const status = progress.status(now)}
@@ -333,7 +402,7 @@
       favourite={image.favourite}
       onfavourite={() => toggle(image)}
       {tags}
-      {actions}
+      onpreview={!image.src && !progress ? () => generateItemPreview(image) : undefined}
     />
   {/if}
 {/snippet}
@@ -345,11 +414,11 @@
   <div class="relative min-w-0 flex-1">
     <section
       bind:this={list}
-      class="h-full overflow-y-auto px-3 pb-3 max-md:pb-15"
+      class={['isolate h-full overflow-y-auto pb-3 max-md:pb-15', galleryView.rows ? 'px-3' : 'px-1.5']}
       onscroll={(e) => (scrolledAway = e.currentTarget.scrollTop > e.currentTarget.clientHeight / 2)}
     >
       <!-- the selection bar and the toolbar stay at the top while the list scrolls, the table's header goes under them -->
-      <div bind:clientHeight={stickyHeight} class="sticky top-0 z-20 -mx-3 mb-3 bg-background">
+      <div bind:clientHeight={stickyHeight} class={['sticky top-0 z-20 mb-2 border-b border-border/60 bg-background/85 backdrop-blur-md', galleryView.rows ? '-mx-3' : '-mx-1.5']}>
       {#if selecting}
         <!-- what can be done with the picked images -->
         <div class="flex items-center gap-2 border-b bg-card px-3 py-2">
@@ -376,7 +445,7 @@
       {/if}
     <!-- the list's filters, sort and view, the first two open as small panels -->
     <!-- the left padding clears the sidebar's ◀ tab -->
-    <div class="flex flex-wrap items-center gap-1 px-3 py-3 md:pl-8">
+    <div class="flex flex-wrap items-center gap-1 px-3 py-2.5 md:pl-8">
       <Popover.Root>
         <Popover.Trigger class={buttonVariants({ variant: filtered ? 'secondary' : 'outline', size: 'sm' })}>
           🔍 Filter{filtered ? ' ·' : ''} ▾
@@ -390,6 +459,19 @@
           <span class="text-xs opacity-60">Separated by commas, hair finds long hair</span>
         </Popover.Content>
       </Popover.Root>
+      {#if filtered}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          title="Clear tag filters"
+          onclick={() => {
+            galleryFilter.include = '';
+            galleryFilter.exclude = '';
+          }}
+        >
+          ✕
+        </Button>
+      {/if}
       <Popover.Root>
         <Popover.Trigger class={buttonVariants({ variant: 'outline', size: 'sm' })}>
           ↕ {GALLERY_SORTS.find((option) => option.value === galleryView.sortBy)?.label}{sortArrow(galleryView.sortBy)} ▾
@@ -412,6 +494,19 @@
       <div class="ml-auto flex gap-1">
         {#if galleryView.rows}
           <ToggleButton bind:checked={galleryView.merge} title="Shows images with the same tags in any order as one row">🔗 Merge</ToggleButton>
+        {:else}
+          <div class="flex items-center gap-2 px-1.5" title="Number of columns">
+            <Slider
+              type="single"
+              class="w-24"
+              min={1}
+              max={6}
+              step={1}
+              value={effectiveColumns}
+              onValueChange={(value) => (galleryView.columns = value)}
+            />
+            <span class="w-10 text-xs tabular-nums text-muted-foreground">{effectiveColumns} col{effectiveColumns === 1 ? '' : 's'}</span>
+          </div>
         {/if}
         <!-- shows the view it switches to -->
         <Button variant="outline" size="sm" onclick={() => (galleryView.rows = !galleryView.rows)}>
@@ -420,62 +515,83 @@
       </div>
     </div>
       </div>
-      <div
-        class={[
-          'gap-3',
-          galleryView.rows ? 'flex flex-col' : 'grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] items-start',
-        ]}
-      >
-        {#if galleryView.rows && rows.length}
-          <!-- the same columns as the rows, clicking a sortable one sorts by it and clicking it again flips the order -->
-          <div
-            class="sticky z-10 -mt-3 flex items-center gap-3 border-b bg-background px-2 pt-0 pb-2 text-sm max-md:hidden"
-            style:top="{stickyHeight}px"
-          >
-            {#snippet heading(label: string, width: string, column?: GallerySort)}
-              {#if column}
-                <!-- the column keeps its width, the button inside is only as wide as its label -->
-                <div class={['shrink-0', width]}>
-                  <Button
-                    variant={galleryView.sortBy === column ? 'secondary' : 'ghost'}
-                    size="sm"
-                    class="-ml-2.5"
-                    title={galleryView.sortBy === column ? 'Flip the order' : `Sort by ${label.toLowerCase()}`}
-                    onclick={() => sortGalleryBy(column)}
-                  >
-                    {label}<span class={['opacity-60', galleryView.sortBy !== column && 'invisible']}>{galleryView.sortDescending ? '↓' : '↑'}</span>
-                  </Button>
-                </div>
-              {:else}
-                <span class={['shrink-0 font-medium opacity-60', width]}>{label}</span>
-              {/if}
-            {/snippet}
-            {@render heading('', TABLE_COLUMNS.thumbnail)}
-            {@render heading('Settings', 'min-w-0 flex-1', 'settings')}
-            {@render heading('Tags', TABLE_COLUMNS.tags, 'tags')}
-            {@render heading('Size', TABLE_COLUMNS.size, 'size')}
-            {@render heading('Images', TABLE_COLUMNS.prompts, 'prompts')}
-            {@render heading('Date', TABLE_COLUMNS.date, 'date')}
-            {@render heading('', TABLE_COLUMNS.actions)}
-          </div>
-        {/if}
-        {#each rows as [{ item: first }, ...others] (first.id)}
-          <!-- Go to in the viewer finds the row by this and briefly rings it -->
-          <div data-image={first.id} class={['min-w-0 rounded-lg transition-shadow', highlightedId === first.id && 'ring-2 ring-primary']}>
-            {@render entry(first, false, others)}
-          </div>
-        {:else}
-          {#if !images.loading}
-            <p class="text-sm opacity-50">
-              {galleryFilter.include.trim() || galleryFilter.exclude.trim()
-                ? 'No images match those tags.'
-                : galleryFilter.favourites
-                  ? 'Press 💖 on an image to keep it here.'
-                  : 'No generations yet!'}
-            </p>
+
+      {#if previewError}
+        <div class="mb-2 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/15 px-3 py-2 text-sm text-destructive">
+          <span>{previewError}</span>
+          <button type="button" class="cursor-pointer opacity-70 hover:opacity-100" title="Dismiss" onclick={() => (previewError = '')}>✕</button>
+        </div>
+      {/if}
+
+      {#if galleryView.rows}
+        <div class="flex flex-col gap-1.5">
+          {#if rows.length}
+            <!-- the same columns as the rows, clicking a sortable one sorts by it and clicking it again flips the order -->
+            <div
+              class="sticky z-10 -mt-2 flex items-center gap-3 border-b bg-background px-2 pt-1 pb-2 text-sm max-md:hidden"
+              style:top="{stickyHeight}px"
+            >
+              {#snippet heading(label: string, width: string, column?: GallerySort)}
+                {#if column}
+                  <!-- the column keeps its width, the button inside is only as wide as its label -->
+                  <div class={['shrink-0', width]}>
+                    <Button
+                      variant={galleryView.sortBy === column ? 'secondary' : 'ghost'}
+                      size="sm"
+                      class="-ml-2.5"
+                      title={galleryView.sortBy === column ? 'Flip the order' : `Sort by ${label.toLowerCase()}`}
+                      onclick={() => sortGalleryBy(column)}
+                    >
+                      {label}<span class={['opacity-60', galleryView.sortBy !== column && 'invisible']}>{galleryView.sortDescending ? '↓' : '↑'}</span>
+                    </Button>
+                  </div>
+                {:else}
+                  <span class={['shrink-0 font-medium opacity-60', width]}>{label}</span>
+                {/if}
+              {/snippet}
+              {@render heading('', TABLE_COLUMNS.thumbnail)}
+              {@render heading('Settings', 'min-w-0 flex-1', 'settings')}
+              {@render heading('Tags', TABLE_COLUMNS.tags, 'tags')}
+              {@render heading('Size', TABLE_COLUMNS.size, 'size')}
+              {@render heading('Images', TABLE_COLUMNS.prompts, 'prompts')}
+              {@render heading('Date', TABLE_COLUMNS.date, 'date')}
+              {@render heading('', TABLE_COLUMNS.actions)}
+            </div>
           {/if}
-        {/each}
-      </div>
+          {#each rows as [{ item: first }, ...others] (first.id)}
+            <!-- Go to in the viewer finds the row by this and briefly rings it -->
+            <div data-image={first.id} class={['min-w-0 rounded-lg transition-shadow', highlightedId === first.id && 'ring-2 ring-primary']}>
+              {@render entry(first, false, others)}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <div bind:clientWidth={gridWidth}>
+          {#if rows.length}
+            <div class="flex items-start gap-1.5">
+              {#each masonryColumns as column, columnIndex (columnIndex)}
+                <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+                  {#each column as [{ item: first }, ...others] (first.id)}
+                    <div data-image={first.id} class={['min-w-0 transition-shadow', highlightedId === first.id && 'ring-2 ring-primary']}>
+                      {@render entry(first, false, others)}
+                    </div>
+                  {/each}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if !rows.length && !images.loading}
+        <p class="py-8 text-center text-sm opacity-50">
+          {galleryFilter.include.trim() || galleryFilter.exclude.trim()
+            ? 'No images match those tags.'
+            : galleryFilter.favourites
+              ? 'Press 💖 on an image to keep it here.'
+              : 'No generations yet!'}
+        </p>
+      {/if}
 
       {#if images.loading}
         <Spinner class="size-6 mx-auto mt-3 block" />

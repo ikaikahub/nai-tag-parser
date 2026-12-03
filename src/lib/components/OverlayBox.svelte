@@ -7,7 +7,7 @@
   import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
   import { baseGender, characterBlockText, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
-  import { overlaySpans, renameSpans, spanBody, withOverlay } from '$lib/overlayText';
+  import { renameSpans, spanBody, withOverlay } from '$lib/overlayText';
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import { parseTags, tagKey } from '$lib/tags';
   import {
@@ -15,16 +15,15 @@
     addCharacterOverlay,
     addOverlay,
     fromStored,
-    isOverlayOn,
-    overlayChanges,
     overlayStore,
     overlayTags,
+    prepareOverlayItems,
     removeOverlay,
     setOverlayText,
-    sortedOverlays,
     toggleOverlay,
     toStored,
     type Overlay,
+    type PreparedOverlayItem,
   } from '$lib/state/overlays.svelte';
 
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
@@ -35,7 +34,8 @@
   // Danbooru's categories for the prompt's tags, which say who is a named character
   let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
   const plainTag = (tag: string) => tag.replace(/[{}[\]]|-?[\d.]+::|::|\/c|\/u/g, '').trim();
-  const blocks = $derived(parsePrompt(text).blocks);
+  const parsed = $derived(parsePrompt(text));
+  const blocks = $derived(parsed.blocks);
   const promptTags = $derived(blocks.flatMap((block) => parseTags(block.positive)).map(plainTag));
   $effect(() => {
     const tags = promptTags;
@@ -50,12 +50,19 @@
   const isCharacter = (tag: string) => categories.get(tagKey(tag)) === 'character';
 
   const isSaved = (stored: string) => overlayStore.overlays.some((overlay) => overlay.text === stored);
-  const spans = $derived(overlaySpans(text));
+  const spans = $derived(parsed.spans);
   // a template's characters can't be saved from inside the template's own copy of them
-  const savedCharacter = (name: string) =>
-    overlayStore.overlays.some(
-      (overlay) => (overlay.gender || overlayTags(overlay).length === 1) && overlayTags(overlay).includes(tagKey(name)),
-    );
+  const savedCharacterKeys = $derived.by(() => {
+    const keys = new Set<string>();
+    for (const overlay of overlayStore.overlays) {
+      const tags = overlayTags(overlay);
+      if (overlay.gender || tags.length === 1) {
+        for (const tag of tags) keys.add(tag);
+      }
+    }
+    return keys;
+  });
+  const savedCharacter = (name: string) => savedCharacterKeys.has(tagKey(name));
 
   // the characters that can be saved: one for each named character, and each /c block without one
   type Addable = { readonly key: string; readonly name: string; readonly add: () => void };
@@ -65,7 +72,7 @@
   ];
 
   const addable = $derived.by(() => {
-    const list: Addable[] = namesIn(text)
+    const list: Addable[] = [...new Set(promptTags.filter(isCharacter))]
       .filter((name) => !savedCharacter(name))
       .map((name) => ({ key: `tag ${name}`, name, add: () => onedit(addCharacterOverlay(text, name)) }));
     blocks
@@ -209,13 +216,14 @@
     e.preventDefault();
     saveTags();
   }
+  const overlayItems = $derived(prepareOverlayItems(text, parsed));
 </script>
 
-{#snippet label(overlay: Overlay, changes: ReturnType<typeof overlayChanges>)}
+{#snippet label({ overlay, tagCount, changes }: PreparedOverlayItem)}
   <span class="min-w-0 truncate">{overlay.name}</span>
   {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
   <span class="shrink-0 text-xs opacity-60">
-    {overlayTags(overlay).length} tags{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
+    {tagCount} tags{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
   </span>
   {#if changes && (changes.added || changes.removed)}
     <button
@@ -261,18 +269,18 @@
     <!-- the viewport fills its root, so the height limit goes on the viewport -->
     <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-32">
         <div class="flex flex-wrap gap-1">
-          {#each sortedOverlays(text) as overlay (overlay.id)}
-            <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
+          {#each overlayItems as item (item.overlay.id)}
+            <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, item.overlay)}>
               <ContextMenu.Trigger>
                 {#snippet child({ props })}
-                  <label {...props} for="overlay-{overlay.id}" class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={fromStored(overlay.text)}>
-                    {@render label(overlay, overlayChanges(text, overlay))}
+                  <label {...props} for="overlay-{item.overlay.id}" class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={item.displayText}>
+                    {@render label(item)}
                     <input
-                      id="overlay-{overlay.id}"
+                      id="overlay-{item.overlay.id}"
                       type="checkbox"
                       class="ml-1 size-4 accent-primary"
-                      checked={isOverlayOn(text, overlay)}
-                      onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
+                      checked={item.on}
+                      onchange={(e) => onedit(toggleOverlay(text, item.overlay, e.currentTarget.checked))}
                     />
                   </label>
                 {/snippet}

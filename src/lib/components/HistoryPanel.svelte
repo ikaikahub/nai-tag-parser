@@ -4,22 +4,24 @@
   import { Spinner } from '$lib/components/ui/spinner/index.js';
   import { history, historySelection, loadMoreHistory } from '$lib/state/history.svelte';
   import type { Resolution } from '$lib/presets';
+  import type { GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { settings } from '$lib/state/settings.svelte';
 
   type PendingGeneration = {
     readonly id: number;
     readonly size: Resolution;
-    // the first streamed preview, once there is one
-    readonly preview: string | null;
-    readonly fraction: number | null;
+    readonly previews: readonly { readonly src: string | null }[];
+    readonly progress: GenerationProgress;
   };
 
   let {
     pending,
+    now,
     onselect,
     onselectpending,
   }: {
     pending: readonly PendingGeneration[];
+    now: number;
     onselect: (id: number) => void;
     onselectpending: (id: number) => void;
   } = $props();
@@ -38,18 +40,20 @@
 
 <div class="flex h-full w-28 shrink-0 flex-col gap-1 overflow-y-auto border-l border-border bg-card p-1" {onscroll}>
   {#each pending as job (job.id)}
+    {@const preview = job.previews.find((each) => each.src !== null)?.src ?? null}
+    {@const fraction = job.progress.fraction(now)}
     <button
       class="relative grid shrink-0 place-items-center overflow-hidden rounded-lg border-2 border-transparent bg-muted"
       style:aspect-ratio="{job.size.width} / {job.size.height}"
       title="Generating"
       onclick={() => onselectpending(job.id)}
     >
-      {#if job.preview}
-        <img src={job.preview} alt="" class={['absolute inset-0 size-full object-cover opacity-70', settings.blurStreamed && 'blur-sm']} />
+      {#if preview}
+        <img src={preview} alt="" decoding="async" class={['absolute inset-0 size-full object-cover opacity-70', settings.blurStreamed && 'blur-sm']} />
       {/if}
       <Spinner class="relative size-5 opacity-80" />
-      {#if job.fraction !== null}
-        <span class="absolute bottom-0 left-0 h-1 bg-primary/70 transition-[width] duration-100 ease-linear" style:width="{job.fraction * 100}%"></span>
+      {#if fraction !== null}
+        <span class="absolute bottom-0 left-0 h-1 bg-primary/70 transition-[width] duration-100 ease-linear" style:width="{fraction * 100}%"></span>
       {/if}
     </button>
   {/each}

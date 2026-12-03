@@ -1,5 +1,5 @@
 import { formatTags, joinTags, parseTags, tagKey } from '$lib/tags';
-import { innermostSpan, overlaySpans, overlayTokens, unwrapOverlays } from '$lib/overlayText';
+import { innermostSpan, overlaySpans, overlayTokens, unwrapOverlays, type OverlaySpan } from '$lib/overlayText';
 import type { TagCategory } from '$lib/tagSuggestions';
 
 // markers: // disables the rest of the block, /c starts a character block, /u starts its undesired part
@@ -46,8 +46,10 @@ export type BuiltPrompt = {
   readonly blocks: readonly string[];
 };
 
+type DraftSegment = { -readonly [K in keyof Segment]: Segment[K] };
+
 // blocks are runs of non-blank lines, which a lone / can also split
-export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[] } {
+export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]; spans: OverlaySpan[] } {
   const lines: Segment[][] = [];
   const blocks: Block[] = [];
   const emptyBlock = () => ({
@@ -87,7 +89,7 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
   for (const [lineIndex, line] of text.split('\n').entries()) {
     const offset = lineOffset;
     lineOffset += line.length + 1;
-    const segments: Segment[] = [];
+    const segments: DraftSegment[] = [];
     lines.push(segments);
     if (!line.trim()) {
       finishBlock();
@@ -111,7 +113,7 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
         last.emphasised === emphasised &&
         last.characterNumber === characterNumber
       ) {
-        segments[segments.length - 1] = { ...last, text: last.text + segmentText };
+        last.text += segmentText;
       } else {
         segments.push({ text: segmentText, kind, disabled, weight, emphasised, characterNumber });
       }
@@ -187,11 +189,10 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     if (!tokens.length || segments.some((segment) => segment.kind !== 'marker' && segment.text.trim())) addContent('\n');
   }
   finishBlock();
-  return { lines, blocks };
+  return { lines, blocks, spans };
 }
 
-export function buildPrompt(text: string): BuiltPrompt {
-  const { blocks } = parsePrompt(text);
+function buildPromptFromBlocks(blocks: readonly Block[]): BuiltPrompt {
   const base = blocks.filter((block) => !block.character);
   // the typed line breaks are kept, with a blank line between blocks. each line is tidied on its own, keeping a comma
   // it ended with, and a tag written again anywhere is dropped
@@ -219,6 +220,10 @@ export function buildPrompt(text: string): BuiltPrompt {
       .filter((character) => character.prompt || character.undesired),
     blocks: blocks.map((block) => block.positive.trim()).filter(Boolean),
   };
+}
+
+export function buildPrompt(text: string): BuiltPrompt {
+  return buildPromptFromBlocks(parsePrompt(text).blocks);
 }
 
 const ANIMA_RATINGS: Record<string, string> = { general: 'safe', sensitive: 'sensitive', questionable: 'nsfw', explicit: 'explicit' };
@@ -345,8 +350,8 @@ function characterName(tags: readonly string[], overlay: string | null, categori
 // stay on their own lines. under it each /c character with more than a name gets "name: tags", an original one is
 // "character 1: tags", and their undesired tags join the overall undesired content
 export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string, categories: ReadonlyMap<string, TagCategory> = new Map()) {
-  const built = buildPrompt(text);
   const { blocks } = parsePrompt(text);
+  const built = buildPromptFromBlocks(blocks);
   const characters = blocks
     .filter((block) => block.character)
     .map((block) => {
@@ -444,21 +449,38 @@ const countTag = (count: number, word: string) => (count >= 6 ? `6+${word}s` : c
 
 // swaps the count tags in the prompt's first paragraph for these, like 1girl, 1boy. a prompt that starts with a
 // character or an overlay gets a line of its own for them
-export function withCountTags(text: string, girls: number, boys: number) {
+export function withCountTags(
+  text: string,
+  girls: number,
+  boys: number,
+  inLeadingOverlay: (name: string) => boolean = () => false,
+) {
   const count = [girls && countTag(girls, 'girl'), boys && countTag(boys, 'boy')].filter(Boolean).join(', ');
   const lines = text.split('\n');
   const startsBlock = (line: string) => /^\s*\/[ocu/]/.test(line);
   let first = 0;
-  while (first < lines.length - 1 && /^\s*\/o\s+\S/.test(lines[first])) first++;
+  while (first < lines.length - 1) {
+    const tokens = overlayTokens(lines[first]);
+    const isHeader = tokens.length === 1 && tokens[0].name !== null && tokens[0].end === lines[first].trimEnd().length;
+    if (!isHeader || !inLeadingOverlay(tokens[0].name!)) break;
+    first++;
+  }
   if (!lines[first]?.trim() || startsBlock(lines[first])) return [count, text.trim()].filter(Boolean).join('\n\n');
+  const cleared: number[] = [];
   for (let index = first; index < lines.length && lines[index].trim() && !startsBlock(lines[index]); index++) {
     lines[index] = lines[index]
       .split(',')
       .filter((piece) => !COUNT_TAG.test(tagKey(piece)))
       .join(',')
       .replace(/^\s*,\s*/, '');
+    if (!lines[index].trim() && index > first) cleared.push(index);
   }
   lines[first] = [count, lines[first].trim()].filter(Boolean).join(', ');
+  if (!lines[first]) cleared.unshift(first);
+  for (let index = cleared.length - 1; index >= 0; index--) lines.splice(cleared[index], 1);
+  if (first === 0 && !lines[0]?.trim()) {
+    while (lines.length && !lines[0].trim()) lines.shift();
+  }
   return lines.join('\n');
 }
 
@@ -476,16 +498,17 @@ export function placeholderFiller(overlayText: string, gender: Gender) {
 
 type Filler = ReturnType<typeof placeholderFiller>;
 
-const inCharacterBlock = (text: string, line: number) => !!parsePrompt(text).blocks.findLast((block) => block.startLine <= line)?.character;
+const inCharacterBlock = (text: string, line: number, blocks: readonly Block[] = parsePrompt(text).blocks) =>
+  !!blocks.findLast((block) => block.startLine <= line)?.character;
 
 // where the filled tags are, only as whole tags, so a name doesn't match inside a longer one like name (series)
-export function findFilled(text: string, filler: Filler) {
+export function findFilled(text: string, filler: Filler, blocks?: readonly Block[]) {
   const lines = text.split('\n');
   for (const filled of [`${filler.word}, ${filler.tags}`, filler.tags]) {
     const escaped = filled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wholeTags = new RegExp(`(?<=(?:^|,|/c)\\s*)${escaped}(?=\\s*(?:,|$|/u|/o))`);
     const line = lines.findIndex((each) => wholeTags.test(each));
-    if (line !== -1) return { line, wholeTags, character: inCharacterBlock(text, line) };
+    if (line !== -1) return { line, wholeTags, character: inCharacterBlock(text, line, blocks) };
   }
   return null;
 }

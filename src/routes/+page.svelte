@@ -29,7 +29,7 @@
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel, comfyReachable } from '$lib/comfy';
   import { comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { fromStored, overlayStore } from '$lib/state/overlays.svelte';
+  import { fromStored, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -78,7 +78,7 @@
     readonly size: Resolution;
     readonly controller: AbortController;
     readonly progress: GenerationProgress;
-    previews: (string | null)[];
+    previews: { readonly id: number; src: string | null }[];
   };
 
   // oldest first
@@ -99,6 +99,7 @@
   // the button follows the oldest job, the one that finishes first
   const currentJob = $derived(jobs[0]);
   const newestJob = $derived(jobs.at(-1));
+  const reversedJobs = $derived(jobs.toReversed());
   // a running NovelAI request can't be stopped, everything else can be taken back
   const canCancel = $derived(!!newestJob && (newestJob.comfy || !newestJob.progress.running));
 
@@ -273,7 +274,7 @@
       size,
       controller: new AbortController(),
       progress: new GenerationProgress(estimatedSeconds, generationSettings.params.steps),
-      previews: Array.from({ length: generationSettings.samples }, () => null),
+      previews: Array.from({ length: generationSettings.samples }, (_, id) => ({ id, src: null })),
     };
     jobs.push(job);
     // the reactive copy, so progress shows up as it comes in
@@ -297,7 +298,15 @@
       await runGeneration(
         {
           signal,
-          onpreview: settings.streamGeneration ? (image, index) => (job.previews[index] = `data:${imageMime(image)};base64,${image}`) : undefined,
+          onpreview: settings.streamGeneration
+            ? (image, index) => {
+                const slot = job.previews[index];
+                if (!slot) return;
+                const previous = slot.src;
+                slot.src = image instanceof Blob ? URL.createObjectURL(image) : `data:${imageMime(image)};base64,${image}`;
+                if (previous?.startsWith('blob:')) URL.revokeObjectURL(previous);
+              }
+            : undefined,
           onprogress: job.progress.onprogress,
           onstage: job.progress.onstage,
         },
@@ -321,6 +330,9 @@
   }
 
   function removeJob(job: Job) {
+    for (const preview of job.previews) {
+      if (preview.src?.startsWith('blob:')) URL.revokeObjectURL(preview.src);
+    }
     const index = jobs.findIndex((queued) => queued.id === job.id);
     if (index !== -1) jobs.splice(index, 1);
   }
@@ -374,6 +386,7 @@
       bind:selection
       placeholder="Tags"
       overlays={overlayStore.overlays.map(({ name, text }) => ({ name, body: fromStored(text) }))}
+      onoverlayfill={withCharacterCount}
     />
 
     <div class="flex items-center gap-1">
@@ -469,10 +482,10 @@
           {@attach stepOnWheel}
         >
           <!-- every job has a card of its own, the newest on top like the history under them -->
-          {#each jobs.toReversed() as job (job.id)}
+          {#each reversedJobs as job (job.id)}
             {@const status = job.progress.status(now)}
             <div class="relative h-full w-full shrink-0 snap-start snap-always" data-job={job.id}>
-              <GenerationView pending size={job.size} images={job.previews.map((src, index) => ({ id: index, src }))} />
+              <GenerationView pending size={job.size} images={job.previews} />
               {#if status}
                 <Badge variant="secondary" class="absolute top-3 left-1/2 -translate-x-1/2 text-sm whitespace-nowrap">{status}</Badge>
               {/if}
@@ -520,12 +533,8 @@
         <div class="h-full" transition:slide={{ axis: 'x', duration: ANIMATION_MS }}>
           <!-- running jobs sit on top as placeholders, newest first like the feed -->
           <HistoryPanel
-            pending={jobs.toReversed().map((job) => ({
-              id: job.id,
-              size: job.size,
-              preview: job.previews.find((preview) => preview !== null) ?? null,
-              fraction: job.progress.fraction(now),
-            }))}
+            pending={reversedJobs}
+            {now}
             onselect={scrollToEntry}
             onselectpending={(id) => scrollFeedToItem(`[data-job="${id}"]`)}
           />

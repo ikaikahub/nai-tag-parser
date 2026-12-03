@@ -40,6 +40,8 @@ export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: s
 export type ComfyImage = { bytes: Uint8Array; extension: string };
 
 const POLL_MS = 500;
+const SOCKET_FALLBACK_POLL_MS = 2500;
+const FINISH_POLL_MS = 150;
 
 // the workflow from Anima's model card image (circlestone-labs/Anima), the model file is filled in per model.
 // ComfyUI needs the model in models/diffusion_models, the text encoder in text_encoders and the VAE in vae
@@ -175,7 +177,7 @@ export const ANIMA_SAMPLERS: ChoiceGuide = {
     dpmpp_sde_gpu: 'varied+',
     dpm_2_ancestral: 'ai++',
     dpmpp_2s_ancestral: 'ai++',
-    lcm: 'looks the best on turbo',
+    lcm: 'looks the best on turbo lora',
   },
   addsNoise: new Set([
     'euler_ancestral',
@@ -446,7 +448,7 @@ async function getJson<T>(address: string, path: string) {
   return readJson<T>(response);
 }
 
-async function waitForResult(address: string, promptId: string) {
+async function waitForResult(address: string, promptId: string, waitForNextPoll: () => Promise<void>) {
   for (;;) {
     const queue = await getJson<Queue>(address, 'queue');
     const entry = (await getJson<Record<string, HistoryEntry>>(address, `history/${promptId}`))[promptId];
@@ -454,34 +456,31 @@ async function waitForResult(address: string, promptId: string) {
     if (entry?.status.completed) return entry;
     const queued = [...queue.queue_running, ...queue.queue_pending].some(([, id]) => id === promptId);
     if (!entry && !queued) throw new ComfyError('ComfyUI dropped the generation, it may have restarted');
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await waitForNextPoll();
   }
 }
 
-function toBase64(bytes: Uint8Array) {
-  let binary = '';
-  // in slices, spreading a whole image into fromCharCode overflows the call stack
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
+function previewMime(bytes: Uint8Array) {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+  return 'image/webp';
 }
 
 // ComfyUI's binary frames start with a 4 byte event type. A plain preview (1) then has a 4 byte image type,
 // a preview with metadata (4) has a 4 byte JSON length and the JSON, and the image comes last in both
-function previewFromFrame(frame: number[]) {
+function previewFromFrame(frame: number[]): Blob | null {
   const bytes = Uint8Array.from(frame);
   const view = new DataView(bytes.buffer);
   const event = view.getUint32(0);
-  if (event === 1) return toBase64(bytes.subarray(8));
-  if (event !== 4) return null;
-  return toBase64(bytes.subarray(8 + view.getUint32(4)));
+  if (event !== 1 && event !== 4) return null;
+  const image = bytes.subarray(event === 1 ? 8 : 8 + view.getUint32(4));
+  return new Blob([image], { type: previewMime(image) });
 }
 
 export type ComfyListeners = {
   readonly onprogress?: (step: number, steps: number) => void;
-  // base64 previews of the image while it samples
-  readonly onpreview?: (image: string, index: number) => void;
+  // base64 or Blob previews of the image while it samples
+  readonly onpreview?: (image: string | Blob, index: number) => void;
   // what the server is doing, like "Loading model" or "Sampling", NovelAI never reports one
   readonly onstage?: (stage: string) => void;
   // aborting stops the job in ComfyUI, and the generation then throws
@@ -513,7 +512,13 @@ const STAGES: Record<string, string> = {
 // the websocket only carries progress and previews, so if it can't connect the generation still runs without them.
 // ComfyUI sends a job's events only to the client that queued it, and every generation has its own client, so
 // nothing needs filtering by the prompt id, which arrives after the job may have already started
-async function watchProgress(address: string, workflow: ComfyWorkflow, clientId: string, listeners: ComfyListeners) {
+async function watchProgress(
+  address: string,
+  workflow: ComfyWorkflow,
+  clientId: string,
+  listeners: ComfyListeners,
+  onwake?: () => void,
+) {
   const url = comfyBase(address);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname += 'ws';
@@ -531,6 +536,16 @@ async function watchProgress(address: string, workflow: ComfyWorkflow, clientId:
           const nodeClass = workflow[event.data.node]?.class_type ?? event.data.node;
           listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
         }
+        if (
+          event.type === 'execution_success' ||
+          event.type === 'execution_error' ||
+          event.type === 'execution_interrupted' ||
+          (event.type === 'executing' && !event.data.node)
+        ) {
+          onwake?.();
+        }
+      } else if (message.type === 'Close') {
+        onwake?.();
       } else if (message.type === 'Binary' && listeners.onpreview) {
         if (!skippedStalePreview) {
           skippedStalePreview = true;
@@ -549,7 +564,37 @@ async function watchProgress(address: string, workflow: ComfyWorkflow, clientId:
 
 export async function generateComfyImages(address: string, workflow: ComfyWorkflow, listeners: ComfyListeners = {}): Promise<ComfyImage[]> {
   const clientId = crypto.randomUUID();
-  const socket = await watchProgress(address, workflow, clientId, listeners);
+  let wake: (() => void) | null = null;
+  let woken = false;
+  let finishing = false;
+  const triggerWake = () => {
+    finishing = true;
+    if (wake) {
+      const resolve = wake;
+      wake = null;
+      resolve();
+    } else {
+      woken = true;
+    }
+  };
+  const socket = await watchProgress(address, workflow, clientId, listeners, triggerWake);
+  const pollMs = socket ? SOCKET_FALLBACK_POLL_MS : POLL_MS;
+  const waitForNextPoll = () => {
+    if (woken) {
+      woken = false;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        wake = null;
+        resolve();
+      }, finishing ? FINISH_POLL_MS : pollMs);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  };
   listeners.onstage?.('Waiting in queue');
   // a cancel before ComfyUI has answered with the id waits for it
   let promptId: string | null = null;
@@ -572,7 +617,7 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
 
     promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
     if (listeners.signal?.aborted) cancel();
-    return await downloadResult(address, await waitForResult(address, promptId));
+    return await downloadResult(address, await waitForResult(address, promptId, waitForNextPoll));
   } finally {
     listeners.signal?.removeEventListener('abort', cancel);
     socket?.disconnect().catch(() => {});

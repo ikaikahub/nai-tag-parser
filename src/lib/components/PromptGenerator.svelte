@@ -80,7 +80,7 @@
     { value: 'very_short', label: 'Very short' },
     { value: 'short', label: 'Short' },
     // TIPO's own length token, which comes out about as long as Short
-    { value: 'empty', label: 'Empty' },
+    { value: 'empty', label: 'Medium' },
     { value: 'long', label: 'Long' },
     { value: 'very_long', label: 'Very long' },
   ] as const;

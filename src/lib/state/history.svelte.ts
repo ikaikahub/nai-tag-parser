@@ -112,6 +112,7 @@ export const galleryFilter = $state(defaultGalleryFilter());
 export const galleryView = await persisted('gallery-view.json', {
     rows: false,
     merge: false,
+    columns: null as number | null,
     sortBy: 'date' as GallerySort,
     sortDescending: true,
 });

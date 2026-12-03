@@ -31,10 +31,9 @@
     setTimeout(() => (copied = false), 1500);
   }
 
-  // written out in full so Tailwind finds the classes
-  const FADED = { 60: 'opacity-0 pointer-coarse:opacity-60 group-hover:opacity-60 focus-visible:opacity-60', 80: 'opacity-0 pointer-coarse:opacity-80 group-hover:opacity-80 focus-visible:opacity-80' };
-  const SHOWN = { 60: 'opacity-60', 80: 'opacity-80' };
-  const hidden = (opacity: 60 | 80) => (shown ? SHOWN : FADED)[opacity];
+  const visibility = $derived(
+    shown ? 'opacity-100' : 'opacity-0 pointer-coarse:opacity-100 group-hover:opacity-100 focus-visible:opacity-100',
+  );
 
   function pressDelete() {
     if (deleteArmed) ondelete?.();
@@ -50,7 +49,7 @@
 >
   {#if favourite !== undefined && onfavourite}
     <button
-      class={['transition-opacity', favourite ? 'opacity-100' : ['grayscale', hidden(60)]]}
+      class={['transition-opacity', favourite ? 'opacity-100' : ['grayscale', visibility]]}
       title={favourite ? 'Remove from favourites' : 'Add to favourites'}
       onclick={onfavourite}
     >
@@ -58,14 +57,14 @@
     </button>
   {/if}
   {#if ondownload}
-    <button class={['transition-opacity', hidden(80)]} title="Download" onclick={ondownload}>💾</button>
+    <button class={['transition-opacity', visibility]} title="Download" onclick={ondownload}>💾</button>
   {/if}
   {#if oncopy}
-    <button class={['transition-opacity', copied ? 'opacity-100' : hidden(80)]} title="Copy image" onclick={copy}>{copied ? '✅' : '📋'}</button>
+    <button class={['transition-opacity', copied ? 'opacity-100' : visibility]} title="Copy image" onclick={copy}>{copied ? '✅' : '📋'}</button>
   {/if}
   {#if ondelete}
     <button
-      class={['transition-opacity', deleteArmed ? 'rounded-md bg-destructive px-1.5 py-0.5 text-sm text-white' : hidden(80)]}
+      class={['transition-opacity', deleteArmed ? 'rounded-md bg-destructive px-1.5 py-0.5 text-sm text-white' : visibility]}
       title="Delete this image"
       onclick={pressDelete}
       onblur={() => (deleteArmed = false)}

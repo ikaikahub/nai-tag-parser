@@ -313,6 +313,13 @@ function imageExtension(bytes: Uint8Array) {
   return 'webp';
 }
 
+function decodeBase64(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 // a saved request can name a model file ComfyUI no longer has, like an older version, which the installed one
 // stands in for. with none that does, ComfyUI says what's missing
 async function withInstalledModel(record: ComfyRecord): Promise<ComfyRecord> {
@@ -373,7 +380,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   } else {
     if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
     images = (await generateImages(settings.apiKey, record, listeners.onpreview, listeners.onprogress)).map((image) => {
-      const bytes = Uint8Array.from(atob(image.image), (character) => character.charCodeAt(0));
+      const bytes = decodeBase64(image.image);
       return { bytes, extension: imageExtension(bytes), seed: image.seed };
     });
   }

@@ -136,7 +136,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
-  class={['group flex items-center gap-3 rounded-lg bg-card p-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', !table && 'max-md:flex-wrap', mergedCount && 'cursor-pointer', selected && 'ring-2 ring-primary']}
+  class={['group flex items-center gap-3 rounded-lg bg-card p-2 transition-colors hover:bg-muted/50 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]', !table && 'max-md:flex-wrap', mergedCount && 'cursor-pointer', selected && 'ring-2 ring-primary']}
   onclick={toggleFromRow}
   {@attach longPress(() => onlongpress?.())}
 >

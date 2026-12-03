@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import { Switch } from '$lib/components/ui/switch/index.js';
   import * as Collapsible from '$lib/components/ui/collapsible/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -17,6 +18,8 @@
     lastSeed,
     onreset,
   }: { params: GenerationParams; medium: boolean; comfy: boolean; lastSeed: number | undefined; onreset: () => void } = $props();
+
+  const isDesktop = new MediaQuery('min-width: 768px');
 </script>
 
 <!-- the reset sits in the first heading's row, which is Steps or CFG when NovelAI's medium effort hides Steps -->
@@ -40,7 +43,9 @@
         <SelectMenu
           bind:value={params.sampler}
           options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler, ANIMA_SAMPLERS) : SAMPLERS}
-          class="w-full"        />
+          side={isDesktop.current ? 'right' : 'bottom'}
+          class="w-full"
+        />
       </div>
     {/if}
   </div>

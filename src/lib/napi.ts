@@ -210,12 +210,21 @@ export async function generateImages(
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   const images: GeneratedImage[] = [];
   let buffer = '';
+  let scanFrom = 0;
 
   for (let chunk = await guard.watch(reader.read()); !chunk.done; chunk = await guard.watch(reader.read())) {
     buffer += chunk.value;
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop()!;
-    for (const block of blocks) {
+    for (;;) {
+      const match = /\r?\n\r?\n/.exec(buffer.slice(scanFrom));
+      if (!match) {
+        scanFrom = Math.max(0, buffer.length - 3);
+        break;
+      }
+      const end = scanFrom + match.index;
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + match[0].length);
+      scanFrom = 0;
+
       const data = block
         .split(/\r?\n/)
         .filter((line) => line.startsWith('data:'))

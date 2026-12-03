@@ -19,6 +19,7 @@ type OverlayToken = { readonly start: number; readonly end: number; readonly nam
 const OVERLAY_TOKEN = /(?<=^|[\s,])\/o(?=[\s,]|$)/g;
 
 export function overlayTokens(line: string): OverlayToken[] {
+  if (!line.includes('/o')) return [];
   const starts = [...line.matchAll(OVERLAY_TOKEN)].map((match) => match.index);
   return starts.map((start, index) => {
     const rest = line.slice(start + 2, starts[index + 1] ?? line.length);
@@ -31,6 +32,7 @@ export function overlayTokens(line: string): OverlayToken[] {
 
 // every overlay in the text, in the order they open
 export function overlaySpans(text: string): OverlaySpan[] {
+  if (!text.includes('/o')) return [];
   const spans: OverlaySpan[] = [];
   const open: OverlaySpan[] = [];
   let offset = 0;
@@ -69,12 +71,14 @@ export const innermostSpan = (spans: readonly OverlaySpan[], offset: number) => 
 export const spanBody = (text: string, span: OverlaySpan) => text.slice(span.nameEnd, span.bodyEnd).trim();
 
 // a tag without the markers and weight syntax around it
-const bareTag = (piece: string) => piece.replace(/\/\/|\/[cu](?=\s|$)|(?<=^|\s)\/(?=\s|$)|[{}[\]]|-?[\d.]+::|::/g, '').trim();
+export const bareTag = (piece: string) => piece.replace(/\/\/|\/[cu](?=\s|$)|(?<=^|\s)\/(?=\s|$)|[{}[\]]|-?[\d.]+::|::/g, '').trim();
 
 // the keys of every tag in the text, leaving out the /o lines
 export function tagKeys(text: string): string[] {
-  const lines = text.split('\n').map((line) => overlayTokens(line).reduceRight((rest, token) => rest.slice(0, token.start) + rest.slice(token.end), line));
-  return [...new Set(lines.flatMap((line) => line.split(',')).map((piece) => tagKey(bareTag(piece))))].filter(Boolean);
+  const stripped = text.includes('/o')
+    ? text.split('\n').map((line) => overlayTokens(line).reduceRight((rest, token) => rest.slice(0, token.start) + rest.slice(token.end), line))
+    : text.split('\n');
+  return [...new Set(stripped.flatMap((line) => line.split(',')).map((piece) => tagKey(bareTag(piece))))].filter(Boolean);
 }
 
 // an overlay's content after the overlay it came from changed: what was added to this copy stays, and what was taken
@@ -155,6 +159,7 @@ export function unwrapOverlays(text: string, matches: (span: OverlaySpan) => boo
 // what to insert after a /o Name was typed: its tags go under it when there's nothing there. a name that starts
 // another one's waits for Enter, so typing the longer one isn't filled early. null when nothing should change
 export function overlayFill(previous: string, next: string, caret: number, overlays: readonly { readonly name: string; readonly body: string }[]) {
+  if (!next.includes('/o')) return null;
   const lineStart = next.lastIndexOf('\n', caret - 1) + 1;
   const pressedEnter = next.length === previous.length + 1 && next[caret - 1] === '\n';
   const span = overlaySpans(next).find((each) =>

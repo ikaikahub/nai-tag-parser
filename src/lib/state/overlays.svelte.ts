@@ -24,6 +24,7 @@ import {
   withOverlay,
   withOverlayAround,
   withoutOverlay,
+  type OverlaySpan,
 } from '$lib/overlayText';
 import { parseTags } from '$lib/tags';
 import { favourites } from './favourites.svelte';
@@ -140,21 +141,99 @@ function filledPlace(text: string, overlay: Overlay) {
   return findFilled(text, placeholderFiller(fromStored(overlay.text), overlay.gender));
 }
 
-// the count tags follow the characters, but only when every one's gender is known. the characters are the /c blocks,
-// an empty <char> not counting yet, and the overlays filled into the base prompt. clears: none left means no tags
-function withCharacterCount(text: string, clears = false) {
+// the genders of every character currently in the prompt: /c blocks, gendered /o overlays without /c, and
+// overlays filled into a <char> in the base prompt
+function characterGenders(text: string) {
   const characters = parsePrompt(text).blocks.filter((block) => block.character && !block.positive.includes(PLACEHOLDER));
-  const genders = [
+  const spanGenders = overlaySpans(text).flatMap((span) => {
+    const overlay = byName(span.name);
+    if (!overlay?.gender) return [];
+    const body = spanBody(text, span);
+    if (body.includes(PLACEHOLDER) || parsePrompt(body).blocks.some((block) => block.character)) return [];
+    return [overlay.gender];
+  });
+  const names = overlayNames(text);
+  return [
     ...characters.map((block) => byName(block.overlay ?? '')?.gender ?? genderOf(parseTags(block.positive))),
-    ...overlayStore.overlays.filter((overlay) => filledPlace(text, overlay)?.character === false).map((overlay) => overlay.gender),
+    ...spanGenders,
+    ...overlayStore.overlays
+      .filter((overlay) => !names.has(overlay.name) && filledPlace(text, overlay)?.character === false)
+      .map((overlay) => overlay.gender),
   ];
+}
+
+// the count tags follow the characters, but only when every one's gender is known. clears: none left means no tags
+export function withCharacterCount(text: string, clears = false) {
+  const genders = characterGenders(text);
   if ((!genders.length && !clears) || genders.includes(null)) return text;
   const count = (gender: Gender) => genders.filter((each) => each === gender).length;
-  return withCountTags(text, count('female'), count('male'));
+  return withCountTags(text, count('female'), count('male'), (name) => !!byName(name)?.text.includes(PLACEHOLDER));
 }
 
 export function isOverlayOn(text: string, overlay: Overlay) {
   return overlayNames(text).has(overlay.name) || !!filledPlace(text, overlay);
+}
+
+export type PreparedOverlayItem = {
+  readonly overlay: Overlay;
+  readonly displayText: string;
+  readonly tagCount: number;
+  readonly on: boolean;
+  readonly changes: { readonly added: number; readonly removed: number; readonly body: string } | null;
+};
+
+// builds the overlay list state from a single parse of the prompt so typing doesn't re-parse per overlay
+export function prepareOverlayItems(
+  text: string,
+  parsed: { readonly blocks: readonly Block[]; readonly spans: readonly OverlaySpan[] },
+): PreparedOverlayItem[] {
+  const overlayById = new Map(overlayStore.overlays.map((overlay) => [overlay.id, overlay]));
+  const spanByName = new Map<string, OverlaySpan>();
+  for (const span of parsed.spans) {
+    if (!spanByName.has(span.name)) spanByName.set(span.name, span);
+  }
+  const filledSet = new Set(overlayStore.filled);
+
+  const entries = overlayStore.overlays.map((overlay) => {
+    const displayText = renameSpans(overlay.text, (name) => (name.startsWith('@') ? overlayById.get(name.slice(1))?.name : undefined));
+    const saved = tagKeys(displayText);
+    return { overlay, displayText, saved };
+  });
+
+  const templateIgnored = new Set([PLACEHOLDER, 'girl', 'boy']);
+  for (const { overlay, saved } of entries) {
+    if (!overlay.gender) continue;
+    for (const key of saved) templateIgnored.add(key);
+  }
+
+  return entries
+    .map(({ overlay, displayText, saved }) => {
+      const span = spanByName.get(overlay.name);
+      const on =
+        !!span ||
+        (!!overlay.gender &&
+          filledSet.has(overlay.id) &&
+          !!findFilled(text, placeholderFiller(displayText, overlay.gender), parsed.blocks));
+
+      let changes: PreparedOverlayItem['changes'] = null;
+      if (span) {
+        const body = spanBody(text, span);
+        const current = tagKeys(body);
+        const savedSet = new Set(saved);
+        const currentSet = new Set(current);
+        const template = overlay.text.includes(PLACEHOLDER);
+        const counts = (key: string) =>
+          !template || (!templateIgnored.has(key) && !/^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key));
+        changes = {
+          added: current.filter((key) => counts(key) && !savedSet.has(key)).length,
+          removed: saved.filter((key) => counts(key) && !currentSet.has(key)).length,
+          body,
+        };
+      }
+
+      return { overlay, displayText, tagCount: saved.length, on, changes };
+    })
+    .sort((first, second) => Number(second.on) - Number(first.on) || second.overlay.lastUsed - first.overlay.lastUsed);
 }
 
 // a template takes in the characters already ticked, in the order they were. one whose copy in the prompt was edited
@@ -187,7 +266,7 @@ function addTemplate(text: string, template: Overlay) {
 export function toggleOverlay(text: string, overlay: Overlay, on: boolean) {
   const body = fromStored(overlay.text);
   const filler = overlay.gender ? placeholderFiller(body, overlay.gender) : null;
-  const filledBase = filledPlace(text, overlay)?.character === false;
+  const hadCharacters = characterGenders(text).length > 0;
   const wasFilled = overlayStore.filled.includes(overlay.id);
   overlayStore.filled = overlayStore.filled.filter((id) => id !== overlay.id);
   overlay.lastUsed = Date.now();
@@ -197,7 +276,7 @@ export function toggleOverlay(text: string, overlay: Overlay, on: boolean) {
   }
   if (on) return withCharacterCount(body.includes(PLACEHOLDER) ? addTemplate(text, overlay) : withOverlay(text, overlay.name, body));
   const emptied = wasFilled && filler && !overlayNames(text).has(overlay.name) ? emptyPlaceholder(text, filler) : withoutOverlay(text, overlay.name);
-  return withCharacterCount(emptied, filledBase);
+  return withCharacterCount(emptied, hadCharacters);
 }
 
 // a /c block saved as an overlay, which then gets /o lines around it so it shows ticked
