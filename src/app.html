@@ -62,7 +62,7 @@
       (() => {
         let lastError = '';
         const show = (error) => {
-          lastError = String((error && (error.stack || error.message)) || error);
+          lastError = error && error.stack ? `${error}\n\n${error.stack}` : String((error && error.message) || error);
           const output = document.getElementById('splash-error');
           if (output) output.textContent = lastError;
         };

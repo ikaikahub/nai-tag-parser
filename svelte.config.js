@@ -12,6 +12,9 @@ const config = {
     adapter: adapter({
       fallback: "index.html",
     }),
+    // one bundle, since Safari before 27 can run a module before the top-level await of one it imports has finished
+    // (WebKit bug 242740). the files load from the app itself, so splitting them gains nothing anyway
+    output: { bundleStrategy: "single" },
   },
 };
 
