@@ -498,6 +498,25 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
+    // iOS shifts the page down to clear the status bar by default, which leaves a black strip at the bottom. with
+    // that off the page fills the screen and pads itself with env(safe-area-inset-*)
+    #[cfg(target_os = "ios")]
+    let builder = builder.setup(|app| {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use tauri::Manager;
+
+        // UIScrollViewContentInsetAdjustmentNever
+        const NEVER: isize = 2;
+        let window = app.get_webview_window("main").expect("the app has a main window");
+        window.with_webview(|webview| unsafe {
+            let web_view: *mut AnyObject = webview.inner().cast();
+            let scroll_view: *mut AnyObject = msg_send![web_view, scrollView];
+            let _: () = msg_send![scroll_view, setContentInsetAdjustmentBehavior: NEVER];
+        })?;
+        Ok(())
+    });
+
     builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())

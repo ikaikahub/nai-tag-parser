@@ -135,7 +135,9 @@ more base tags
 </script>
 
 <div class="flex h-dvh flex-col">
-  <header class="flex h-10 shrink-0 items-center gap-4 border-b border-border bg-card px-3 md:h-12">
+  <header
+    class="flex h-[calc(2.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-4 border-b border-border bg-card px-3 pt-[env(safe-area-inset-top)] md:h-[calc(3rem+env(safe-area-inset-top))]"
+  >
     <div class="flex h-full min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
       <img src={asset('/favicon.png')} alt="" class="size-6 shrink-0" /><span class="shrink-0 max-md:hidden">Bocchi Tagger</span>
       <!-- the tabs scroll sideways when the screen is too narrow for all of them -->

@@ -2828,6 +2828,7 @@ dependencies = [
  "image",
  "llama-cpp-2",
  "memchr",
+ "objc2",
  "ort",
  "ort-sys",
  "serde",
