@@ -18,6 +18,10 @@ on:
         description: Build Android
         type: boolean
         default: true
+      ios:
+        description: Build iOS (unsigned, for sideloading)
+        type: boolean
+        default: false
       release_tag:
         description: Release tag (e.g. v0.1.0). Leave empty to only upload artifacts.
         type: string
@@ -234,3 +238,32 @@ jobs:
           name: ${{ steps.release_title.outputs.title }}
           target_commitish: ${{ github.sha }}
           files: dist/*
+
+  # only when asked for, Mac runners cost the most. the .ipa is unsigned, the sideloading tool signs it
+  ios:
+    if: inputs.ios
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri ios init --ci
+      - run: pnpm tauri ios build --ci --target aarch64 --no-sign
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bocchi-tagger-ios
+          retention-days: 7
+          if-no-files-found: error
+          path: src-tauri/gen/apple/build/**/*.ipa

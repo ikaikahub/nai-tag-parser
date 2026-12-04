@@ -39,7 +39,8 @@
   ];
   const COPIED_MS = 1500;
   // ONNX Runtime isn't built for phones yet
-  const onPhone = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  // iPadOS calls itself a Mac, the touch screen gives it away
+  const onPhone = /Android|iPhone|iPad/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
   // the sidebar's drawer on phones
   let drawerOpen = $state(false);

@@ -215,8 +215,8 @@
     void comfyOptions.schedulers;
     untrack(() =>
       reconcileComfySetup(previewSetup, comfyOptions, server, {
-        setModel: (model) => (previewSetup = setupFor(model)),
-        setLora: (lora) => (previewSetup = setupFor(previewSetup.model, lora)),
+        setModel: (model) => (previewSetup = setupFor(model, undefined, previewSetup)),
+        setLora: (lora) => (previewSetup = setupFor(previewSetup.model, lora, previewSetup)),
         notify: visible,
       }),
     );
@@ -335,6 +335,9 @@
       tagsSelection = { start: tags.length, end: tags.length };
     });
   });
+
+  // TIPO is left out of the iOS build. iPadOS calls itself a Mac, and there's no Mac build
+  const onIos = /iPhone|iPad|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
 
   $effect(() => {
     if (!visible) return;
@@ -874,8 +877,8 @@
       bind:mode={previewSetup.mode}
       lora={previewSetup.lora}
       bind:loraStrength={previewSetup.loraStrength}
-      onmodelchange={(model) => (previewSetup = setupFor(model))}
-      onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora))}
+      onmodelchange={(model) => (previewSetup = setupFor(model, undefined, previewSetup))}
+      onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora, previewSetup))}
     />
     <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
       <div class="flex flex-col gap-3">
@@ -920,8 +923,10 @@
     {/if}
     {#if downloaded === false && (!selecting || varyWithTipo)}
       <div class="flex flex-col gap-2 rounded-lg bg-card p-3 text-sm">
-        <span>{modelLabel} needs to be downloaded once.</span>
-        {#if download}
+        <span>{onIos ? "TIPO isn't available on iPad" : `${modelLabel} needs to be downloaded once.`}</span>
+        {#if onIos}
+          <!-- nothing to download -->
+        {:else if download}
           <Progress class="w-full" value={download.total ? download.downloaded : null} max={download.total ?? 100} />
           <span class="text-xs opacity-60">
             {Math.round(download.downloaded / 1e6)}{download.total ? ` / ${Math.round(download.total / 1e6)}` : ''} MB

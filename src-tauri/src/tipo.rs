@@ -1,26 +1,39 @@
 // TIPO prompt generation (KBlueLeaf's tag models) running locally through llama.cpp
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::context::params::LlamaContextParams;
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::llama_backend::LlamaBackend;
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::llama_batch::LlamaBatch;
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::model::params::LlamaModelParams;
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::model::LlamaModel;
+#[cfg(not(target_os = "ios"))]
 use llama_cpp_2::sampling::LlamaSampler;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
+#[cfg(not(target_os = "ios"))]
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+#[cfg(not(target_os = "ios"))]
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_http::reqwest;
 
+#[cfg(not(target_os = "ios"))]
 const MAX_NEW_TOKENS: usize = 256;
+#[cfg(not(target_os = "ios"))]
 const MAX_CANDIDATES: u32 = 16;
+#[cfg(not(target_os = "ios"))]
 // the model goes on to write a whole second prompt after its answer
 const STOP_TEXT: &str = "\ntarget:";
+#[cfg(not(target_os = "ios"))]
 // llama.cpp picks a random seed per sampler for this value
 const RANDOM_SEED: u32 = u32::MAX;
 
@@ -56,8 +69,10 @@ impl TipoFile {
 #[derive(Default)]
 pub struct TipoCancel(AtomicBool);
 
+#[cfg(not(target_os = "ios"))]
 pub const CANCELLED: &str = "cancelled";
 
+#[cfg(not(target_os = "ios"))]
 struct Llama {
     // declared before the backend so it is dropped first
     loaded: Option<(TipoFile, LlamaModel)>,
@@ -65,8 +80,13 @@ struct Llama {
 }
 
 // llama.cpp's backend can only be initialised once per process, so it starts on first use and stays
+#[cfg(not(target_os = "ios"))]
 #[derive(Default)]
 pub struct TipoState(Mutex<Option<Llama>>);
+
+#[cfg(target_os = "ios")]
+#[derive(Default)]
+pub struct TipoState;
 
 #[derive(Clone, Serialize)]
 pub struct DownloadProgress {
@@ -146,13 +166,14 @@ pub async fn tipo_download_model(app: AppHandle, file: TipoFile, on_progress: Ch
 pub async fn tipo_delete_model(app: AppHandle, file: TipoFile) -> Result<(), String> {
     let path = file.path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let state: State<TipoState> = app.state();
-        let mut llama = state.0.lock().map_err(|error| error.to_string())?;
-        if let Some(llama) = llama.as_mut() {
+        #[cfg(not(target_os = "ios"))]
+        if let Some(llama) = app.state::<TipoState>().0.lock().map_err(|error| error.to_string())?.as_mut() {
             if llama.loaded.as_ref().is_some_and(|(loaded_file, _)| *loaded_file == file) {
                 llama.loaded = None;
             }
         }
+        #[cfg(target_os = "ios")]
+        let _ = app;
         fs::remove_file(path).map_err(|error| error.to_string())
     })
     .await
@@ -166,6 +187,7 @@ pub fn tipo_cancel(cancel: State<TipoCancel>) {
 
 // returns each candidate's raw text, which continues the prompt's tag list and may add lines like "characters: ...".
 // a cancel ends it with the error CANCELLED
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub async fn tipo_generate(app: AppHandle, file: TipoFile, prompt: String, count: u32, seed: Option<u32>) -> Result<Vec<String>, String> {
     let path = file.path(&app)?;
@@ -180,6 +202,13 @@ pub async fn tipo_generate(app: AppHandle, file: TipoFile, prompt: String, count
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn tipo_generate() -> Result<Vec<String>, String> {
+    Err("TIPO isn't available on iPad".into())
+}
+
+#[cfg(not(target_os = "ios"))]
 fn generate(
     llama: &mut Option<Llama>,
     file: TipoFile,
