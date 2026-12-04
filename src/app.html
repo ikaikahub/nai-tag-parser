@@ -36,6 +36,15 @@
         to { transform: scale(1); opacity: 1; }
       }
 
+      #splash-error {
+        max-width: 90%;
+        max-height: 40%;
+        overflow: auto;
+        font: 400 0.75rem monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
       @media (prefers-reduced-motion: reduce) {
         #splash * { animation: none !important; }
       }
@@ -46,7 +55,31 @@
     <div id="splash">
       <img class="icon" src="%sveltekit.assets%/icon-192.png" alt="" />
       <span>Bocchi Tagger</span>
+      <pre id="splash-error"></pre>
     </div>
+    <!-- a startup that fails or stalls says why on the loading screen, a phone or tablet has no console to look in -->
+    <script>
+      (() => {
+        let lastError = '';
+        const show = (error) => {
+          lastError = String((error && (error.stack || error.message)) || error);
+          const output = document.getElementById('splash-error');
+          if (output) output.textContent = lastError;
+        };
+        addEventListener('error', (event) => show(event.error || event.message || `Couldn't load ${event.target.src || event.target.href}`), true);
+        addEventListener('unhandledrejection', (event) => show(event.reason));
+        // SvelteKit catches a page that fails to load and only logs it
+        const log = console.error;
+        console.error = (...values) => {
+          show(values[0]);
+          log(...values);
+        };
+        setTimeout(() => {
+          const output = document.getElementById('splash-error');
+          if (output && !lastError) output.textContent = `Still loading after 20 seconds\n${navigator.userAgent}`;
+        }, 20000);
+      })();
+    </script>
     <div style="display: contents">%sveltekit.body%</div>
   </body>
 </html>

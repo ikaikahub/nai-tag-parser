@@ -419,7 +419,13 @@ const REQUEST_TIMEOUT_MS = 30_000;
 async function comfyFetch(address: string, path: string, init: RequestInit = {}) {
   const base = comfyBase(address);
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  // aborts with whichever comes first. AbortSignal.any would do this, but iPadOS 16 doesn't have it
+  const either = new AbortController();
+  for (const source of init.signal ? [init.signal, timeout] : [timeout]) {
+    if (source.aborted) either.abort(source.reason);
+    else source.addEventListener('abort', () => either.abort(source.reason), { once: true, signal: either.signal });
+  }
+  const { signal } = either;
   try {
     return await fetch(new URL(path, base), { ...init, signal, headers: { ...init.headers, Origin: base.origin } });
   } catch (e) {
