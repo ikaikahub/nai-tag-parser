@@ -126,7 +126,8 @@ export type GenerationOptions = {
 
 // a saved request with another seed, for making more of the same image. it makes one image
 export function withSeed(record: GenerationRecord, seed: number): GenerationRecord {
-  const copy: GenerationRecord = structuredClone(record);
+  // through JSON, a record held in $state is a proxy that structuredClone refuses
+  const copy: GenerationRecord = JSON.parse(JSON.stringify(record));
   if (isComfyRecord(copy)) {
     const nodes = findNodes(copy.workflow);
     copy.workflow[nodes.sampler].inputs.seed = seed;
@@ -338,7 +339,7 @@ function decodeBase64(base64: string): Uint8Array {
 
 // adapts a saved ComfyUI workflow to the target server's installed models, LoRAs, samplers, and schedulers
 function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server: string): ComfyRecord {
-  const copy = structuredClone(record);
+  const copy: ComfyRecord = JSON.parse(JSON.stringify(record));
   const nodes = findNodes(copy.workflow);
   const loaderInputs = copy.workflow[nodes.loader].inputs;
   const named = String(loaderInputs[nodes.modelInput]);
@@ -419,7 +420,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
       if (options.record) {
         candidateRecord = adaptRecordForServer(options.record as ComfyRecord, serverOptions, server);
       } else {
-        const serverSetup = structuredClone(setup);
+        // through JSON, since a setup held in $state is a proxy that structuredClone refuses
+        const serverSetup: typeof setup = JSON.parse(JSON.stringify(setup));
         reconcileComfySetup(serverSetup, serverOptions, server, { notify: true });
         candidateRecord = buildGeneration({ ...options, setup: serverSetup, categories }) as ComfyRecord;
       }
