@@ -5,6 +5,9 @@
   import { overlayFill, overlayTokens } from '$lib/overlayText';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
+  import { fileBaseName, loraName } from '$lib/comfy';
+  import { comfyOptions } from '$lib/state/comfy.svelte';
+  import { loraAliases, loraStrengths } from '$lib/state/generate.svelte';
 
   let {
     value = $bindable(),
@@ -76,12 +79,23 @@
   const LINE_HEIGHT = 24;
   const LOOKUP_DELAY_MS = 180;
 
-  // completions for the tag being typed
-  type Popup = {
-    query: string;
-    items: TagSuggestion[];
-    index: number;
-  };
+  // completions for the tag or <lora: being typed
+  type LoraSuggestion = { file: string; name: string; alias: string | undefined };
+  type Popup = { query: string; index: number } & ({ kind: 'tags'; items: TagSuggestion[] } | { kind: 'loras'; items: LoraSuggestion[] });
+
+  // the name typed after a <lora: before the caret, start is where the <lora: is
+  function loraQueryAt(text: string, cursor: number) {
+    const match = text.slice(text.lastIndexOf('\n', cursor - 1) + 1, cursor).match(/<lora:([^<>:\n]*)$/i);
+    return match ? { query: match[1], start: cursor - match[0].length } : null;
+  }
+
+  // ComfyUI's LoRAs whose name or alias has the query in it
+  function loraSuggestions(query: string): LoraSuggestion[] {
+    const search = query.trim().toLowerCase();
+    return comfyOptions.loras
+      .map((file) => ({ file, name: loraName(fileBaseName(file)), alias: loraAliases[fileBaseName(file)] || undefined }))
+      .filter((lora) => lora.name.toLowerCase().includes(search) || lora.alias?.toLowerCase().includes(search));
+  }
 
   let textarea = $state<HTMLTextAreaElement>();
   let caretMarker = $state<HTMLSpanElement>();
@@ -129,17 +143,23 @@
   async function lookUp() {
     if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return closePopup();
     const cursor = textarea.selectionStart;
+    const lora = loraQueryAt(textarea.value, cursor);
+    if (lora) {
+      const items = loraSuggestions(lora.query);
+      popup = items.length ? { kind: 'loras', query: lora.query, items, index: 0 } : null;
+      return;
+    }
     const tag = getTagQuery(textarea.value, cursor);
     // an overlay's name isn't a tag to complete
     const line = textarea.value.slice(textarea.value.lastIndexOf('\n', cursor - 1) + 1, cursor);
     if (!tag || cursor <= tag.start || overlayTokens(line).some((token) => token.name !== null)) return closePopup();
-    if (popup?.query === tag.query) return;
+    if (popup?.kind === 'tags' && popup.query === tag.query) return;
 
     const id = ++requestId;
     try {
       const items = await suggestTags(tag.query);
       if (id !== requestId) return;
-      popup = items.length ? { query: tag.query, items, index: 0 } : null;
+      popup = items.length ? { kind: 'tags', query: tag.query, items, index: 0 } : null;
     } catch (error) {
       if (id !== requestId) return;
       console.warn('[tag-suggest] lookup failed', error);
@@ -147,12 +167,15 @@
     }
   }
 
-  // execCommand keeps the edit on the undo stack, setRangeText covers webviews without it
+  // execCommand keeps the edit on the undo stack, setRangeText covers webviews without it. an open popover that keeps
+  // focus inside itself takes it straight back, and execCommand would then insert at the box's old caret instead of
+  // replacing, so that edit isn't undoable
   function replaceText(start: number, end: number, insert: string, caretAfter: number) {
     if (!textarea) return;
     textarea.setSelectionRange(start, end);
+    const focused = document.activeElement === textarea;
     // inserting nothing doesn't delete in every webview
-    const edited = insert ? document.execCommand('insertText', false, insert) : start === end || document.execCommand('delete');
+    const edited = focused && (insert ? document.execCommand('insertText', false, insert) : start === end || document.execCommand('delete'));
     if (!edited) textarea.setRangeText(insert, start, end);
     textarea.setSelectionRange(caretAfter, caretAfter);
     value = textarea.value;
@@ -162,14 +185,25 @@
   // keyboard, and left as it was found
   function whileFocused(edit: () => void) {
     if (!textarea) return;
-    const wasFocused = document.activeElement === textarea;
+    const previousFocus = document.activeElement;
+    const wasFocused = previousFocus === textarea;
+    // on a touch screen, typing in another box like a LoRA's strength keeps its focus, so the keyboard doesn't close and
+    // open again on every key. there's no Ctrl+Z to keep the edit for there
+    const typingElsewhere = previousFocus instanceof HTMLInputElement || previousFocus instanceof HTMLTextAreaElement;
+    if (!wasFocused && typingElsewhere && matchMedia('(pointer: coarse)').matches) {
+      edit();
+      closePopup();
+      return;
+    }
     if (!wasFocused) textarea.inputMode = 'none';
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     edit();
     // the edit counts as typing, which would otherwise open suggestions for the last tag
     closePopup();
     if (!wasFocused) {
-      textarea.blur();
+      // what was being used, like a checkbox in an open dropdown, gets focus back
+      if (previousFocus instanceof HTMLElement && previousFocus !== document.body) previousFocus.focus({ preventScroll: true });
+      else textarea.blur();
       textarea.inputMode = 'text';
     }
   }
@@ -202,9 +236,28 @@
     closePopup();
   }
 
+  // writes the whole tag over the <lora: being typed and the rest of it, if it was already written out
+  function acceptLora(lora: LoraSuggestion) {
+    if (!textarea) return;
+    const text = textarea.value;
+    const cursor = textarea.selectionStart;
+    const query = loraQueryAt(text, cursor);
+    if (!query) return closePopup();
+    const end = cursor + (text.slice(cursor).match(/^[^<>,\n]*>/)?.[0].length ?? 0);
+    const tag = `<lora:${lora.name}:${loraStrengths[lora.file] ?? 1}>`;
+    const insert = /^\s*,/.test(text.slice(end)) ? tag : `${tag}, `;
+    replaceText(query.start, end, insert, query.start + insert.length);
+    closePopup();
+  }
+
   // the list can still show results for what was typed before the last few keys, so those get looked up first
   async function acceptCurrent(index: number) {
     if (!textarea || !popup) return;
+    if (popup.kind === 'loras') {
+      const query = loraQueryAt(textarea.value, textarea.selectionStart);
+      const lora = query?.query === popup.query ? popup.items[index] : query && loraSuggestions(query.query)[0];
+      return lora ? acceptLora(lora) : closePopup();
+    }
     const tag = getTagQuery(textarea.value, textarea.selectionStart);
     if (!tag || tag.query === popup.query) return accept(popup.items[index]);
 
@@ -295,32 +348,51 @@
       style:left="min({caret.left}px, 100% - min(18rem, 100%))"
       onmousedown={(e) => e.preventDefault()}
     >
-      {#each popup.items as item, index (item.value + ':' + index)}
-        <button
-          type="button"
-          role="option"
-          aria-selected={index === popup.index}
-          class={[
-            'flex w-full items-center gap-2 px-2 py-1 text-left text-xs',
-            index === popup.index ? 'bg-primary/20' : 'hover:bg-muted',
-          ]}
-          onclick={() => accept(item)}
-          onmouseenter={() => {
-            if (popup) popup.index = index;
-          }}
-        >
-          <span class="min-w-0 flex-1 truncate">{item.label}</span>
-          {#if item.antecedent}
-            <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
-          {/if}
-          {#if item.category === 'rating'}
-            <span class="text-[10px] uppercase opacity-45">rating</span>
-          {:else}
-            <span class="text-[10px] uppercase opacity-45">{item.category}</span>
-            <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
-          {/if}
-        </button>
-      {/each}
+      {#if popup.kind === 'loras'}
+        {#each popup.items as lora, index (lora.file)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={index === popup.index}
+            class={['flex w-full items-center gap-2 px-2 py-1 text-left text-xs', index === popup.index ? 'bg-primary/20' : 'hover:bg-muted']}
+            onclick={() => acceptLora(lora)}
+            onmouseenter={() => {
+              if (popup) popup.index = index;
+            }}
+          >
+            <span class="min-w-0 flex-1 truncate">{lora.alias ?? lora.name}</span>
+            {#if lora.alias}<span class="truncate text-[11px] opacity-50">{lora.name}</span>{/if}
+            <span class="text-[10px] uppercase opacity-45">lora</span>
+          </button>
+        {/each}
+      {:else}
+        {#each popup.items as item, index (item.value + ':' + index)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={index === popup.index}
+            class={[
+              'flex w-full items-center gap-2 px-2 py-1 text-left text-xs',
+              index === popup.index ? 'bg-primary/20' : 'hover:bg-muted',
+            ]}
+            onclick={() => accept(item)}
+            onmouseenter={() => {
+              if (popup) popup.index = index;
+            }}
+          >
+            <span class="min-w-0 flex-1 truncate">{item.label}</span>
+            {#if item.antecedent}
+              <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
+            {/if}
+            {#if item.category === 'rating'}
+              <span class="text-[10px] uppercase opacity-45">rating</span>
+            {:else}
+              <span class="text-[10px] uppercase opacity-45">{item.category}</span>
+              <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
+            {/if}
+          </button>
+        {/each}
+      {/if}
     </div>
   {/if}
 </div>

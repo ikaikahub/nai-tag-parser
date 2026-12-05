@@ -1,17 +1,14 @@
 import { formatTags, joinTags, parseTags, tagKey } from '$lib/tags';
 import { innermostSpan, overlaySpans, overlayTokens, unwrapOverlays, type OverlaySpan } from '$lib/overlayText';
 import type { TagCategory } from '$lib/tagSuggestions';
+import { BLOCK_END, CHARACTER_END, CHARACTER_START, DISABLED, EXTRAS, MARKER, MARKER_RUN, OVERLAY, UNDESIRED } from '$lib/promptMarkers';
 
-// markers: // disables the rest of the block, /c starts a character block, /u starts its undesired part
-const DISABLED = '//';
-const CHARACTER = '/c';
-const UNDESIRED = '/u';
-// a lone / ends the block, so the rest of the line starts a new one
-const BLOCK_END = '/';
-const MARKER = /\/\/|\/c|\/u/g;
-const MARKER_RUN = /^(?:\/\/|\/c|\/u)+/;
 // stands where a character goes, until an overlay with a gender fills it
 export const PLACEHOLDER = '<char>';
+
+// <lora:name:strength> picks an Anima LoRA by its file name, the strength can be left out. it isn't sent as a tag
+const LORA_TAG = /(<lora:[^<>\n]*>)/i;
+const LORA_PARTS = /^<lora:(.+?)(?::\s*(-?\d*\.?\d+)\s*)?>$/i;
 
 // NovelAI emphasis: { ] multiply by 1.05, } [ divide, 1.5:: sets a weight and :: resets it
 const EMPHASIS = /(-?\d*\.?\d+::|::|[{}[\]])/;
@@ -19,23 +16,30 @@ const BRACKET_STEP = 1.05;
 
 export type Segment = {
   readonly text: string;
-  readonly kind: 'marker' | 'emphasis' | 'text';
+  readonly kind: 'marker' | 'emphasis' | 'text' | 'lora';
   readonly disabled: boolean;
   readonly weight: number;
   // inside weight syntax, even one that works out to 1 like 1::tag::
   readonly emphasised: boolean;
-  // which character this is, counting /c blocks only, so stray / or base blocks don't renumber them
+  // which character this is, counting character blocks only, so stray / or base blocks don't renumber them
   readonly characterNumber: number | null;
 };
 
 export type Block = {
   readonly character: boolean;
+  // all of it, which is what's sent
   readonly positive: string;
   readonly undesired: string;
+  // a character block's own tags, the ones before its /x, and its extras after it, which go with whoever is in it
+  readonly ownPositive: string;
+  readonly ownUndesired: string;
+  readonly extrasPositive: string;
+  readonly extrasUndesired: string;
   // the overlay's name when the block is under a /o line
   readonly overlay: string | null;
-  // where the block starts, and whether nothing from another block comes before it on that line
+  // the lines it starts and ends on, and whether nothing from another block comes before it on its first line
   readonly startLine: number;
+  readonly endLine: number;
   readonly startsAtLineStart: boolean;
 };
 
@@ -48,7 +52,8 @@ export type BuiltPrompt = {
 
 type DraftSegment = { -readonly [K in keyof Segment]: Segment[K] };
 
-// blocks are runs of non-blank lines, which a lone / can also split
+// base blocks are runs of non-blank lines, which a lone / can also split. a character block runs from /char to /c,
+// through blank lines
 export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]; spans: OverlaySpan[] } {
   const lines: Segment[][] = [];
   const blocks: Block[] = [];
@@ -56,12 +61,18 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     character: false,
     positive: '',
     undesired: '',
+    ownPositive: '',
+    ownUndesired: '',
+    extrasPositive: '',
+    extrasUndesired: '',
     overlay: null as string | null,
     startLine: -1,
+    endLine: -1,
     startsAtLineStart: false,
   });
   let block = emptyBlock();
   let inUndesired = false;
+  let inExtras = false;
   let disabled = false;
   let numericWeight = 1;
   let numericSet = false;
@@ -72,16 +83,26 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
   const finishBlock = () => {
     if (block.positive.trim() || block.undesired.trim()) blocks.push(block);
     block = emptyBlock();
-    inUndesired = disabled = false;
+    inUndesired = inExtras = disabled = false;
     numericWeight = bracketWeight = 1;
     numericSet = false;
     openBrackets = 0;
   };
 
+  // a LoRA tag isn't sent, so the comma that follows it isn't either
+  let afterLora = false;
   const addContent = (content: string) => {
     if (disabled) return;
+    if (afterLora && content.trim()) {
+      content = content.replace(/^\s*,/, '');
+      afterLora = false;
+    }
     if (inUndesired) block.undesired += content;
     else block.positive += content;
+    if (inExtras && inUndesired) block.extrasUndesired += content;
+    else if (inExtras) block.extrasPositive += content;
+    else if (inUndesired) block.ownUndesired += content;
+    else block.ownPositive += content;
   };
 
   const spans = overlaySpans(text);
@@ -91,16 +112,19 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     lineOffset += line.length + 1;
     const segments: DraftSegment[] = [];
     lines.push(segments);
+    // a blank line ends a base block, and in a character block only ends disabled text
     if (!line.trim()) {
-      finishBlock();
+      if (block.character) disabled = false;
+      else finishBlock();
       continue;
     }
     const emit = (segmentText: string, kind: Segment['kind']) => {
       if (block.startLine === -1 && segmentText.trim()) {
         block.startLine = lineIndex;
-        block.startsAtLineStart = !segments.some((segment) => segment.text.trim() && !segment.text.startsWith('/o'));
+        block.startsAtLineStart = !segments.some((segment) => segment.text.trim() && !segment.text.startsWith(OVERLAY));
         block.overlay = innermostSpan(spans, offset + line.length - line.trimStart().length)?.name ?? null;
       }
+      if (segmentText.trim()) block.endLine = lineIndex;
       const weight = kind === 'text' ? numericWeight * bracketWeight : 1;
       const emphasised = kind === 'text' && (numericSet || openBrackets > 0);
       const characterNumber = block.character ? characterCount - 1 : null;
@@ -108,6 +132,7 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
       if (
         last &&
         last.kind === kind &&
+        kind !== 'lora' &&
         last.disabled === disabled &&
         last.weight === weight &&
         last.emphasised === emphasised &&
@@ -141,7 +166,17 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
       }
     };
 
+    // a LoRA tag is one piece even with spaces in its name, and stays out of the blocks
     const readText = (part: string) => {
+      for (const piece of part.split(LORA_TAG)) {
+        if (LORA_TAG.test(piece)) {
+          emit(piece, 'lora');
+          afterLora = !disabled;
+        } else readWords(piece);
+      }
+    };
+
+    const readWords = (part: string) => {
     for (const token of part.split(/(\s+)/)) {
       if (!token) continue;
       if (!token.trim()) {
@@ -149,9 +184,11 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
         addContent(token);
       } else if (token === BLOCK_END) {
         emit(token, 'marker');
-        finishBlock();
+        // in a character block it only ends disabled text
+        if (block.character) disabled = false;
+        else finishBlock();
       } else {
-        // markers can be written together like /c// as long as the word is only markers,
+        // markers can be written together like /char// as long as the word is only markers,
         // or ends in // with text after it like //tag, so words like /cat stay text
         const run = token.match(MARKER_RUN)?.[0] ?? '';
         if (!run || (run !== token && !run.endsWith(DISABLED))) {
@@ -159,37 +196,122 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
           continue;
         }
         for (const marker of run.match(MARKER)!) {
-          // a /c after some content starts the next character, only disabled text runs on to a blank line or /
-          const startsNextBlock = marker === CHARACTER && !disabled && (block.positive.trim() || block.undesired.trim());
-          if (startsNextBlock) finishBlock();
-          if (marker === CHARACTER && !block.character) {
-            block.character = true;
-            characterCount++;
+          if (marker === CHARACTER_START) {
+            // a base block before it ends, a /char inside a character block does nothing
+            if (!block.character) {
+              if (!disabled && (block.positive.trim() || block.undesired.trim())) finishBlock();
+              block.character = true;
+              characterCount++;
+            }
+            emit(marker, 'marker');
+          } else if (marker === CHARACTER_END) {
+            emit(marker, 'marker');
+            if (block.character) finishBlock();
+          } else {
+            if (marker === UNDESIRED) inUndesired = true;
+            else if (marker === EXTRAS && block.character) {
+              inExtras = true;
+              inUndesired = false;
+              // keeps the tags on either side of it from running together, like a line end does
+              block.positive += '\n';
+              block.undesired += '\n';
+            } else if (marker === DISABLED) disabled = true;
+            emit(marker, 'marker');
           }
-          else if (marker === UNDESIRED) inUndesired = true;
-          else disabled = true;
-          emit(marker, 'marker');
         }
         if (run !== token) emitContent(token.slice(run.length));
       }
     }
     };
 
-    // the /o markers aren't sent. one ends a character's block, the base prompt runs on through them
+    // the /o markers aren't sent. the base prompt runs on through them, a character block too
     const tokens = overlayTokens(line);
     let read = 0;
     for (const token of tokens) {
       readText(line.slice(read, token.start));
-      if (block.character) finishBlock();
       segments.push({ text: line.slice(token.start, token.end), kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
       read = token.end;
     }
     readText(line.slice(read));
+    // one that ends the line takes the comma before it instead
+    if (afterLora) {
+      if (inUndesired) block.undesired = block.undesired.replace(/,\s*$/, '');
+      else block.positive = block.positive.replace(/,\s*$/, '');
+      afterLora = false;
+    }
     // a line of only markers leaves no empty line behind
     if (!tokens.length || segments.some((segment) => segment.kind !== 'marker' && segment.text.trim())) addContent('\n');
   }
   finishBlock();
   return { lines, blocks, spans };
+}
+
+// a LoRA by its file name without the folder and extension, which is how <lora:> tags name it
+export type PromptLora = { name: string; strength: number };
+
+const loraTag = (lora: PromptLora) => `<lora:${lora.name}:${lora.strength}>`;
+
+export function parseLoraTag(tag: string): PromptLora | null {
+  const match = tag.match(LORA_PARTS);
+  const name = match?.[1].trim();
+  return name ? { name, strength: match![2] ? Number(match![2]) : 1 } : null;
+}
+
+// the LoRA tags that aren't disabled, where they are in the text. a name written twice counts once
+function loraTagsIn(text: string) {
+  const found: (PromptLora & { start: number; end: number })[] = [];
+  const textLines = text.split('\n');
+  let lineStart = 0;
+  // a line of only spaces has no segments, so each line starts where the text says
+  for (const [lineIndex, segments] of parsePrompt(text).lines.entries()) {
+    let offset = lineStart;
+    for (const segment of segments) {
+      const lora = segment.kind === 'lora' && !segment.disabled ? parseLoraTag(segment.text) : null;
+      if (lora) found.push({ ...lora, start: offset, end: offset + segment.text.length });
+      offset += segment.text.length;
+    }
+    lineStart += textLines[lineIndex].length + 1;
+  }
+  return found;
+}
+
+export function promptLoras(text: string): PromptLora[] {
+  const byName = new Map<string, PromptLora>();
+  for (const { name, strength } of loraTagsIn(text)) {
+    if (!byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), { name, strength });
+  }
+  return [...byName.values()];
+}
+
+// the text with these LoRAs' tags. ones already written keep their place and get the new strength, the others are
+// taken out, and new ones go at the very end
+export function withPromptLoras(text: string, loras: readonly PromptLora[]) {
+  const wanted = new Map(loras.map((lora) => [lora.name.toLowerCase(), lora]));
+  const written = new Set<string>();
+  const tags = loraTagsIn(text);
+  let result = text;
+  for (const tag of tags.toReversed()) {
+    const key = tag.name.toLowerCase();
+    const lora = wanted.get(key);
+    // the first time a name is written is the one that stays
+    const keeps = lora && !tags.some((other) => other.start < tag.start && other.name.toLowerCase() === key);
+    if (keeps) {
+      written.add(key);
+      result = result.slice(0, tag.start) + loraTag(lora) + result.slice(tag.end);
+      continue;
+    }
+    // the comma after it goes too, or the one before it when it ends the line
+    const rest = result.slice(tag.end);
+    const after = rest.match(/^[ \t]*,[ \t]*/)?.[0].length ?? 0;
+    const endsLine = !after && /^[ \t]*(\n|$)/.test(rest);
+    const before = endsLine ? (result.slice(0, tag.start).match(/,?[ \t]*$/)?.[0].length ?? 0) : 0;
+    result = result.slice(0, tag.start - before) + result.slice(tag.end + after);
+  }
+  const added = loras.filter((lora) => !written.has(lora.name.toLowerCase())).map(loraTag);
+  if (!added.length) return result;
+  const trimmed = result.trimEnd();
+  const separator = !trimmed ? '' : trimmed.endsWith(',') ? ' ' : ', ';
+  return trimmed + separator + added.join(', ');
 }
 
 function buildPromptFromBlocks(blocks: readonly Block[]): BuiltPrompt {
@@ -333,7 +455,7 @@ const plainTag = (tag: string) => tag.replace(/[{}[\]]|-?[\d.]+::|::/g, '').trim
 // words that only say a character's gender, which the count tags already do
 const GENDER_WORDS = new Set(['girl', 'boy', 'other', 'woman', 'man', 'female', 'male', '1girl', '1boy', '1other']);
 
-// a /c block's name is the tag Danbooru has as a character. a name it knows as something else, like sunna which is
+// a character block's name is the tag Danbooru has as a character. a name it knows as something else, like sunna which is
 // an artist there, or one matching the block's overlay still counts. without any of those it's an original character
 function characterName(tags: readonly string[], overlay: string | null, categories: ReadonlyMap<string, TagCategory>) {
   const categoryOf = (tag: string) => categories.get(tagKey(plainTag(tag)));
@@ -346,8 +468,8 @@ function characterName(tags: readonly string[], overlay: string | null, categori
 }
 
 // Anima has no character prompts, so the prompt starts with one list ordered quality, count, character, series,
-// artist, general, with each /c character's name in the character spot. the line breaks typed are kept, general tags
-// stay on their own lines. under it each /c character with more than a name gets "name: tags", an original one is
+// artist, general, with each character block's name in the character spot. the line breaks typed are kept, general tags
+// stay on their own lines. under it each character with more than a name gets "name: tags", an original one is
 // "character 1: tags", and their undesired tags join the overall undesired content
 export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: string, categories: ReadonlyMap<string, TagCategory> = new Map()) {
   const { blocks } = parsePrompt(text);
@@ -416,7 +538,7 @@ export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: st
 
 export type Gender = 'female' | 'male' | 'other';
 
-// the word a character's /c block starts with
+// the word a character block starts with
 export const GENDER_WORD = { female: 'girl', male: 'boy', other: 'other' } as const satisfies Record<Gender, string>;
 
 const GENDER_TAGS: Readonly<Record<Gender, ReadonlySet<string>>> = {
@@ -446,23 +568,40 @@ export function baseGender(blocks: readonly Block[]): Gender | null {
   return null;
 }
 
-// a /c block written back out on one line, the way an overlay saves it
-export function characterBlockText(block: Block) {
-  const positive = formatTags(parseTags(block.positive));
-  const undesired = formatTags(parseTags(block.undesired));
-  return [CHARACTER, positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
+// a block part written out on one line, with its undesired tags after a /u
+function partText(positive: string, undesired: string) {
+  const wanted = formatTags(parseTags(positive));
+  const unwanted = formatTags(parseTags(undesired));
+  return [wanted, unwanted && `${UNDESIRED} ${unwanted}`].filter(Boolean).join(' ');
 }
 
-// a character's tags the way a new overlay saves them, without the /c and gender word that go in when it's used
+// a block's tags without its extras, which aren't the character's. a base block has no extras
+const ownPositive = (block: Block) => (block.character ? block.ownPositive : block.positive);
+const ownUndesired = (block: Block) => (block.character ? block.ownUndesired : block.undesired);
+
+// a character block's own part written back out on one line, the way an overlay saves it
+export const characterBlockText = (block: Block) =>
+  [CHARACTER_START, partText(block.ownPositive, block.ownUndesired), CHARACTER_END].filter(Boolean).join(' ');
+
+// a character's tags the way a new overlay saves them, without the /char, /c and gender word that go in when it's
+// used, and without any extras
 export function characterTags(text: string) {
   const blocks = parsePrompt(text).blocks;
-  const positive = formatTags(blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !isGenderWord(tag)));
-  const undesired = formatTags(blocks.flatMap((block) => parseTags(block.undesired)));
-  return [positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
+  const positive = blocks.flatMap((block) => parseTags(ownPositive(block))).filter((tag) => !isGenderWord(tag));
+  return partText(formatTags(positive), blocks.map(ownUndesired).join(','));
 }
 
-// what a character overlay saved without its /c puts in the prompt
-export const withCharacterMarker = (tags: string, gender: Gender) => `${CHARACTER} ${GENDER_WORD[gender]}, ${tags}`;
+// every character block's extras in the text, which an overlay's copy can have without it counting as a change
+export const extrasText = (text: string) =>
+  parsePrompt(text)
+    .blocks.flatMap((block) => [block.extrasPositive, block.extrasUndesired])
+    .join(',');
+
+// what a character overlay saved without its /char puts in the prompt
+export const withCharacterMarker = (tags: string, gender: Gender) => `${CHARACTER_START} ${GENDER_WORD[gender]}, ${tags} ${CHARACTER_END}`;
+
+// a line the base prompt's first paragraph doesn't run on into
+const STARTS_BLOCK = new RegExp(`^\\s*(?:${[OVERLAY, CHARACTER_START, UNDESIRED, BLOCK_END].join('|')})`);
 
 const countTag = (count: number, word: string) => (count >= 6 ? `6+${word}s` : count === 1 ? `1${word}` : `${count}${word}s`);
 
@@ -479,7 +618,7 @@ export function withCountTags(
     .filter(Boolean)
     .join(', ');
   const lines = text.split('\n');
-  const startsBlock = (line: string) => /^\s*\/[ocu/]/.test(line);
+  const startsBlock = (line: string) => STARTS_BLOCK.test(line);
   let first = 0;
   while (first < lines.length - 1) {
     const tokens = overlayTokens(lines[first]);
@@ -507,52 +646,60 @@ export function withCountTags(
 }
 
 // what fills a placeholder: the overlay's character tags and any undesired tags. the gender word is kept apart, it only
-// goes in after a /c, the base prompt gets a count tag instead
+// goes in a character block, the base prompt gets a count tag instead
 export function placeholderFiller(overlayText: string, gender: Gender) {
   const blocks = parsePrompt(overlayText).blocks;
-  const tags = blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !isGenderWord(tag));
+  const tags = blocks.flatMap((block) => parseTags(ownPositive(block))).filter((tag) => !isGenderWord(tag));
   return {
     tags: formatTags(tags),
     word: GENDER_WORD[gender],
-    undesired: formatTags(blocks.flatMap((block) => parseTags(block.undesired))),
+    undesired: formatTags(blocks.flatMap((block) => parseTags(ownUndesired(block)))),
   };
 }
 
 type Filler = ReturnType<typeof placeholderFiller>;
 
 const inCharacterBlock = (text: string, line: number, blocks: readonly Block[] = parsePrompt(text).blocks) =>
-  !!blocks.findLast((block) => block.startLine <= line)?.character;
+  blocks.some((block) => block.character && block.startLine <= line && line <= block.endLine);
 
-// where the filled tags are, only as whole tags, so a name doesn't match inside a longer one like name (series)
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// where the filled tags are, only as whole tags, so a name doesn't match inside a longer one like name (series). in a
+// character block its undesired tags were filled in right after them
 export function findFilled(text: string, filler: Filler, blocks?: readonly Block[]) {
   const lines = text.split('\n');
-  for (const filled of [`${filler.word}, ${filler.tags}`, filler.tags]) {
-    const escaped = filled.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const wholeTags = new RegExp(`(?<=(?:^|,|/c)\\s*)${escaped}(?=\\s*(?:,|$|/u|/o))`);
+  const characterFills = [
+    filler.undesired && `${filler.word}, ${filler.tags} ${UNDESIRED} ${filler.undesired}`,
+    `${filler.word}, ${filler.tags}`,
+  ].filter(Boolean);
+  for (const filled of [...characterFills, filler.tags]) {
+    const before = `(?:^|,|${CHARACTER_START})`;
+    const after = `(?:,|$|${[UNDESIRED, EXTRAS, CHARACTER_END, OVERLAY].join('|')})`;
+    const wholeTags = new RegExp(`(?<=${before}\\s*)${escapeRegex(filled)}(?=\\s*${after})`);
     const line = lines.findIndex((each) => wholeTags.test(each));
     if (line !== -1) return { line, wholeTags, character: inCharacterBlock(text, line, blocks) };
   }
   return null;
 }
 
-// the line after the block that holds the given line, where its undesired tags go
-function blockEnd(lines: readonly string[], index: number) {
-  let end = index + 1;
-  while (end < lines.length && lines[end].trim() && !/^\s*\/(c|o|$)/.test(lines[end])) end++;
-  return end;
-}
-
+// a character block gets the undesired tags right after the character's, before any extras. in the base prompt they
+// go on a line of their own at the end of its block
 export function fillPlaceholder(text: string, filler: Filler) {
   const lines = text.split('\n');
   const index = lines.findIndex((line) => line.includes(PLACEHOLDER));
   if (index === -1) return text;
-  const filled = inCharacterBlock(text, index) ? `${filler.word}, ${filler.tags}` : filler.tags;
-  lines[index] = lines[index].replace(PLACEHOLDER, () => filled);
+  const blocks = parsePrompt(text).blocks;
+  if (inCharacterBlock(text, index, blocks)) {
+    const undesired = filler.undesired ? ` ${UNDESIRED} ${filler.undesired}` : '';
+    lines[index] = lines[index].replace(PLACEHOLDER, () => `${filler.word}, ${filler.tags}${undesired}`);
+    return lines.join('\n');
+  }
+  lines[index] = lines[index].replace(PLACEHOLDER, () => filler.tags);
   if (filler.undesired) {
-    const end = blockEnd(lines, index);
+    const end = blocks.find((block) => block.startLine <= index && index <= block.endLine)?.endLine ?? index;
     // it goes before a /o closing the block, to stay inside it
-    const [, content, closes] = lines[end - 1].match(/^(.*?)((?:\s*\/o)*)\s*$/)!;
-    lines.splice(end - 1, 1, content, `${UNDESIRED} ${filler.undesired}${closes}`);
+    const [, content, closes] = lines[end].match(new RegExp(`^(.*?)((?:\\s*${OVERLAY})*)\\s*$`))!;
+    lines.splice(end, 1, content, `${UNDESIRED} ${filler.undesired}${closes}`);
   }
   return lines.join('\n');
 }
@@ -563,6 +710,7 @@ export function emptyPlaceholder(text: string, filler: Filler) {
   if (!found) return text;
   const lines = text.split('\n');
   lines[found.line] = lines[found.line].replace(found.wholeTags, () => PLACEHOLDER);
+  if (found.character) return lines.join('\n');
   const unwanted = `${UNDESIRED} ${filler.undesired}`;
   const undesired = lines.findIndex((line, index) => index > found.line && line.startsWith(unwanted));
   if (filler.undesired && undesired !== -1) {
@@ -573,15 +721,15 @@ export function emptyPlaceholder(text: string, filler: Filler) {
   return lines.join('\n');
 }
 
-// takes a character's name off the lines outside /c blocks, for one that has its own block. generation puts the names
-// at the front itself
+// takes a character's name off the lines outside character blocks, for one that has its own block. generation puts the
+// names at the front itself
 export function withoutBaseTag(text: string, tag: string) {
   const { blocks } = parsePrompt(text);
   if (!blocks.some((block) => block.character && parseTags(block.positive).some((each) => tagKey(plainTag(each)) === tagKey(tag)))) return text;
   return text
     .split('\n')
     .map((line, index) => {
-      if (/^\s*\/c/.test(line) || blocks.findLast((block) => block.startLine <= index)?.character) return line;
+      if (inCharacterBlock(text, index, blocks)) return line;
       const pieces = line.split(',');
       const kept = pieces.filter((piece) => tagKey(plainTag(piece)) !== tagKey(tag));
       return kept.length === pieces.length ? line : kept.join(',').trim();
@@ -601,47 +749,48 @@ export function withoutFilled(text: string, filler: Filler) {
   return lines.join('\n');
 }
 
-// the prompt as a template: each named character becomes <char>. a /c block with one loses its gender word, and the
-// count tags go, filling a placeholder brings them back
-export function placeholderPrompt(text: string, isCharacter: (tag: string) => boolean) {
-  const hasCharacter = (body: string) => parsePrompt(body).blocks.some((block) => parseTags(block.positive).some((tag) => isCharacter(plainTag(tag))));
-  const unwrapped = unwrapOverlays(text, (span) => hasCharacter(text.slice(span.nameEnd, span.bodyEnd)));
-  const lines = unwrapped.split('\n');
-  const { blocks } = parsePrompt(unwrapped);
-  // which lines belong to a /c block with a named character
-  const named = blocks.map((block, index) => ({
-    start: block.startLine,
-    end: blocks[index + 1]?.startLine ?? lines.length,
-    character: block.character,
-    replaces: block.character && parseTags(block.positive).some((tag) => isCharacter(plainTag(tag))),
-  }));
-  const placed = new Set<number>();
+const CHARACTER_START_TOKEN = new RegExp(`(?<=^|[\\s,])${CHARACTER_START}(?=[\\s,/]|$)`);
+const CHARACTER_END_TOKEN = new RegExp(`(?<=^|[\\s,])${CHARACTER_END}(?=[\\s,]|$)`, 'g');
 
+// the prompt as a template: each named character becomes <char>. a character block with one keeps only its extras,
+// so its own tags and gender word go, and the count tags go, filling a placeholder brings them back
+export function placeholderPrompt(text: string, isCharacter: (tag: string) => boolean) {
+  const namesCharacter = (tags: string) => parseTags(tags).some((tag) => isCharacter(plainTag(tag)));
+  const hasCharacter = (body: string) => parsePrompt(body).blocks.some((block) => namesCharacter(ownPositive(block)));
+  const lines = unwrapOverlays(text, (span) => hasCharacter(text.slice(span.nameEnd, span.bodyEnd))).split('\n');
+
+  // each character block with a named character, from the last, written again on one line around a <char>
+  const named = parsePrompt(lines.join('\n')).blocks.filter((block) => block.character && namesCharacter(block.ownPositive));
+  for (const block of named.toReversed()) {
+    const first = lines[block.startLine];
+    const last = lines[block.endLine];
+    const before = first.slice(0, Math.max(first.search(CHARACTER_START_TOKEN), 0));
+    const closer = [...last.matchAll(CHARACTER_END_TOKEN)].at(-1);
+    const after = closer ? last.slice(closer.index + CHARACTER_END.length) : '';
+    const extras = partText(block.extrasPositive, block.extrasUndesired);
+    const rebuilt = [CHARACTER_START, PLACEHOLDER, extras && `${EXTRAS} ${extras}`, CHARACTER_END].filter(Boolean).join(' ');
+    lines.splice(block.startLine, block.endLine - block.startLine + 1, `${before}${rebuilt}${after}`);
+  }
+
+  // the base prompt's characters become <char> too, and its count tags go
+  const rebuiltText = lines.join('\n');
+  const blocks = parsePrompt(rebuiltText).blocks;
   return lines
     .map((whole, lineIndex) => {
+      if (inCharacterBlock(rebuiltText, lineIndex, blocks)) return whole;
       // the /o markers at the end of a line are kept as they are
-      const [, line, tail] = whole.match(/^(.*?)((?:\s*(?<=^|[\s,])\/o(?:\s+[^/]+)?)*)\s*$/)!;
-      const blockIndex = named.findLastIndex((block) => block.start <= lineIndex);
-      const block = named[blockIndex];
-      if (!line.trim() || (block?.character && !block.replaces)) return whole;
-      const [, marker, wanted, undesired] = line.match(/^(\s*(?:\/c\s*)?)(.*?)(\s*\/u.*)?$/)!;
+      const [, line, tail] = whole.match(new RegExp(`^(.*?)((?:\\s*(?<=^|[\\s,])${OVERLAY}(?:\\s+[^/]+)?)*)\\s*$`))!;
+      if (!line.trim()) return whole;
+      const [, wanted, undesired] = line.match(new RegExp(`^(.*?)(\\s*${UNDESIRED}.*)?$`))!;
       const pieces = wanted.split(',').map((piece) => piece.trim()).filter(Boolean);
       const kept = pieces.flatMap((piece) => {
         const tag = plainTag(piece);
-        if (block?.replaces) {
-          if (GENDER_WORDS.has(tagKey(tag))) return [];
-          if (!isCharacter(tag)) return [piece];
-          // one placeholder per /c block
-          if (placed.has(blockIndex)) return [];
-          placed.add(blockIndex);
-          return [PLACEHOLDER];
-        }
         if (COUNT_TAG.test(tagKey(tag))) return [];
         return [isCharacter(tag) ? PLACEHOLDER : piece];
       });
-      if (!kept.length && !marker.trim() && !undesired) return tail.trim() || null;
+      if (!kept.length && !undesired) return tail.trim() || null;
       const comma = kept.length && wanted.trim().endsWith(',') ? ',' : '';
-      return `${marker}${kept.join(', ')}${comma}${undesired ?? ''}${tail}`.trimEnd();
+      return `${kept.join(', ')}${comma}${undesired ?? ''}${tail}`.trimEnd();
     })
     .filter((line) => line !== null)
     .join('\n')

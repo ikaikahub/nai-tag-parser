@@ -6,6 +6,7 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
+  import InfoTip from './InfoTip.svelte';
   import { normalizeServerAddress } from '$lib/comfy';
   import { comfyOptions, comfyServerStatus, probeComfyServers, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import { comfyAddresses, settings } from '$lib/state/settings.svelte';
@@ -149,7 +150,13 @@
 
 <div class="flex flex-col gap-1.5">
   <div class="flex items-center justify-between gap-2">
-    <span class="text-sm">🖥️ ComfyUI servers</span>
+    <span class="flex items-center gap-1.5 text-sm">
+      🖥️ ComfyUI servers
+      <InfoTip label="About ComfyUI servers">
+        Drag to prioritize — uses the first reachable server. For Anima models, ComfyUI needs the model in
+        models/diffusion_models, qwen_3_06b_base in text_encoders and qwen_image_vae in vae.
+      </InfoTip>
+    </span>
     {#if list.length}
       <Button
         type="button"
@@ -231,9 +238,4 @@
     />
     <Button type="submit" variant="outline" size="sm" title="Add ComfyUI server" disabled={!newAddress.trim()}>➕</Button>
   </form>
-
-  <span class="text-xs opacity-60">
-    Drag to prioritize — uses the first reachable server. For Anima models, ComfyUI needs the model in models/diffusion_models,
-    qwen_3_06b_base in text_encoders and qwen_image_vae in vae.
-  </span>
 </div>

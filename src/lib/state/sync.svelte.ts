@@ -1,14 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { untrack } from 'svelte';
 import { renameSpans } from '$lib/overlayText';
 import { tagKey } from '$lib/tags';
-import { prompt } from './generate.svelte';
+import { loraAliases, prompt } from './generate.svelte';
 import {
   changedOverlays,
   importOverlays,
   overlayAdditions,
   overlayStore,
   takeOverlayVersion,
+  withNewSyntax,
   type Overlay,
 } from './overlays.svelte';
 import { comfyAddresses, settings } from './settings.svelte';
@@ -24,12 +26,14 @@ type Shared = {
   promptBlacklist: string[];
   customPresets: Presets;
   apiKey: string | null;
+  // by LoRA file name, see loraAliases
+  loraAliases: Record<string, string>;
 };
 
 export type SyncPeer = { id: string; name: string };
 
-// what a device has that this one doesn't. changedOverlays: its versions of overlays saved here that differ
-export type Additions = Shared & { changedOverlays: Overlay[] };
+// what a device has that this one doesn't. changedOverlays and changedLoraAliases: its versions of ones here that differ
+export type Additions = Shared & { changedOverlays: Overlay[]; changedLoraAliases: Record<string, string> };
 export type AdditionKind = keyof Shared;
 
 const SHARE_DELAY_MS = 1000;
@@ -51,6 +55,7 @@ function sharedState(): Shared {
     promptBlacklist: settings.promptBlacklist,
     customPresets: settings.customPresets,
     apiKey: settings.apiKey,
+    loraAliases,
   });
 }
 
@@ -67,14 +72,20 @@ export async function fetchAdditions(device: string, skippedOverlayIds?: Readonl
     const saved = settings.customPresets[backend][kind];
     customPresets[backend][kind] = (shared.customPresets?.[backend]?.[kind] ?? []).filter((preset) => !saved.includes(preset));
   }
+  // a device that's still on the old prompt syntax
+  const incomingOverlays = withNewSyntax(shared.overlays ?? []);
+  // an alias cleared there isn't offered. one cleared here is kept as empty, so it only comes back with Import
+  const offeredAliases = Object.entries(shared.loraAliases ?? {}).filter(([, alias]) => alias);
   return {
-    overlays: overlayAdditions(shared.overlays ?? [], skippedOverlayIds),
-    changedOverlays: changedOverlays(shared.overlays ?? []),
+    overlays: overlayAdditions(incomingOverlays, skippedOverlayIds),
+    changedOverlays: changedOverlays(incomingOverlays),
     comfyAddresses: (shared.comfyAddresses ?? []).filter((address) => !addresses.has(address.trim())),
     promptBlacklist: (shared.promptBlacklist ?? []).filter((tag) => !blacklisted.has(tagKey(tag))),
     customPresets,
     // only fills in a missing key
     apiKey: settings.apiKey ? null : (shared.apiKey ?? null),
+    loraAliases: Object.fromEntries(offeredAliases.filter(([file]) => !(file in loraAliases))),
+    changedLoraAliases: Object.fromEntries(offeredAliases.filter(([file, alias]) => file in loraAliases && loraAliases[file] !== alias)),
   };
 }
 
@@ -96,10 +107,14 @@ export function importAdditions(additions: Additions, kinds: readonly AdditionKi
     else if (kind === 'customPresets') {
       for (const [backend, kind] of PRESET_LISTS) settings.customPresets[backend][kind].push(...additions.customPresets[backend][kind]);
     } else if (kind === 'apiKey' && additions.apiKey && !settings.apiKey) settings.apiKey = additions.apiKey;
+    else if (kind === 'loraAliases') {
+      Object.assign(loraAliases, additions.loraAliases);
+      if (withChanges) Object.assign(loraAliases, additions.changedLoraAliases);
+    }
   }
 }
 
-const ALL_KINDS: readonly AdditionKind[] = ['overlays', 'comfyAddresses', 'promptBlacklist', 'customPresets', 'apiKey'];
+const ALL_KINDS: readonly AdditionKind[] = ['overlays', 'comfyAddresses', 'promptBlacklist', 'customPresets', 'apiKey', 'loraAliases'];
 
 // overlays deleted here aren't brought back
 async function autoImport(device: string) {
@@ -135,6 +150,14 @@ export async function startSync() {
       androidBridge()?.setSyncing(enabled);
       invoke('sync_set_enabled', { enabled }).catch((error) => {
         sync.error = String(error);
+      });
+    });
+
+    // turning automatic importing on imports what the devices already found have right away
+    $effect(() => {
+      if (!settings.syncEnabled || !settings.syncAutoImport) return;
+      untrack(() => {
+        for (const peer of sync.peers) autoImport(peer.id);
       });
     });
 

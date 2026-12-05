@@ -14,7 +14,7 @@
   import PromptText from '$lib/components/PromptText.svelte';
   import { getGenerationDetails } from '$lib/db/generations';
   import { deleteImageRows, selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
-  import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration } from '$lib/generation';
+  import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration, withRecordLoras } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { deleteImages, gallery, galleryDirty, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
@@ -32,7 +32,7 @@
   import { GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { generationSettings, setupFor } from '$lib/state/generate.svelte';
   import { animaModel } from '$lib/comfy';
-  import { comfyUnavailable, handleUnreachable, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
+  import { anyComfyServerReachable, comfyUnavailable, handleUnreachable } from '$lib/state/comfy.svelte';
   import { settings } from '$lib/state/settings.svelte';
 
   const SEARCH_DELAY_MS = 200;
@@ -79,9 +79,10 @@
 
   // every way of using an image's prompt also goes to it on the Generate tab
   async function use(image: GalleryItem, mode: RestoreMode) {
-    if (mode !== 'text') restoreGenerationSettings((await getGenerationDetails(image.generation_id)).record, mode === 'seed', image.seed);
-    // one without an image isn't in the Generate tab's history
-    usePrompt(image.prompt_text, image.src ? image.entry_id : null);
+    const record = mode === 'text' ? null : (await getGenerationDetails(image.generation_id)).record;
+    // one without an image isn't in the Generate tab's history. the prompt goes in first, since it picks the LoRAs
+    await usePrompt(record ? withRecordLoras(record, image.prompt_text) : image.prompt_text, image.src ? image.entry_id : null);
+    if (record) restoreGenerationSettings(record, mode === 'seed', image.seed);
   }
 
   // ticks while previews run, for their progress
@@ -105,7 +106,7 @@
     if (localPreviewProgress.has(image.id)) return;
     const setup = promptPage.previewSetup ?? setupFor(generationSettings.model);
     const size = promptPage.previewSize ?? { ...generationSettings.size };
-    if (animaModel(setup.model) && !(await resolveActiveComfyServer())) {
+    if (animaModel(setup.model) && !(await anyComfyServerReachable())) {
       comfyUnavailable.open = true;
       return;
     }

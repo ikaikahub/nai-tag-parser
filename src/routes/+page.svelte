@@ -25,10 +25,10 @@
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, resetModelSettings, setupFor, switchLora, switchModel } from '$lib/state/generate.svelte';
+  import { generationSettings, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel } from '$lib/comfy';
-  import { comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
+  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras } from '$lib/state/comfy.svelte';
   import { overlayBody, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
@@ -293,7 +293,7 @@
     // a NovelAI job taken back while it was waiting never starts
     if (signal.aborted) return removeJob(job);
     // an address that doesn't answer would otherwise leave the job waiting until the connection gives up
-    if (job.comfy && !(await resolveActiveComfyServer())) {
+    if (job.comfy && !(await anyComfyServerReachable())) {
       comfyUnavailable.open = true;
       return removeJob(job);
     }
@@ -416,10 +416,9 @@
       model={generationSettings.model}
       bind:effort={generationSettings.effort}
       bind:mode={generationSettings.mode}
-      lora={generationSettings.lora}
-      bind:loraStrength={generationSettings.loraStrength}
+      loras={generationSettings.loras}
       onmodelchange={switchModel}
-      onlorachange={switchLora}
+      onloraschange={(loras) => editPrompt(withDropdownLoras(prompt.text, loras))}
     />
 
     <ImageSettings

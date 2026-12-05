@@ -3,6 +3,7 @@ import {
   characterBlockText,
   characterTags,
   emptyPlaceholder,
+  extrasText,
   fillPlaceholder,
   findFilled,
   genderOf,
@@ -29,6 +30,7 @@ import {
   withoutOverlay,
   type OverlaySpan,
 } from '$lib/overlayText';
+import { fromOldSyntax } from '$lib/oldPromptSyntax';
 import { parseTags } from '$lib/tags';
 import { favourites } from './favourites.svelte';
 import { persisted } from './persisted.svelte';
@@ -36,7 +38,7 @@ import { persisted } from './persisted.svelte';
 export type Overlay = {
   readonly id: string;
   name: string;
-  // the content between its /o lines, a character's starts with /c. overlays inside it are /o @id, so renames follow
+  // the content between its /o lines, a character's starts with /char. overlays inside it are /o @id, so renames follow
   text: string;
   gender: Gender | null;
   lastUsed: number;
@@ -50,8 +52,11 @@ export const overlayStore = await persisted('overlays.json', {
   removedIds: [] as string[],
 });
 
+// overlays written before /char, from here or another device or a backup, are converted
+export const withNewSyntax = (overlays: readonly Overlay[]) => overlays.map((overlay) => ({ ...overlay, text: fromOldSyntax(overlay.text) }));
+
 // overlays saved before they had ids get one
-overlayStore.overlays = overlayStore.overlays.map((overlay) => ({
+overlayStore.overlays = withNewSyntax(overlayStore.overlays).map((overlay) => ({
   ...overlay,
   id: overlay.id ?? crypto.randomUUID(),
   lastUsed: overlay.lastUsed ?? 0,
@@ -88,7 +93,7 @@ export function addChunkOverlays(chunks: readonly string[]) {
 
 // the saved chunks from before overlays become overlays once
 if (favourites.chunks.length) {
-  addChunkOverlays(favourites.chunks);
+  addChunkOverlays(favourites.chunks.map(fromOldSyntax));
   favourites.chunks = [];
 }
 
@@ -132,8 +137,11 @@ export function overlayChanges(text: string, overlay: Overlay) {
   const span = overlaySpans(text).find((each) => each.name === overlay.name);
   if (!span) return null;
   const saved = overlayTags(overlay);
-  const current = tagKeys(spanBody(text, span));
+  const body = spanBody(text, span);
   const template = overlay.text.includes(PLACEHOLDER);
+  // the extras of a character's /char block aren't part of the character
+  const extras = new Set(template ? [] : tagKeys(extrasText(body)));
+  const current = tagKeys(body);
   const ignored = new Set(
     template
       ? [PLACEHOLDER, 'girl', 'boy', 'other', ...overlayStore.overlays.filter((each) => each.gender).flatMap(overlayTags)]
@@ -143,9 +151,9 @@ export function overlayChanges(text: string, overlay: Overlay) {
   const counts = (key: string) =>
     !ignored.has(key) && !(template && /^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key)) && !(marked && isGenderWord(key));
   return {
-    added: current.filter((key) => counts(key) && !saved.includes(key)).length,
+    added: current.filter((key) => counts(key) && !saved.includes(key) && !extras.has(key)).length,
     removed: saved.filter((key) => counts(key) && !current.includes(key)).length,
-    body: spanBody(text, span),
+    body,
   };
 }
 
@@ -196,10 +204,12 @@ export type PreparedOverlayItem = {
   readonly changes: { readonly added: number; readonly removed: number; readonly body: string } | null;
 };
 
-// builds the overlay list state from a single parse of the prompt so typing doesn't re-parse per overlay
+// builds the overlay list state from a single parse of the prompt so typing doesn't re-parse per overlay. asTemplate
+// turns a template's copy back into what it saves, with <char> where its characters are
 export function prepareOverlayItems(
   text: string,
   parsed: { readonly blocks: readonly Block[]; readonly spans: readonly OverlaySpan[] },
+  asTemplate: (body: string) => string = (body) => body,
 ): PreparedOverlayItem[] {
   const overlayById = new Map(overlayStore.overlays.map((overlay) => [overlay.id, overlay]));
   const spanByName = new Map<string, OverlaySpan>();
@@ -232,16 +242,18 @@ export function prepareOverlayItems(
       let changes: PreparedOverlayItem['changes'] = null;
       if (span) {
         const body = spanBody(text, span);
-        const current = tagKeys(body);
+        const template = overlay.text.includes(PLACEHOLDER);
+        // a template compares what Update would save, so the character standing in a <char> isn't a change
+        const current = tagKeys(template ? asTemplate(body) : body);
+        const extras = new Set(template ? [] : tagKeys(extrasText(body)));
         const savedSet = new Set(saved);
         const currentSet = new Set(current);
-        const template = overlay.text.includes(PLACEHOLDER);
         const marked = addsCharacterMarker(overlay);
         const counts = (key: string) =>
           (!template || (!templateIgnored.has(key) && !/^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key))) &&
           !(marked && isGenderWord(key));
         changes = {
-          added: current.filter((key) => counts(key) && !savedSet.has(key)).length,
+          added: current.filter((key) => counts(key) && !savedSet.has(key) && !extras.has(key)).length,
           removed: saved.filter((key) => counts(key) && !currentSet.has(key)).length,
           body,
         };
@@ -298,7 +310,7 @@ export function toggleOverlay(text: string, overlay: Overlay, on: boolean) {
 export function addBlockOverlay(text: string, block: Block, name: string) {
   const gender = genderOf(parseTags(block.positive)) ?? baseGender(parsePrompt(text).blocks);
   const overlay = addOverlay(name, characterBlockText(block), gender);
-  return block.startsAtLineStart ? withOverlayAround(text, block.startLine, overlay.name) : text;
+  return block.startsAtLineStart ? withOverlayAround(text, block.startLine, block.endLine, overlay.name) : text;
 }
 
 // a named character is saved as just its tag. it counts as filled in, so it shows ticked
@@ -309,6 +321,18 @@ export function addCharacterOverlay(text: string, name: string) {
   const overlay = addOverlay(name, name, gender);
   if (gender) overlayStore.filled.push(overlay.id);
   return withoutBaseTag(text, name);
+}
+
+// a named character with a /c block of its own is saved with the block's other tags too, and the block gets /o lines
+// around it. one with a gender is saved without the /c and gender word, which go back in when it's used
+export function addCharacterBlockOverlay(text: string, name: string) {
+  const { blocks } = parsePrompt(text);
+  const own = blocks.find((block) => block.character && parseTags(block.positive).includes(name));
+  if (!own) return addCharacterOverlay(text, name);
+  const gender = genderOf(parseTags(own.positive)) ?? baseGender(blocks);
+  const blockText = characterBlockText(own);
+  const overlay = addOverlay(name, toStored(gender ? characterTags(blockText) : blockText), gender);
+  return own.startsAtLineStart ? withOverlayAround(text, own.startLine, own.endLine, overlay.name) : text;
 }
 
 export function removeOverlay(removed: Overlay) {

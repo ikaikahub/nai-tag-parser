@@ -34,8 +34,8 @@
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { comfyOptions, comfyUnavailable, handleUnreachable, reconcileComfySetup, refreshComfyOptions, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
-  import { generationSettings, modelDefaults, prompt, setupFor, type GenerationSetup } from '$lib/state/generate.svelte';
+  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, reconcileComfySetup, refreshComfyOptions } from '$lib/state/comfy.svelte';
+  import { generationSettings, modelDefaults, prompt, setupFor, withLoraList, type GenerationSetup } from '$lib/state/generate.svelte';
   import { gallery, galleryQuery, history, refreshHistory } from '$lib/state/history.svelte';
   import { isBlacklisted, settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
   import { estimateTime, formatSeconds, GenerationProgress, recordTime } from '$lib/state/generationTimes.svelte';
@@ -196,7 +196,9 @@
   // every new candidate gets a preview, otherwise only the ones whose button is pressed
   let previewsOn = $state(promptPage.previewsOn);
   // the previews' own settings. they start from what the main page's model last used and never change the sidebar
-  let previewSetup = $state<GenerationSetup>($state.snapshot(promptPage.previewSetup) ?? setupFor(generationSettings.model));
+  let previewSetup = $state<GenerationSetup>(
+    promptPage.previewSetup ? withLoraList($state.snapshot(promptPage.previewSetup)) : setupFor(generationSettings.model),
+  );
   const previewComfy = $derived(!!animaModel(previewSetup.model));
   const previewMedium = $derived(resolveModel(previewSetup.model, previewSetup.effort) !== previewSetup.model);
   let previewSettingsOpen = $state(false);
@@ -216,7 +218,7 @@
     untrack(() =>
       reconcileComfySetup(previewSetup, comfyOptions, server, {
         setModel: (model) => (previewSetup = setupFor(model, undefined, previewSetup)),
-        setLora: (lora) => (previewSetup = setupFor(previewSetup.model, lora, previewSetup)),
+        setLoras: (loras) => (previewSetup = setupFor(previewSetup.model, loras, previewSetup)),
         notify: visible,
       }),
     );
@@ -231,7 +233,7 @@
   });
 
   function resetPreviewSetup() {
-    const defaults = modelDefaults(previewSetup.model, previewSetup.lora);
+    const defaults = modelDefaults(previewSetup.model, previewSetup.loras);
     Object.assign(previewSetup, { ...defaults, params: { ...defaults.params, seed: previewSetup.params.seed } });
   }
 
@@ -568,7 +570,7 @@
   // dropped at once and the popup says why
   async function skipUnreachableComfy(batch: Candidate[]) {
     const onComfy = batch.filter((candidate) => candidate.preview && runsOnComfy(candidate.preview));
-    if (!onComfy.length || (await resolveActiveComfyServer())) return;
+    if (!onComfy.length || (await anyComfyServerReachable())) return;
     comfyUnavailable.open = true;
     for (const candidate of onComfy) {
       candidate.preview!.failed = '⚠️ No preview';
@@ -875,10 +877,9 @@
       model={previewSetup.model}
       bind:effort={previewSetup.effort}
       bind:mode={previewSetup.mode}
-      lora={previewSetup.lora}
-      bind:loraStrength={previewSetup.loraStrength}
+      loras={previewSetup.loras}
       onmodelchange={(model) => (previewSetup = setupFor(model, undefined, previewSetup))}
-      onlorachange={(lora) => (previewSetup = setupFor(previewSetup.model, lora, previewSetup))}
+      onloraschange={(loras) => (previewSetup = setupFor(previewSetup.model, loras, previewSetup))}
     />
     <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
       <div class="flex flex-col gap-3">

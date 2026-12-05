@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import { getGenerationDetails } from '$lib/db/generations';
   import { imageSource } from '$lib/db/images';
-  import { restoreGenerationSettings } from '$lib/generation';
+  import { restoreGenerationSettings, withRecordLoras } from '$lib/generation';
   import { copyImage } from '$lib/images';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { seeInGallery } from '$lib/state/history.svelte';
@@ -12,10 +12,10 @@
   export function savedImageActions(imageId: number, relativePath: string): GenerationAction[] {
     async function use(mode: RestoreMode) {
       const source = await imageSource(imageId);
-      if (mode !== 'text') {
-        restoreGenerationSettings((await getGenerationDetails(source.generation_id)).record, mode === 'seed', source.seed);
-      }
-      usePrompt(source.prompt_text, source.entry_id);
+      const record = mode === 'text' ? null : (await getGenerationDetails(source.generation_id)).record;
+      // the prompt goes in first, since it picks the LoRAs
+      await usePrompt(record ? withRecordLoras(record, source.prompt_text) : source.prompt_text, source.entry_id);
+      if (record) restoreGenerationSettings(record, mode === 'seed', source.seed);
     }
     return [
       { label: '📋 Copy prompt', onclick: async () => navigator.clipboard.writeText((await imageSource(imageId)).prompt_text) },

@@ -3,7 +3,7 @@ import { setFavourite } from '$lib/db/images';
 import { buildGeneration } from '$lib/generation';
 import { buildPrompt } from '$lib/prompt';
 import { joinTags, parseTags } from '$lib/tags';
-import { generationSettings, withDefaultParams } from './generate.svelte';
+import { generationSettings, withDefaultParams, withLoraList } from './generate.svelte';
 import { persisted } from './persisted.svelte';
 
 type NovelAiSettings = typeof generationSettings;
@@ -31,8 +31,8 @@ export async function moveFavouritePrompts() {
       favourites.prompts.pop();
       continue;
     }
-    const { model, effort, mode, params, quality, ucPreset, lora, loraStrength, size, samples } = favourite.settings;
-    const setup = { model, effort, mode, params: withDefaultParams(model, params), quality, ucPreset, lora, loraStrength };
+    const { model, effort, mode, params, quality, ucPreset, loras, size, samples } = withLoraList(favourite.settings);
+    const setup = { model, effort, mode, params: withDefaultParams(model, params), quality, ucPreset, loras };
     const record = buildGeneration({ promptText: favourite.text, size, samples, setup });
     const built = buildPrompt(favourite.text);
     const tags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { page } from '$app/state';
-  import * as Popover from '$lib/components/ui/popover/index.js';
+  import { Tooltip } from 'bits-ui';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
@@ -9,11 +9,13 @@
   import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
   import { baseGender, characterBlockText, characterTags, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
-  import { renameSpans, spanBody, withOverlay } from '$lib/overlayText';
+  import { bareTag, renameSpans, spanBody, withOverlay } from '$lib/overlayText';
+  import { OVERLAY } from '$lib/promptMarkers';
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import { parseTags, tagKey } from '$lib/tags';
   import {
     addBlockOverlay,
+    addCharacterBlockOverlay,
     addCharacterOverlay,
     addsCharacterMarker,
     addOverlay,
@@ -37,10 +39,9 @@
 
   // Danbooru's categories for the prompt's tags, which say who is a named character
   let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
-  const plainTag = (tag: string) => tag.replace(/[{}[\]]|-?[\d.]+::|::|\/c|\/u/g, '').trim();
   const parsed = $derived(parsePrompt(text));
   const blocks = $derived(parsed.blocks);
-  const promptTags = $derived(blocks.flatMap((block) => parseTags(block.positive)).map(plainTag));
+  const promptTags = $derived(blocks.flatMap((block) => parseTags(block.positive)).map(bareTag));
   $effect(() => {
     const tags = promptTags;
     let current = true;
@@ -68,22 +69,22 @@
   });
   const savedCharacter = (name: string) => savedCharacterKeys.has(tagKey(name));
 
-  // the characters that can be saved: one for each named character, and each /c block without one
+  // the characters that can be saved: one for each named character, and each /char block without one
   type Addable = { readonly key: string; readonly name: string; readonly add: () => void };
 
   const namesIn = (prompt: string) => [
-    ...new Set(parsePrompt(prompt).blocks.flatMap((block) => parseTags(block.positive)).map(plainTag).filter(isCharacter)),
+    ...new Set(parsePrompt(prompt).blocks.flatMap((block) => parseTags(block.positive)).map(bareTag).filter(isCharacter)),
   ];
 
   const addable = $derived.by(() => {
     const list: Addable[] = [...new Set(promptTags.filter(isCharacter))]
       .filter((name) => !savedCharacter(name))
-      .map((name) => ({ key: `tag ${name}`, name, add: () => onedit(addCharacterOverlay(text, name)) }));
+      .map((name) => ({ key: `tag ${name}`, name, add: () => onedit(addCharacterBlockOverlay(text, name)) }));
     blocks
       .filter((block) => block.character)
       .forEach((block, index) => {
         if (!block.positive.trim() || block.positive.includes(PLACEHOLDER) || isSaved(characterBlockText(block))) return;
-        if (parseTags(block.positive).map(plainTag).some(isCharacter)) return;
+        if (parseTags(block.positive).map(bareTag).some(isCharacter)) return;
         const name = `character ${index + 1}`;
         list.push({ key: `block ${block.startLine}`, name, add: () => onedit(addBlockOverlay(text, block, name)) });
       });
@@ -98,7 +99,7 @@
     const bodyBlocks = parsePrompt(body).blocks;
     const gender = bodyBlocks.length === 1 ? (genderOf(parseTags(bodyBlocks[0].positive)) ?? (bodyBlocks[0].character ? baseGender(blocks) : null)) : null;
     addOverlay(span.name, toStored(body), gender);
-    if (!span.closed) onedit(`${text.slice(0, span.bodyEnd)} /o${text.slice(span.bodyEnd)}`);
+    if (!span.closed) onedit(`${text.slice(0, span.bodyEnd)} ${OVERLAY}${text.slice(span.bodyEnd)}`);
   }
 
   const wholePrompt = $derived(toStored(text.trim()));
@@ -147,7 +148,7 @@
     return () => (current = false);
   });
 
-  // a template's tags are the ones around its characters. a character saved without its /c stays that way
+  // a template's tags are the ones around its characters. a character saved without its /char stays that way
   function updateOverlay(overlay: Overlay, body: string) {
     const updated = overlay.text.includes(PLACEHOLDER)
       ? placeholderPrompt(body, isCharacter)
@@ -224,7 +225,7 @@
     e.preventDefault();
     saveTags();
   }
-  const overlayItems = $derived(prepareOverlayItems(text, parsed));
+  const overlayItems = $derived(prepareOverlayItems(text, parsed, (body) => placeholderPrompt(body, isCharacter)));
 
   // the most recently used first. it's only worked out again when the Generate page is opened, so ticking one
   // doesn't move it. ones made since go first
@@ -243,44 +244,55 @@
   });
 </script>
 
-<!-- the name shows what ticking it would add, only the box ticks it -->
+<!-- clicking anywhere on it ticks it, hovering the name shows what ticking it would add -->
 {#snippet chip({ overlay, tagCount, changes, on }: PreparedOverlayItem)}
   <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
     <ContextMenu.Trigger>
       {#snippet child({ props })}
-        <div {...props} class={[CHIP, 'border-foreground/20 select-none [-webkit-touch-callout:none]']}>
-          <Popover.Root>
-            <Popover.Trigger class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left">
-              <span class="min-w-0 truncate">{overlay.name}</span>
-              {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
-              <span class="shrink-0 text-xs opacity-60">
-                {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
-              </span>
-            </Popover.Trigger>
-            <Popover.Content align="start" class="w-80 p-2 font-mono text-xs break-words whitespace-pre-wrap">
-              {overlayBody(overlay)}
-            </Popover.Content>
-          </Popover.Root>
+        <label {...props} class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']}>
+          <Tooltip.Root>
+            <Tooltip.Trigger>
+              {#snippet child({ props: tooltipProps })}
+                <span {...tooltipProps} class="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span class="min-w-0 truncate">{overlay.name}</span>
+                  {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
+                  <span class="shrink-0 text-xs opacity-60">
+                    {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
+                  </span>
+                </span>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Content
+                side="top"
+                sideOffset={4}
+                class="z-50 w-80 rounded-md bg-popover p-2 font-mono text-xs break-words whitespace-pre-wrap text-popover-foreground shadow-md ring-1 ring-foreground/10"
+              >
+                {overlayBody(overlay)}
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
           {#if changes && (changes.added || changes.removed)}
             <button
               type="button"
               class="shrink-0 cursor-pointer rounded border border-primary/50 px-1.5 text-xs text-primary hover:bg-primary/10"
-              onclick={() => updateOverlay(overlay, changes.body)}
+              onclick={(e) => {
+                // the chip is a label, which would tick the box
+                e.preventDefault();
+                updateOverlay(overlay, changes.body);
+              }}
             >
               Update
             </button>
           {/if}
-          <!-- the space around the box ticks it too, so it's easier to hit on a phone -->
-          <label class="-my-1 -mr-2.5 flex cursor-pointer items-center self-stretch pr-2.5 pl-1">
-            <input
-              type="checkbox"
-              class="size-4 accent-primary"
-              aria-label="Use {overlay.name}"
-              checked={on}
-              onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
-            />
-          </label>
-        </div>
+          <input
+            type="checkbox"
+            class="ml-1 size-4 accent-primary"
+            aria-label="Use {overlay.name}"
+            checked={on}
+            onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
+          />
+        </label>
       {/snippet}
     </ContextMenu.Trigger>
     <ContextMenu.Content class="min-w-44">
@@ -317,20 +329,22 @@
     {/if}
   </div>
   {#if overlayStore.overlays.length}
-    <!-- the viewport fills its root, so the height limit goes on the viewport -->
-    <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-48">
-      <div class="flex flex-col gap-1">
-        {#each groups as group (group.kind)}
-          <!-- a single group needs no heading -->
-          {#if groups.length > 1}<span class="text-xs opacity-60">{group.kind}</span>{/if}
-          <div class="grid grid-cols-2 gap-1">
-            {#each group.items as item (item.overlay.id)}
-              {@render chip(item)}
-            {/each}
-          </div>
-        {/each}
-      </div>
-    </ScrollArea>
+    <Tooltip.Provider delayDuration={400}>
+      <!-- the viewport fills its root, so the height limit goes on the viewport -->
+      <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-48">
+        <div class="flex flex-col gap-1">
+          {#each groups as group (group.kind)}
+            <!-- a single group needs no heading -->
+            {#if groups.length > 1}<span class="text-xs opacity-60">{group.kind}</span>{/if}
+            <div class="grid grid-cols-2 gap-1">
+              {#each group.items as item (item.overlay.id)}
+                {@render chip(item)}
+              {/each}
+            </div>
+          {/each}
+        </div>
+      </ScrollArea>
+    </Tooltip.Provider>
   {/if}
 </div>
 

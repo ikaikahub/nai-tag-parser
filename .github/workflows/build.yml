@@ -21,7 +21,7 @@ on:
       ios:
         description: Build iOS (unsigned, for sideloading)
         type: boolean
-        default: false
+        default: true
       release_tag:
         description: Release tag (e.g. v0.1.0). Leave empty to only upload artifacts.
         type: string
@@ -179,9 +179,10 @@ jobs:
           if-no-files-found: error
           path: dist/*.apk
 
+  # a failed iOS build doesn't hold the release back, it just goes out without the .ipa
   release:
-    needs: [desktop, android]
-    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.release_tag != '') && !contains(needs.*.result, 'failure') }}
+    needs: [desktop, android, ios]
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.release_tag != '') && needs.desktop.result != 'failure' && needs.android.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -239,9 +240,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: dist/*
 
-  # only when asked for, Mac runners cost the most. the .ipa is unsigned, the sideloading tool signs it
+  # the .ipa is unsigned, the sideloading tool signs it
   ios:
-    if: inputs.ios
+    if: github.event_name == 'push' || inputs.ios
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -263,9 +264,14 @@ jobs:
       - run: cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
       - run: pnpm tauri ios build --ci --target aarch64 --no-sign
 
+      - name: Rename IPA
+        run: |
+          mkdir -p dist
+          cp "$(find src-tauri/gen/apple/build -name '*.ipa' | head -n 1)" "dist/bocchi-tagger-${{ env.RELEASE_TAG || github.sha }}-ios.ipa"
+
       - uses: actions/upload-artifact@v4
         with:
           name: bocchi-tagger-ios
           retention-days: 7
           if-no-files-found: error
-          path: src-tauri/gen/apple/build/**/*.ipa
+          path: dist/*.ipa

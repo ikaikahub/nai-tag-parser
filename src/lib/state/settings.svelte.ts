@@ -37,6 +37,8 @@ export const settings = await persisted('settings.json', {
   // tags the 🍆 page leaves out of the prompts it makes
   promptBlacklist: [] as string[],
   tipoFile: 'q8_0' as TipoFile,
+  // at launch and when coming back to the app, see UpdateNotice.svelte
+  checkForUpdates: true,
   // per device, see sync.svelte.ts
   syncEnabled: false,
   syncAutoImport: false,

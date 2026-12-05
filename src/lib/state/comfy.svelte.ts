@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import {
   ANIMA_WORKFLOW,
@@ -16,7 +17,8 @@ import {
   type ChoiceGuide,
   type ComfyOptions,
 } from '$lib/comfy';
-import { generationSettings, switchLora, switchModel, type GenerationSetup } from './generate.svelte';
+import { promptLoras, withPromptLoras, type PromptLora } from '$lib/prompt';
+import { generationSettings, prompt, switchLoras, switchModel, type GenerationSetup, type LoraChoice } from './generate.svelte';
 import { comfyAddresses } from './settings.svelte';
 
 export type ServerStatus = 'checking' | 'online' | 'offline';
@@ -44,7 +46,7 @@ export function handleUnreachable(error: unknown) {
 }
 
 // probes all configured servers in parallel and returns the highest-priority reachable one
-export async function resolveActiveComfyServer(exclude?: ReadonlySet<string>): Promise<string | null> {
+async function resolveActiveComfyServer(exclude?: ReadonlySet<string>): Promise<string | null> {
   const candidates = comfyAddresses().filter((address) => !exclude?.has(address));
   if (!candidates.length) return null;
   const checks = candidates.map(async (address) => {
@@ -59,12 +61,25 @@ export async function resolveActiveComfyServer(exclude?: ReadonlySet<string>): P
   return null;
 }
 
+// for checking before a generation, answers as soon as any server does instead of waiting on the ones above it
+export async function anyComfyServerReachable(): Promise<boolean> {
+  const checks = comfyAddresses().map(async (address) => {
+    const ok = await comfyReachable(address);
+    comfyServerStatus[address] = ok ? 'online' : 'offline';
+    if (!ok) throw new Error(`${address} didn't answer`);
+  });
+  return Promise.any(checks).then(
+    () => true,
+    () => false,
+  );
+}
+
 // updates a GenerationSetup (sidebar or preview settings) when switching to a server with different files/options
 export function reconcileComfySetup(
-  setup: Pick<GenerationSetup, 'model' | 'lora' | 'params'>,
+  setup: Pick<GenerationSetup, 'model' | 'loras' | 'params'>,
   options: ComfyOptions,
   server: string,
-  actions: { setModel?: (model: string) => void; setLora?: (lora: string) => void; notify?: boolean } = {},
+  actions: { setModel?: (model: string) => void; setLoras?: (loras: LoraChoice[]) => void; notify?: boolean } = {},
 ) {
   if (!animaModel(setup.model)) return;
 
@@ -83,16 +98,18 @@ export function reconcileComfySetup(
     }
   }
 
-  if (setup.lora) {
-    const matched = matchLora(setup.lora, options.loras);
-    if (matched !== undefined) {
-      if (matched !== setup.lora) setup.lora = matched;
-    } else {
-      const missingName = loraName(fileBaseName(setup.lora));
-      if (actions.setLora) actions.setLora('');
-      else setup.lora = '';
-      if (actions.notify) toast.warning(`LoRA "${missingName}" isn't on ${serverLabel(server)}, switched to No LoRA`);
-    }
+  // a LoRA the server doesn't have is dropped, the others stay picked
+  const kept = setup.loras.flatMap((lora) => {
+    const matched = matchLora(lora.file, options.loras);
+    if (matched) return [{ ...lora, file: matched }];
+    if (actions.notify) toast.warning(`LoRA "${loraName(fileBaseName(lora.file))}" isn't on ${serverLabel(server)}, left it out`);
+    return [];
+  });
+  if (kept.length !== setup.loras.length) {
+    if (actions.setLoras) actions.setLoras(kept);
+    else setup.loras = kept;
+  } else if (kept.some((lora, index) => lora.file !== setup.loras[index].file)) {
+    setup.loras = kept;
   }
 
   if (options.samplers.length > 0 && !options.samplers.includes(setup.params.sampler)) {
@@ -131,7 +148,7 @@ async function fetchActiveOptions(exclude?: ReadonlySet<string>): Promise<string
       if (version !== refreshVersion) return comfyOptions.server;
       comfyServerStatus[server] = 'online';
       Object.assign(comfyOptions, options, { server, error: '' });
-      reconcileComfySetup(generationSettings, options, server, { setModel: switchModel, setLora: switchLora, notify: true });
+      reconcileComfySetup(generationSettings, options, server, { setModel: switchModel, setLoras: switchLoras, notify: true });
       return server;
     } catch (e) {
       if (version !== refreshVersion) return comfyOptions.server;
@@ -158,11 +175,26 @@ export function refreshComfyOptions(exclude?: ReadonlySet<string>): Promise<stri
   return activeRefresh;
 }
 
+// the server already in use when it still answers. the ones above it that were down are checked without holding up
+// this generation, and one that came back is used from the next one on
 export async function ensureComfyServer(exclude?: ReadonlySet<string>): Promise<string | null> {
-  const primary = comfyAddresses()[0];
-  if (!exclude?.size && primary && comfyOptions.server === primary && (await comfyReachable(primary))) {
-    comfyServerStatus[primary] = 'online';
-    return primary;
+  const addresses = comfyAddresses();
+  const active = comfyOptions.server;
+  if (!exclude?.size && active && addresses.includes(active) && (await comfyReachable(active))) {
+    comfyServerStatus[active] = 'online';
+    const higher = addresses.slice(0, addresses.indexOf(active));
+    if (higher.length) {
+      void Promise.all(
+        higher.map(async (address) => {
+          const reachable = await comfyReachable(address);
+          comfyServerStatus[address] = reachable ? 'online' : 'offline';
+          return reachable;
+        }),
+      ).then((reachable) => {
+        if (reachable.some(Boolean)) void refreshComfyOptions();
+      });
+    }
+    return active;
   }
   return refreshComfyOptions(exclude);
 }
@@ -217,3 +249,32 @@ export function comfyChoices(list: string[], current: string, guide: ChoiceGuide
       };
     });
 }
+
+// LoRAs as the prompt's <lora:> tags name them
+export const asPromptLoras = (loras: readonly LoraChoice[]): PromptLora[] =>
+  loras.map(({ file, strength }) => ({ name: loraName(fileBaseName(file)), strength }));
+
+const sameLoraTags = (first: readonly PromptLora[], second: readonly PromptLora[]) =>
+  first.length === second.length &&
+  first.every((lora, index) => lora.name.toLowerCase() === second[index].name.toLowerCase() && lora.strength === second[index].strength);
+
+// picking LoRAs in the Generate page's dropdown writes their tags at the end of its prompt
+export const withDropdownLoras = (text: string, loras: readonly LoraChoice[]) => withPromptLoras(text, asPromptLoras(loras));
+
+// the Generate page's LoRAs were only in the dropdown before the prompt could name them
+if (animaModel(generationSettings.model) && generationSettings.loras.length && !promptLoras(prompt.text).length) {
+  prompt.text = withDropdownLoras(prompt.text, generationSettings.loras);
+}
+
+// the Generate page's prompt is what picks its LoRAs. a name ComfyUI doesn't have stays as written, and is left
+// out with a warning when generating
+$effect.root(() => {
+  $effect(() => {
+    if (!animaModel(generationSettings.model)) return;
+    const written = promptLoras(prompt.text);
+    untrack(() => {
+      if (sameLoraTags(written, asPromptLoras(generationSettings.loras))) return;
+      switchLoras(written.map(({ name, strength }) => ({ file: matchLora(name, comfyOptions.loras) || name, strength })));
+    });
+  });
+});

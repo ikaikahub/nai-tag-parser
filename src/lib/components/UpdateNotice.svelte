@@ -1,54 +1,41 @@
-<script lang="ts">
-  import { Button } from '$lib/components/ui/button/index.js';
+<script lang="ts" module>
   import { getVersion } from '@tauri-apps/api/app';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { relaunch } from '@tauri-apps/plugin-process';
   import { check } from '@tauri-apps/plugin-updater';
-  import { onMount } from 'svelte';
 
   // github.com release downloads have no CORS headers, but the API does
   const LATEST_RELEASE = 'https://api.github.com/repos/ikaikahub/nai-tag-parser/releases/latest';
   const ON_ANDROID = /android/i.test(navigator.userAgent);
-  const RECHECK_AFTER_MS = 15 * 60 * 1000;
 
   type AvailableUpdate = { tag: string; install: () => Promise<void> };
 
-  let available = $state<AvailableUpdate | null>(null);
-  let installing = $state(false);
-  let installError = $state<string | null>(null);
-  // ✕ hides that version until the app restarts, a newer one still shows
-  let dismissedTag: string | null = null;
-  let lastCheckedAt = 0;
-
-  function checkForUpdate() {
-    if (installing) return;
-    lastCheckedAt = Date.now();
-    (ON_ANDROID ? androidUpdate() : desktopUpdate()).then(
-      (found) => {
-        if (!installing) available = found && found.tag !== dismissedTag ? found : null;
-      },
-      (error) => console.warn('Update check failed', error),
-    );
-  }
-
-  // at launch, then whenever the app comes back into view if the last check was a while ago. a phone app resumes
-  // instead of restarting, and a desktop window can stay open for days
-  onMount(() => {
-    checkForUpdate();
-    const checkIfStale = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt >= RECHECK_AFTER_MS) checkForUpdate();
-    };
-    addEventListener('focus', checkIfStale);
-    document.addEventListener('visibilitychange', checkIfStale);
-    return () => {
-      removeEventListener('focus', checkIfStale);
-      document.removeEventListener('visibilitychange', checkIfStale);
-    };
+  // available: the update the notice offers, until it's dismissed or the next check. result: how the last check went,
+  // for the Check now button in settings
+  export const updates = $state({
+    available: null as AvailableUpdate | null,
+    installing: false,
+    checking: false,
+    result: null as string | null,
   });
 
-  function dismiss() {
-    dismissedTag = available?.tag ?? null;
-    available = null;
+  let lastCheckedAt = 0;
+
+  // a dismissed update shows again with the next check
+  export async function checkForUpdate() {
+    if (updates.installing || updates.checking) return;
+    lastCheckedAt = Date.now();
+    updates.checking = true;
+    try {
+      const found = await (ON_ANDROID ? androidUpdate() : desktopUpdate());
+      if (!updates.installing) updates.available = found;
+      updates.result = found ? `${found.tag} is available` : 'Up to date';
+    } catch (error) {
+      console.warn('Update check failed', error);
+      updates.result = `Couldn't check: ${error}`;
+    } finally {
+      updates.checking = false;
+    }
   }
 
   // releases are tagged vN and the app version is 0.0.N
@@ -76,29 +63,65 @@
     if (!apk || !newer) return null;
     return { tag: release.tag_name, install: () => openUrl(apk.browser_download_url) };
   }
+</script>
+
+<script lang="ts">
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { onMount } from 'svelte';
+  import { settings } from '$lib/state/settings.svelte';
+
+  const RECHECK_AFTER_MS = 15 * 60 * 1000;
+
+  let installError = $state<string | null>(null);
+
+  // at launch, then whenever the app comes back into view if the last check was a while ago. a phone app resumes
+  // instead of restarting, and a desktop window can stay open for days. turned off in settings, only Check now checks
+  onMount(() => {
+    if (settings.checkForUpdates) checkForUpdate();
+    const checkIfStale = () => {
+      if (!settings.checkForUpdates || document.visibilityState !== 'visible') return;
+      if (Date.now() - lastCheckedAt >= RECHECK_AFTER_MS) checkForUpdate();
+    };
+    addEventListener('focus', checkIfStale);
+    document.addEventListener('visibilitychange', checkIfStale);
+    return () => {
+      removeEventListener('focus', checkIfStale);
+      document.removeEventListener('visibilitychange', checkIfStale);
+    };
+  });
 
   async function install() {
-    if (!available) return;
-    installing = true;
+    if (!updates.available) return;
+    updates.installing = true;
     installError = null;
     try {
-      await available.install();
-      if (ON_ANDROID) available = null;
+      await updates.available.install();
+      if (ON_ANDROID) updates.available = null;
     } catch (error) {
       installError = `Update failed: ${error}`;
     } finally {
-      installing = false;
+      updates.installing = false;
     }
   }
 </script>
 
-{#if available}
+{#if updates.available}
   <!-- the strip spans the window to centre the notice, only the notice itself takes clicks so buttons under the strip still work -->
   <div class="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center" role="status">
     <div class="pointer-events-auto flex max-w-[90vw] items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
-      <span>{installError ?? (installing ? `Updating to ${available.tag}…` : `${available.tag} is available`)}</span>
-      <Button size="sm" disabled={installing} onclick={install}>Update</Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Dismiss update" disabled={installing} onclick={dismiss}>✕</Button>
+      <span>
+        {installError ?? (updates.installing ? `Updating to ${updates.available.tag}…` : `${updates.available.tag} is available`)}
+      </span>
+      <Button size="sm" disabled={updates.installing} onclick={install}>Update</Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Dismiss update"
+        disabled={updates.installing}
+        onclick={() => (updates.available = null)}
+      >
+        ✕
+      </Button>
     </div>
   </div>
 {/if}

@@ -2,8 +2,11 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Switch } from '$lib/components/ui/switch/index.js';
   import Dialog from './Dialog.svelte';
+  import InfoTip from './InfoTip.svelte';
   import { tagKeys } from '$lib/overlayText';
-  import { fromStored, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
+  import { loraName } from '$lib/comfy';
+  import { loraAliases } from '$lib/state/generate.svelte';
+  import { fromStored, overlayBody, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
   import { settings } from '$lib/state/settings.svelte';
   import { fetchAdditions, importAdditions, presetCount, sync, type AdditionKind, type Additions, type SyncPeer } from '$lib/state/sync.svelte';
 
@@ -18,8 +21,12 @@
 
   const expandedPeer = $derived(sync.peers.find((peer) => peer.id === expandedId));
 
-  async function load(peer: SyncPeer) {
-    additions = null;
+  // the section of the expanded device whose things are listed
+  let expandedKind = $state<AdditionKind | null>(null);
+
+  // refreshing keeps showing the old list until the new one is in, so it doesn't flicker after an import
+  async function load(peer: SyncPeer, refreshing = false) {
+    if (!refreshing) additions = null;
     loadError = null;
     try {
       const found = await fetchAdditions(peer.id);
@@ -31,6 +38,7 @@
 
   function toggle(peer: SyncPeer) {
     expandedId = expandedId === peer.id ? null : peer.id;
+    expandedKind = null;
     if (expandedId) load(peer);
   }
 
@@ -43,7 +51,17 @@
     if (!additions || !confirmKind) return;
     importAdditions(additions, [confirmKind], true);
     confirmOpen = false;
-    if (expandedPeer) load(expandedPeer);
+    if (expandedPeer) load(expandedPeer, true);
+  }
+
+  // one thing of a section. only: the additions with just this thing in its list
+  type Item = { key: string; label: string; detail?: string; overlay?: Overlay; only: Partial<Additions> };
+
+  // one thing on its own needs no confirming
+  function importItem(kind: AdditionKind, item: Item) {
+    if (!additions) return;
+    importAdditions({ ...additions, overlays: [], changedOverlays: [], loraAliases: {}, changedLoraAliases: {}, ...item.only }, [kind], true);
+    if (expandedPeer) load(expandedPeer, true);
   }
 
   const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -62,54 +80,98 @@
     return parts.join(' ') || 'other changes';
   }
 
-  function presetLines(found: Additions) {
+  function presetItems(found: Additions): Item[] {
     const lists = [
-      ['NovelAI quality', found.customPresets.novelai.quality],
-      ['NovelAI UC', found.customPresets.novelai.uc],
-      ['Anima quality', found.customPresets.comfyui.quality],
-      ['Anima UC', found.customPresets.comfyui.uc],
+      ['novelai', 'quality', 'NovelAI quality'],
+      ['novelai', 'uc', 'NovelAI UC'],
+      ['comfyui', 'quality', 'Anima quality'],
+      ['comfyui', 'uc', 'Anima UC'],
     ] as const;
-    return lists.flatMap(([list, presets]) => presets.map((preset) => `${list}: ${preset}`));
+    return lists.flatMap(([backend, list, listName]) =>
+      found.customPresets[backend][list].map((preset) => {
+        const customPresets: Additions['customPresets'] = { novelai: { quality: [], uc: [] }, comfyui: { quality: [], uc: [] } };
+        customPresets[backend][list] = [preset];
+        return { key: `${backend}/${list}/${preset}`, label: preset, detail: listName, only: { customPresets } };
+      }),
+    );
   }
 
-  // each kind with what's new, in the order they're listed
+  // each kind with what's new, in the order they're listed. the API key is one thing and isn't listed
   const rows = $derived.by(() => {
     if (!additions) return [];
+    const found = additions;
     const overlayParts = [
-      additions.overlays.length && `${additions.overlays.length} new`,
-      additions.changedOverlays.length && `${additions.changedOverlays.length} changed`,
+      found.overlays.length && `${found.overlays.length} new`,
+      found.changedOverlays.length && `${found.changedOverlays.length} changed`,
     ].filter(Boolean);
+    const overlayItems: Item[] = [
+      ...found.overlays.map((overlay) => ({ key: overlay.id, label: overlay.name, overlay, only: { overlays: [overlay] } })),
+      ...found.changedOverlays.map((version) => ({
+        key: version.id,
+        label: overlayStore.overlays.find((overlay) => overlay.id === version.id)?.name ?? version.name,
+        detail: changeSummary(version),
+        overlay: version,
+        only: { changedOverlays: [version] },
+      })),
+    ];
+    const newAliases = Object.entries(found.loraAliases);
+    const changedAliases = Object.entries(found.changedLoraAliases);
+    const aliasParts = [newAliases.length && `${newAliases.length} new`, changedAliases.length && `${changedAliases.length} changed`].filter(Boolean);
+    const aliasItems: Item[] = [
+      ...newAliases.map(([file, alias]) => ({ key: file, label: alias, detail: loraName(file), only: { loraAliases: { [file]: alias } } })),
+      ...changedAliases.map(([file, alias]) => ({
+        key: file,
+        label: alias,
+        detail: `${loraName(file)}, here ${loraAliases[file] || 'none'}`,
+        only: { changedLoraAliases: { [file]: alias } },
+      })),
+    ];
     return [
-      { kind: 'overlays', label: '🧩 Overlays', summary: overlayParts.join(', '), count: additions.overlays.length + additions.changedOverlays.length },
-      { kind: 'comfyAddresses', label: '🖥️ ComfyUI servers', summary: `${additions.comfyAddresses.length} new`, count: additions.comfyAddresses.length },
-      { kind: 'promptBlacklist', label: '🚫 Blacklist tags', summary: `${additions.promptBlacklist.length} new`, count: additions.promptBlacklist.length },
-      { kind: 'customPresets', label: '🏷️ Custom presets', summary: `${presetCount(additions.customPresets)} new`, count: presetCount(additions.customPresets) },
-      { kind: 'apiKey', label: '🔑 API key', summary: 'missing here', count: additions.apiKey ? 1 : 0 },
-    ].filter((row) => row.count) as { kind: AdditionKind; label: string; summary: string; count: number }[];
+      { kind: 'overlays', label: '🧩 Overlays', summary: overlayParts.join(', '), items: overlayItems },
+      { kind: 'loraAliases', label: '🎛️ LoRA aliases', summary: aliasParts.join(', '), items: aliasItems },
+      {
+        kind: 'comfyAddresses',
+        label: '🖥️ ComfyUI servers',
+        summary: `${found.comfyAddresses.length} new`,
+        items: found.comfyAddresses.map((address) => ({ key: address, label: address, only: { comfyAddresses: [address] } })),
+      },
+      {
+        kind: 'promptBlacklist',
+        label: '🚫 Blacklist tags',
+        summary: `${found.promptBlacklist.length} new`,
+        items: found.promptBlacklist.map((tag) => ({ key: tag, label: tag, only: { promptBlacklist: [tag] } })),
+      },
+      { kind: 'customPresets', label: '🏷️ Custom presets', summary: `${presetCount(found.customPresets)} new`, items: presetItems(found) },
+      { kind: 'apiKey', label: '🔑 API key', summary: 'missing here', items: [] },
+    ].filter((row) => (row.kind === 'apiKey' ? !!found.apiKey : row.items.length)) as { kind: AdditionKind; label: string; summary: string; items: Item[] }[];
   });
 </script>
 
 <div class="flex flex-col gap-1.5">
   <div class="flex items-center justify-between gap-2">
-    <span class="text-sm">🔄 Sync with other devices</span>
+    <span class="flex items-center gap-1.5 text-sm">
+      🔄 Sync with other devices
+      <InfoTip label="About sync">
+        Lets Bocchi Tagger on other devices on this network import overlays, LoRA aliases, ComfyUI servers, the blacklist, custom presets
+        and the API key from this one, and this one from them. Nothing is ever removed
+      </InfoTip>
+    </span>
     <Switch bind:checked={settings.syncEnabled} aria-label="Sync with other devices" />
   </div>
-  <span class="text-xs opacity-60">
-    Lets Bocchi Tagger on other devices on this network import overlays, ComfyUI servers, the blacklist, custom presets and the
-    API key from this one, and this one from them. Nothing is ever removed
-  </span>
 
   {#if sync.error}
     <span class="text-xs text-destructive">Couldn't start sync: {sync.error}</span>
   {:else if settings.syncEnabled}
     <div class="flex items-center justify-between gap-2">
-      <span class="text-sm">Automatically import additions</span>
+      <span class="flex items-center gap-1.5 text-sm">
+        Automatically import additions
+        <InfoTip label="About automatic importing">
+          Adds what other devices have that this one doesn't when they show up and when you come back to the app. Overlays
+          deleted here aren't brought back, and changes to ones you have only come in with Import
+        </InfoTip>
+      </span>
       <Switch bind:checked={settings.syncAutoImport} aria-label="Automatically import additions" />
     </div>
-    <span class="text-xs opacity-60">
-      Adds what other devices have that this one doesn't when they show up and when you come back to the app. Overlays
-      deleted here aren't brought back, and changes to ones you have only come in with Import
-    </span>
 
     {#each sync.peers as peer (peer.id)}
       <div class="flex flex-col rounded-lg bg-card text-sm">
@@ -131,9 +193,41 @@
             {:else}
               {#each rows as row (row.kind)}
                 <div class="flex items-center justify-between gap-2">
-                  <span class="min-w-0 truncate">{row.label} <span class="text-xs opacity-60">{row.summary}</span></span>
-                  <Button variant="outline" size="xs" onclick={() => askImport(row.kind)}>Import</Button>
+                  {#if row.items.length}
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                      aria-expanded={expandedKind === row.kind}
+                      onclick={() => (expandedKind = expandedKind === row.kind ? null : row.kind)}
+                    >
+                      <span class="min-w-0 truncate">{row.label} <span class="text-xs opacity-60">{row.summary}</span></span>
+                      <span class="shrink-0 text-xs opacity-60">{expandedKind === row.kind ? '▾' : '▸'}</span>
+                    </button>
+                  {:else}
+                    <span class="min-w-0 truncate">{row.label} <span class="text-xs opacity-60">{row.summary}</span></span>
+                  {/if}
+                  <Button variant="outline" size="xs" onclick={() => askImport(row.kind)}>
+                    {row.items.length > 1 ? 'Import all' : 'Import'}
+                  </Button>
                 </div>
+                {#if expandedKind === row.kind}
+                  <div class="ml-1 flex flex-col gap-1 border-l border-border pl-2">
+                    {#each row.items as item (item.key)}
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="flex min-w-0 items-center gap-1.5">
+                          <span class="min-w-0 truncate">{item.label}</span>
+                          {#if item.detail}<span class="shrink-0 text-xs opacity-60">{item.detail}</span>{/if}
+                          {#if item.overlay}
+                            <InfoTip label="Tags of {item.label}">
+                              <span class="font-mono break-words whitespace-pre-wrap">{overlayBody(item.overlay)}</span>
+                            </InfoTip>
+                          {/if}
+                        </span>
+                        <Button variant="outline" size="xs" onclick={() => importItem(row.kind, item)}>Import</Button>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
               {:else}
                 <span class="text-xs opacity-60">Nothing new, this device has everything {peer.name} has</span>
               {/each}
@@ -179,8 +273,25 @@
       {:else if confirmKind === 'customPresets'}
         <span class="font-medium">Add {plural(presetCount(additions.customPresets), 'custom preset')}</span>
         <ul class="list-disc pl-5 opacity-80">
-          {#each presetLines(additions) as line (line)}<li>{line}</li>{/each}
+          {#each presetItems(additions) as item (item.key)}<li>{item.detail}: {item.label}</li>{/each}
         </ul>
+      {:else if confirmKind === 'loraAliases'}
+        {@const newAliases = Object.entries(additions.loraAliases)}
+        {@const changedAliases = Object.entries(additions.changedLoraAliases)}
+        {#if newAliases.length}
+          <span class="font-medium">Add {newAliases.length} LoRA {newAliases.length === 1 ? 'alias' : 'aliases'}</span>
+          <ul class="list-disc pl-5 opacity-80">
+            {#each newAliases as [file, alias] (file)}<li>{alias} <span class="text-xs opacity-70">{loraName(file)}</span></li>{/each}
+          </ul>
+        {/if}
+        {#if changedAliases.length}
+          <span class="font-medium">Replace {changedAliases.length} LoRA {changedAliases.length === 1 ? 'alias' : 'aliases'} with {expandedPeer?.name}'s</span>
+          <ul class="list-disc pl-5 opacity-80">
+            {#each changedAliases as [file, alias] (file)}
+              <li>{loraAliases[file] || loraName(file)} → {alias}</li>
+            {/each}
+          </ul>
+        {/if}
       {:else if confirmKind === 'apiKey'}
         <span>Use {expandedPeer?.name}'s NovelAI API key on this device, which has none</span>
       {/if}

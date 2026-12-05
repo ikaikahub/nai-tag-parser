@@ -9,7 +9,8 @@
   import Dialog from '$lib/components/Dialog.svelte';
   import { Toaster } from '$lib/components/ui/sonner/index.js';
   import PromptText from '$lib/components/PromptText.svelte';
-  import UpdateNotice from '$lib/components/UpdateNotice.svelte';
+  import UpdateNotice, { checkForUpdate, updates } from '$lib/components/UpdateNotice.svelte';
+  import InfoTip from '$lib/components/InfoTip.svelte';
   import CreateOverlay from '$lib/components/CreateOverlay.svelte';
   import ComfyServerList from '$lib/components/ComfyServerList.svelte';
   import SyncDevices from '$lib/components/SyncDevices.svelte';
@@ -60,7 +61,7 @@
   let helpOpen = $state(false);
 
   const PROMPT_EXAMPLE = `tags placed anywhere are included in the base prompt
-/c denotes a character
+/char starts a character and /c ends it /c
 
 /u denotes base undesired content
 
@@ -68,14 +69,16 @@ more base tags
 
 /u more undesired content
 
-/c character #2
+/char character #2
 /u undesired content for that character
+/x extras: tags that go with whoever is in this
+character, which a template saves but the character doesn't
+/u undesired extras /c
 
 // text after this until the next blank new line will be disabled
-/c disabled character /u their undesired content
+/char disabled character /u their undesired content /c
 
-/c character #3 /u undesired content
-/c character #4 /c character #5`;
+/char character #3 /u undesired content /c /char character #4 /c`;
 
   const KEYBINDS: readonly (readonly [keys: string[], action: string])[] = [
     [['Enter'], 'Generate (new line on mobile)'],
@@ -246,7 +249,10 @@ more base tags
 <Dialog bind:open={settingsOpen} title="Settings">
   <div class="flex flex-col gap-4">
     <label class="flex flex-col gap-1">
-      <span class="text-sm">🔑 API key</span>
+      <span class="flex items-center gap-1.5 text-sm">
+        🔑 API key
+        <InfoTip label="Where to get the API key">NovelAI → Account Settings → Get Persistent API Token</InfoTip>
+      </span>
       <Input
         class="w-full font-mono"
         name="apiKey"
@@ -255,7 +261,6 @@ more base tags
         bind:value={() => settings.apiKey ?? '', (key) => (settings.apiKey = key.trim() || null)}
         onchange={refreshAccount}
       />
-      <span class="text-xs opacity-60">NovelAI → Account Settings → Get Persistent API Token</span>
       {#if account.error}<span class="text-xs text-destructive">{account.error}</span>{/if}
     </label>
 
@@ -298,8 +303,10 @@ more base tags
     {/snippet}
 
     <div class="flex flex-col gap-1">
-      <span class="text-sm">🚫 Prompt blacklist</span>
-      <span class="text-xs opacity-60">Left out of the prompts 🍆 makes. Clicking a tag there adds or removes it too</span>
+      <span class="flex items-center gap-1.5 text-sm">
+        🚫 Prompt blacklist
+        <InfoTip label="About the prompt blacklist">Left out of the prompts 🍆 makes. Clicking a tag there adds or removes it too</InfoTip>
+      </span>
       <form
         class="flex w-full gap-1"
         onsubmit={(event) => {
@@ -328,8 +335,10 @@ more base tags
     </div>
 
     <div class="flex flex-col gap-2">
-      <span class="text-sm">🏷️ Custom presets</span>
-      <span class="text-xs opacity-60">Picked from the Quality and UC menus after the built-in presets</span>
+      <span class="flex items-center gap-1.5 text-sm">
+        🏷️ Custom presets
+        <InfoTip label="About custom presets">Picked from the Quality and UC menus after the built-in presets</InfoTip>
+      </span>
       {@render presetList('NovelAI quality', settings.customPresets.novelai.quality)}
       {@render presetList('NovelAI UC', settings.customPresets.novelai.uc)}
       {@render presetList('Anima quality', settings.customPresets.comfyui.quality)}
@@ -337,8 +346,21 @@ more base tags
     </div>
 
     <div class="flex flex-col gap-1">
-      <span class="text-sm">💾 Backup</span>
-      <span class="text-xs opacity-60">Overlays, favourites, prompt, settings and API key</span>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-sm">⬆️ Check for updates automatically</span>
+        <Switch bind:checked={settings.checkForUpdates} aria-label="Check for updates automatically" />
+      </div>
+      <div class="flex items-center gap-2">
+        <Button variant="outline" size="sm" disabled={updates.checking} onclick={checkForUpdate}>Check now</Button>
+        <span class="text-xs opacity-60">{updates.checking ? 'Checking…' : updates.result}</span>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <span class="flex items-center gap-1.5 text-sm">
+        💾 Backup
+        <InfoTip label="What the backup holds">Overlays, favourites, prompt, settings and API key</InfoTip>
+      </span>
       <div class="flex gap-2">
         <Button variant="outline" size="sm" class="flex-1" onclick={exportFile}>Export</Button>
         <Button variant="outline" size="sm" class="flex-1" onclick={importFile}>Import</Button>

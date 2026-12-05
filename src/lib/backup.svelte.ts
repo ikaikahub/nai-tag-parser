@@ -1,9 +1,10 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { favourites, moveFavouritePrompts, type FavouritePrompt } from '$lib/state/favourites.svelte';
-import { generationSettings, prompt } from '$lib/state/generate.svelte';
-import { addChunkOverlays, importOverlays, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
+import { generationSettings, prompt, withLoraList } from '$lib/state/generate.svelte';
+import { addChunkOverlays, importOverlays, overlayStore, withNewSyntax, type Overlay } from '$lib/state/overlays.svelte';
 import { settings } from '$lib/state/settings.svelte';
+import { fromOldSyntax } from '$lib/oldPromptSyntax';
 
 // the web app exports the same shape from its settings dialog
 export type WebBackup = {
@@ -46,15 +47,16 @@ export async function importBackup() {
   if (backup.format !== 'nai-ats-web') throw new Error('Not a NAI ATS backup file');
 
   const overlayCount = overlayStore.overlays.length;
-  addChunkOverlays(backup.favourites.chunks);
-  importOverlays(backup.overlays ?? []);
+  addChunkOverlays(backup.favourites.chunks.map(fromOldSyntax));
+  importOverlays(withNewSyntax(backup.overlays ?? []));
 
   const novelAiPrompts = backup.favourites.prompts.filter((favourite) => favourite.backend === 'novelai') as FavouritePrompt[];
   favourites.prompts.push(...novelAiPrompts);
   const promptCount = await moveFavouritePrompts();
 
-  prompt.text = backup.prompt;
-  Object.assign(generationSettings, backup.generationSettings);
+  prompt.text = fromOldSyntax(backup.prompt);
+  // a backup from before several LoRAs could be picked has one
+  Object.assign(generationSettings, withLoraList(backup.generationSettings));
   if (backup.apiKey) settings.apiKey = backup.apiKey;
   return { overlays: overlayStore.overlays.length - overlayCount, prompts: promptCount };
 }

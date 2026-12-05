@@ -18,14 +18,23 @@ import {
   serverLabel,
   type ComfyListeners,
   type ComfyOptions,
+  type ComfyWorkflow,
 } from '$lib/comfy';
-import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup } from '$lib/state/comfy.svelte';
+import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup, withDropdownLoras } from '$lib/state/comfy.svelte';
 import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
 import { animaLookupTags, buildAnimaPrompt, buildPrompt } from '$lib/prompt';
 import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags } from '$lib/tags';
-import { generationSettings, prompt, setupFor, switchLora, switchModel, type GenerationSetup } from '$lib/state/generate.svelte';
+import {
+  generationSettings,
+  prompt,
+  setupFor,
+  switchLoras,
+  switchModel,
+  type GenerationSetup,
+  type LoraChoice,
+} from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
 import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
@@ -164,7 +173,6 @@ export function setupFromRecord(record: GenerationRecord, fallback: GenerationSe
     const nodes = findNodes(workflow);
     const sampler = workflow[nodes.sampler].inputs;
     const workflowNodes = Object.values(workflow);
-    const loraNode = workflowNodes.find((node) => node.class_type === 'LoraLoaderModelOnly');
     const easyCacheNode = workflowNodes.find((node) => node.class_type === 'EasyCache');
     const params = {
       ...fallback.params,
@@ -182,14 +190,21 @@ export function setupFromRecord(record: GenerationRecord, fallback: GenerationSe
           }
         : { ...fallback.params.easyCache, enabled: false },
     };
-    const lora = { lora: (loraNode?.inputs.lora_name as string | undefined) ?? '', loraStrength: (loraNode?.inputs.strength_model as number | undefined) ?? 1 };
-    return { setup: { model: recordModel(record) ?? fallback.model, effort: 'high', mode, quality, ucPreset, params, ...lora }, size };
+    const loras = workflowLoras(workflow);
+    return { setup: { model: recordModel(record) ?? fallback.model, effort: 'high', mode, quality, ucPreset, params, loras }, size };
   }
   const model = MODELS.find((novelai) => novelai.id === record.model || novelai.mediumId === record.model);
   const { parameters } = record;
   const params = { ...fallback.params, steps: parameters.steps, scale: parameters.scale, sampler: parameters.sampler, cfg_rescale: parameters.cfg_rescale, seed: null };
   const effort = model && record.model === model.mediumId ? 'medium' : 'high';
-  return { setup: { model: model?.id ?? fallback.model, effort, mode, quality, ucPreset, params, lora: '', loraStrength: 1 }, size };
+  return { setup: { model: model?.id ?? fallback.model, effort, mode, quality, ucPreset, params, loras: [] }, size };
+}
+
+// the LoRAs a saved workflow ran with, in the order they were chained
+function workflowLoras(workflow: ComfyWorkflow): LoraChoice[] {
+  return Object.values(workflow)
+    .filter((node) => node.class_type === 'LoraLoaderModelOnly')
+    .map((node) => ({ file: node.inputs.lora_name as string, strength: (node.inputs.strength_model as number | undefined) ?? 1 }));
 }
 
 // NovelAI reads artists as artist:name, the prompts here write them the Anima way as @name. a tag only counts
@@ -203,7 +218,7 @@ export function buildGeneration({
   setup = setupFor(generationSettings.model),
   categories,
 }: GenerationOptions = {}): GenerationRecord {
-  const { model: baseModel, effort, mode, params, lora, loraStrength } = setup;
+  const { model: baseModel, effort, mode, params, loras } = setup;
   const ucPreset = findPreset(ucPresets(baseModel), setup.ucPreset);
   const quality = findPreset(qualityPresets(baseModel), setup.quality)?.tags ?? '';
   const seed = params.seed ?? Math.floor(Math.random() * 2 ** 32);
@@ -211,7 +226,6 @@ export function buildGeneration({
   const anima = animaModel(baseModel);
   if (anima) {
     const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '', categories);
-    const loraFiles = lora ? [{ file: lora, strength: loraStrength }] : [];
     const comfySettings = {
       model: modelFile(baseModel, comfyOptions.models) ?? baseModel,
       seed,
@@ -224,7 +238,7 @@ export function buildGeneration({
       size,
       batchSize: samples,
     };
-    const workflow = addLoras(applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text), ANIMA_NODES, loraFiles);
+    const workflow = addLoras(applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text), ANIMA_NODES, loras);
     return {
       backend: 'comfyui',
       prompt: text.positive,
@@ -248,6 +262,11 @@ export function buildGeneration({
   });
 }
 
+// a past ComfyUI generation's prompt with the tags of the LoRAs it ran with, since the prompt is what picks them.
+// ones made before LoRAs could be written in the prompt don't have them yet
+export const withRecordLoras = (record: GenerationRecord, text: string) =>
+  isComfyRecord(record) ? withDropdownLoras(text, workflowLoras(record.workflow)) : text;
+
 // puts back the settings a past generation ran with, for using its prompt again. its quality tags, UC preset and
 // furry mode were merged into the prompt it sent, so those stay as they are now. a single image of a NovelAI
 // batch has its own seed, which it passes in place of the batch's
@@ -258,14 +277,12 @@ export function restoreGenerationSettings(record: GenerationRecord, withSeed: bo
     const workflowNodes = Object.values(workflow);
     const model = recordModel(record);
     if (!model) return;
-    const loraNode = workflowNodes.find((node) => node.class_type === 'LoraLoaderModelOnly');
     const easyCacheNode = workflowNodes.find((node) => node.class_type === 'EasyCache');
     const sampler = workflow[nodes.sampler].inputs;
     const latent = workflow[nodes.latent].inputs;
 
     switchModel(model);
-    switchLora((loraNode?.inputs.lora_name as string | undefined) ?? '');
-    if (loraNode) generationSettings.loraStrength = loraNode.inputs.strength_model as number;
+    switchLoras(workflowLoras(workflow));
     generationSettings.size = { width: latent.width as number, height: latent.height as number };
     generationSettings.samples = latent.batch_size as number;
     const { params } = generationSettings;

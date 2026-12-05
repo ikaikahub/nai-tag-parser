@@ -1,3 +1,4 @@
+import { fromOldSyntax } from '$lib/oldPromptSyntax';
 import { animaModel } from '$lib/comfy';
 import { persisted } from './persisted.svelte';
 
@@ -22,29 +23,39 @@ const EASY_CACHE_DEFAULTS: EasyCacheSettings = { enabled: false, reuseThreshold:
 // quality and ucPreset are preset ids, see qualityPresets and ucPresets
 type ModelSettings = { params: GenerationParams; quality: string; ucPreset: string };
 
-// the LoRA file picked for an Anima model, '' for none
-type LoraChoice = { lora: string; loraStrength: number };
+// a LoRA file picked for an Anima model and how strongly it applies
+export type LoraChoice = { file: string; strength: number };
 
-const NO_LORA: LoraChoice = { lora: '', loraStrength: 1 };
+type LoraList = { loras: LoraChoice[] };
+
+// setups saved before several LoRAs could be picked held one lora, '' for none, and its loraStrength
+type LegacyLora = { lora?: string; loraStrength?: number };
+
+// a saved setup with its LoRAs as a list, whichever way it was saved
+export function withLoraList<T extends object>(saved: T & LegacyLora & Partial<LoraList>): Omit<T, keyof LegacyLora> & LoraList {
+    const { lora, loraStrength, ...rest } = saved;
+    return { ...rest, loras: lora ? [{ file: lora, strength: loraStrength ?? 1 }] : [...(saved.loras ?? [])] };
+}
 
 // everything one generation runs with, the sidebar's settings or the prompt generator's own for its previews
-export type GenerationSetup = ModelSettings & LoraChoice & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
+export type GenerationSetup = ModelSettings & LoraList & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
 
 const isTurboModel = (model: string) => animaModel(model)?.family === 'anima-turbo';
-const isTurboLora = (lora: string) => /turbo/i.test(lora);
-const isTurbo = (model: string, lora: string) => isTurboModel(model) || isTurboLora(lora);
-const comfyStepBucket = (model: string, lora: string): 'turbo' | 'normal' => (isTurbo(model, lora) ? 'turbo' : 'normal');
-// switching onto a Turbo model disables a Turbo LoRA, any other LoRA stays selected
-const resolveComfyLora = (model: string, lora: LoraChoice): LoraChoice => (isTurboModel(model) && isTurboLora(lora.lora) ? NO_LORA : lora);
+const isTurboLora = (lora: LoraChoice) => /turbo/i.test(lora.file);
+const isTurbo = (model: string, loras: readonly LoraChoice[]) => isTurboModel(model) || loras.some(isTurboLora);
+const comfyBucket = (model: string, loras: readonly LoraChoice[]): 'turbo' | 'normal' => (isTurbo(model, loras) ? 'turbo' : 'normal');
+// switching onto a Turbo model drops a Turbo LoRA, the other LoRAs stay picked
+const resolveComfyLoras = (model: string, loras: readonly LoraChoice[]) =>
+    isTurboModel(model) ? loras.filter((lora) => !isTurboLora(lora)) : [...loras];
 
 // what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo.
 // distilled Turbo already looks polished, quality and UC tags only push it further into the AI look. what any other
 // LoRA wants isn't known, so with one they start off too
-export function modelDefaults(model: string, lora = ''): ModelSettings {
+export function modelDefaults(model: string, loras: readonly LoraChoice[] = []): ModelSettings {
     const anima = animaModel(model);
     if (anima) {
-        const turbo = isTurboLora(lora);
-        const presets = lora || isTurbo(model, lora) ? 'none' : null;
+        const turbo = loras.some(isTurboLora);
+        const presets = loras.length || isTurbo(model, loras) ? 'none' : null;
         return {
             params: {
                 steps: turbo ? 8 : anima.steps,
@@ -84,8 +95,15 @@ export const generationSettings = await persisted('generation.json', {
     size: { width: 832, height: 1216 },
     samples: 1,
     params: modelDefaults('nai-diffusion-5-full').params,
-    ...NO_LORA,
+    loras: [] as LoraChoice[],
 });
+
+// the one LoRA saved before there could be several becomes the list. the store keeps the emptied old key
+const legacySettings = generationSettings as typeof generationSettings & LegacyLora;
+if (legacySettings.lora) {
+    generationSettings.loras = withLoraList(legacySettings).loras;
+    legacySettings.lora = '';
+}
 
 // settings saved before a field existed, like the scheduler or EasyCache, get it filled in from the defaults
 export const withDefaultParams = (model: string, params: Partial<GenerationParams>): GenerationParams => ({
@@ -95,14 +113,24 @@ export const withDefaultParams = (model: string, params: Partial<GenerationParam
 
 generationSettings.params = withDefaultParams(generationSettings.model, generationSettings.params);
 
-// NovelAI models keep their own settings per model; ComfyUI shares all settings except step count, which only
-// keeps two values (turbo model/LoRA vs normal)
+// NovelAI models keep their own settings per model; ComfyUI shares all settings except steps and CFG, which only
+// keep two values each (turbo model/LoRA vs normal). normal CFG starts at the model's own. loraStrengths: the last strength each LoRA file had, for when it's
+// picked again. loraAliases: the names given to LoRAs in the dropdown, by file name so another server's folders
+// don't matter
 const savedModelSettings = await persisted('model-settings.json', {
     // quality is missing from settings saved before it was kept per model
     byModel: {} as Record<string, Omit<ModelSettings, 'quality'> & { quality?: string }>,
-    comfy: null as (ModelSettings & LoraChoice) | null,
+    comfy: null as (ModelSettings & LoraList) | null,
     comfySteps: { turbo: 8, normal: 30 },
+    comfyScale: { turbo: 1, normal: null as number | null },
+    loraStrengths: {} as Record<string, number>,
+    loraAliases: {} as Record<string, string>,
 });
+
+if (savedModelSettings.comfy) savedModelSettings.comfy = withLoraList(savedModelSettings.comfy);
+
+export const loraStrengths = savedModelSettings.loraStrengths;
+export const loraAliases = savedModelSettings.loraAliases;
 
 function savedNovelAiSettings(model: string): ModelSettings {
     const defaults = modelDefaults(model);
@@ -115,33 +143,41 @@ function savedNovelAiSettings(model: string): ModelSettings {
     };
 }
 
-function comfyStateFor(model: string, base: ModelSettings & LoraChoice, nextLora?: LoraChoice): ModelSettings & LoraChoice {
-    const chosenLora = nextLora ?? resolveComfyLora(model, { lora: base.lora, loraStrength: base.loraStrength });
-    const steps = savedModelSettings.comfySteps[comfyStepBucket(model, chosenLora.lora)];
+function comfyStateFor(model: string, base: ModelSettings & LoraList, nextLoras?: readonly LoraChoice[]): ModelSettings & LoraList {
+    const loras = nextLoras ? [...nextLoras] : resolveComfyLoras(model, base.loras);
+    const bucket = comfyBucket(model, loras);
+    const steps = savedModelSettings.comfySteps[bucket];
+    const scale = savedModelSettings.comfyScale[bucket] ?? modelDefaults(model).params.scale;
     return {
         ...base,
-        ...chosenLora,
-        params: { ...base.params, steps },
+        loras,
+        params: { ...base.params, steps, scale },
     };
 }
 
-function savedComfyState(model: string): ModelSettings & LoraChoice {
-    const base: ModelSettings & LoraChoice = savedModelSettings.comfy
+// the steps and CFG of what's being switched away from, for switching back
+function saveBucket(model: string, loras: readonly LoraChoice[], params: GenerationParams) {
+    const bucket = comfyBucket(model, loras);
+    savedModelSettings.comfySteps[bucket] = params.steps;
+    savedModelSettings.comfyScale[bucket] = params.scale;
+}
+
+function savedComfyState(model: string): ModelSettings & LoraList {
+    const base: ModelSettings & LoraList = savedModelSettings.comfy
         ? { ...savedModelSettings.comfy, params: withDefaultParams(model, savedModelSettings.comfy.params) }
-        : { ...modelDefaults(model, ''), ...NO_LORA };
+        : { ...modelDefaults(model), loras: [] };
     return comfyStateFor(model, base);
 }
 
 function saveCurrent() {
     const snapshot = $state.snapshot(generationSettings);
     if (animaModel(snapshot.model)) {
-        savedModelSettings.comfySteps[comfyStepBucket(snapshot.model, snapshot.lora)] = snapshot.params.steps;
+        saveBucket(snapshot.model, snapshot.loras, snapshot.params);
         savedModelSettings.comfy = {
             params: snapshot.params,
             quality: snapshot.quality,
             ucPreset: snapshot.ucPreset,
-            lora: snapshot.lora,
-            loraStrength: snapshot.loraStrength,
+            loras: snapshot.loras,
         };
         return;
     }
@@ -162,53 +198,52 @@ export function switchModel(model: string) {
         Object.assign(generationSettings, { model, ...next });
         return;
     }
-    Object.assign(generationSettings, { model, ...NO_LORA, ...savedNovelAiSettings(model) });
+    Object.assign(generationSettings, { model, loras: [], ...savedNovelAiSettings(model) });
 }
 
-export function switchLora(lora: string) {
-    if (lora === generationSettings.lora || !animaModel(generationSettings.model)) return;
+// picking or dropping a Turbo LoRA swaps the step count, like switching to or from a Turbo model
+export function switchLoras(loras: readonly LoraChoice[]) {
+    if (!animaModel(generationSettings.model)) return;
     saveCurrent();
-    const next = comfyStateFor(generationSettings.model, $state.snapshot(generationSettings), {
-        lora,
-        loraStrength: generationSettings.loraStrength,
-    });
-    Object.assign(generationSettings, next);
+    Object.assign(generationSettings, comfyStateFor(generationSettings.model, $state.snapshot(generationSettings), loras));
 }
 
-// back to what the model and LoRA start with, the seed is kept since it's picked per image rather than per model
+// back to what the model and LoRAs start with, the seed is kept since it's picked per image rather than per model
 export function resetModelSettings() {
-    const { params, quality, ucPreset } = modelDefaults(generationSettings.model, generationSettings.lora);
+    const { params, quality, ucPreset } = modelDefaults(generationSettings.model, generationSettings.loras);
     Object.assign(generationSettings, { params: { ...params, seed: generationSettings.params.seed }, quality, ucPreset });
 }
 
+const sameLoras = (first: readonly LoraChoice[], second: readonly LoraChoice[]) =>
+    first.length === second.length && first.every((lora, index) => lora.file === second[index].file && lora.strength === second[index].strength);
+
 // what a model would generate with: the current setup when unchanged, otherwise keeping shared ComfyUI settings
 // and swapping only the turbo vs normal step count
-export function setupFor(model: string, lora?: string, current?: GenerationSetup): GenerationSetup {
+export function setupFor(model: string, loras?: readonly LoraChoice[], current?: GenerationSetup): GenerationSetup {
     const active = current ?? $state.snapshot(generationSettings);
     const { effort, mode } = active;
-    if (model === active.model && (lora === undefined || lora === active.lora)) {
-        const { params, quality, ucPreset, lora: currentLora, loraStrength } = active;
-        return { model, effort, mode, params, quality, ucPreset, lora: currentLora, loraStrength };
+    if (model === active.model && (loras === undefined || sameLoras(loras, active.loras))) {
+        const { params, quality, ucPreset } = active;
+        return { model, effort, mode, params, quality, ucPreset, loras: [...active.loras] };
     }
     if (animaModel(model)) {
         if (animaModel(active.model)) {
-            savedModelSettings.comfySteps[comfyStepBucket(active.model, active.lora)] = active.params.steps;
-            const nextLora = lora !== undefined ? { lora, loraStrength: active.loraStrength } : undefined;
-            return { model, effort, mode, ...comfyStateFor(model, active, nextLora) };
+            saveBucket(active.model, active.loras, active.params);
+            return { model, effort, mode, ...comfyStateFor(model, active, loras) };
         }
-        const base = savedComfyState(model);
-        const nextLora = lora !== undefined ? { lora, loraStrength: base.loraStrength } : undefined;
-        return { model, effort, mode, ...comfyStateFor(model, base, nextLora) };
+        return { model, effort, mode, ...comfyStateFor(model, savedComfyState(model), loras) };
     }
-    return { model, effort, mode, ...savedNovelAiSettings(model), ...NO_LORA };
+    return { model, effort, mode, ...savedNovelAiSettings(model), loras: [] };
 }
 
 // puts a whole setup into the sidebar, like the one a prompt generator preview ran with
 export function useSetup(setup: GenerationSetup, size: { width: number; height: number }, seed: number | null) {
     switchModel(setup.model);
-    switchLora(setup.lora);
-    const { effort, mode, loraStrength, quality, ucPreset, params } = setup;
-    Object.assign(generationSettings, { effort, mode, loraStrength, quality, ucPreset, size: { ...size }, params: { ...params, seed } });
+    switchLoras(setup.loras);
+    const { effort, mode, quality, ucPreset, params } = setup;
+    Object.assign(generationSettings, { effort, mode, quality, ucPreset, size: { ...size }, params: { ...params, seed } });
 }
 
 export const prompt = await persisted('prompt.json', { text: '' });
+// a prompt from before /char is converted once
+prompt.text = fromOldSyntax(prompt.text);

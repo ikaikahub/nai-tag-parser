@@ -1,6 +1,7 @@
 <script lang="ts">
   import { parsePrompt, PLACEHOLDER, type Segment } from '$lib/prompt';
   import { bareTag, innermostSpan } from '$lib/overlayText';
+  import { CHARACTER_END, CHARACTER_START, EXTRAS, UNDESIRED } from '$lib/promptMarkers';
   import { overlayStore, overlayTags } from '$lib/state/overlays.svelte';
   import { tagKey } from '$lib/tags';
   import { TAG_COLOURS, type TagCategory } from '$lib/tagSuggestions';
@@ -64,20 +65,23 @@
     return `linear-gradient(${faded}, ${faded})`;
   }
 
-  // each character's /c and /u markers share a muted colour, spread around the colour wheel by the golden angle
-  // so neighbouring characters always look different, and /u outside a character gets a plain one
+  // each character's /char, /x, /u and /c markers share a muted colour, spread around the colour wheel by the golden
+  // angle so neighbouring characters always look different, and /u outside a character gets a plain one
+  const COLOURED_MARKER = new RegExp([CHARACTER_START, CHARACTER_END, UNDESIRED, EXTRAS].join('|'));
   const markerColour = (characterNumber: number | null) =>
     characterNumber === null ? 'oklch(0.45 0.02 260)' : `oklch(0.45 0.09 ${(characterNumber * 137.508) % 360})`;
 
   function segmentBackground(segment: Segment) {
     if (segment.disabled) return 'color-mix(in oklab, var(--color-foreground) 8%, transparent)';
-    if (segment.kind === 'marker' && /\/[cu]/.test(segment.text)) return markerColour(segment.characterNumber);
+    if (segment.kind === 'marker' && COLOURED_MARKER.test(segment.text)) return markerColour(segment.characterNumber);
   }
 
   const KIND_CLASSES: Record<Segment['kind'], string> = {
     marker: 'text-primary/70',
     emphasis: 'text-foreground/50',
     text: '',
+    // like <char>, a tint behind it says it's not a tag
+    lora: 'bg-orange-500/20 text-orange-300',
   };
 </script>
 

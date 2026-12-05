@@ -1,6 +1,7 @@
 import { goto } from '$app/navigation';
 import { tick } from 'svelte';
 import { prompt } from './generate.svelte';
+import { fromOldSyntax } from '$lib/oldPromptSyntax';
 
 // the Generate page hands these over while it's mounted. other tabs use a prompt through them, so Ctrl+Z in the
 // prompt box can bring back the one it replaced
@@ -21,6 +22,7 @@ export async function usePrompt(text: string, entryId: number | null) {
   await goto('/');
   // a Generate tab that wasn't open yet mounts with this navigation
   await tick();
+  text = fromOldSyntax(text);
   if (mainPage) mainPage.overwrite(text);
   else prompt.text = text;
   if (entryId !== null) mainPage?.goToEntry(entryId);

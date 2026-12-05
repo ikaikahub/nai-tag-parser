@@ -1,5 +1,6 @@
+import { CHARACTER_START, MARKER } from '$lib/promptMarkers';
+
 const TAG_BOUNDARY = /[,\n]/;
-const INLINE_MARKER = /\/\/|\/c|\/u/g;
 const LEADING_EMPHASIS = /^([{}\[\]]+|(?:-?\d*\.?\d+)?::)+/;
 const TRAILING_EMPHASIS = /([{}\[\]]+|::)+$/;
 
@@ -10,8 +11,8 @@ export type TagQuery = {
 };
 
 function cleanTagQuery(text: string, start: number, end: number): TagQuery | null {
-  // markers can sit mid-chunk like "/c girl /u bad", only the text after the last one is the tag
-  const lastMarker = [...text.slice(start, end).matchAll(INLINE_MARKER)].at(-1);
+  // markers can sit mid-chunk like "/char girl /u bad", only the text after the last one is the tag
+  const lastMarker = [...text.slice(start, end).matchAll(MARKER)].at(-1);
   if (lastMarker) start += lastMarker.index + lastMarker[0].length;
 
   const raw = text.slice(start, end);
@@ -38,11 +39,14 @@ function cleanTagQuery(text: string, start: number, end: number): TagQuery | nul
 export function getTagQuery(text: string, cursor: number): TagQuery | null {
   let start = cursor;
   while (start > 0 && !TAG_BOUNDARY.test(text[start - 1])) start--;
+  // a marker still being typed, like /cha on its way to /char, isn't a tag
+  const word = text.slice(start, cursor).match(/\S*$/)![0];
+  if (word.startsWith('/') && CHARACTER_START.startsWith(word)) return null;
 
   let end = cursor;
   while (end < text.length && !TAG_BOUNDARY.test(text[end])) end++;
   // a marker after the cursor starts the next tag
-  const markerAfter = text.slice(cursor, end).search(INLINE_MARKER);
+  const markerAfter = text.slice(cursor, end).search(MARKER);
   if (markerAfter !== -1) end = cursor + markerAfter;
 
   return cleanTagQuery(text, start, end);
