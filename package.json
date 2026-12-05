@@ -1,6 +1,6 @@
 {
   "name": "bocchi-tagger",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "description": "Bocchi Tagger - a NovelAI image generation client",
   "type": "module",
   "packageManager": "pnpm@12.16.1",
