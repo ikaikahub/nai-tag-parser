@@ -1,4 +1,7 @@
+#[cfg(target_os = "ios")]
+mod bonjour_ios;
 mod storage;
+mod sync;
 mod tagger;
 mod tipo;
 
@@ -498,26 +501,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
-    // iOS shifts the page down to clear the status bar by default, which leaves a black strip at the bottom. with
-    // that off the page fills the screen and pads itself with env(safe-area-inset-*)
-    #[cfg(target_os = "ios")]
-    let builder = builder.setup(|app| {
-        use objc2::msg_send;
-        use objc2::runtime::AnyObject;
-        use tauri::Manager;
-
-        // UIScrollViewContentInsetAdjustmentNever
-        const NEVER: isize = 2;
-        let window = app.get_webview_window("main").expect("the app has a main window");
-        window.with_webview(|webview| unsafe {
-            let web_view: *mut AnyObject = webview.inner().cast();
-            let scroll_view: *mut AnyObject = msg_send![web_view, scrollView];
-            let _: () = msg_send![scroll_view, setContentInsetAdjustmentBehavior: NEVER];
-        })?;
-        Ok(())
-    });
-
     builder
+        .setup(|app| {
+            sync::init(app.handle())?;
+            #[cfg(target_os = "ios")]
+            fill_screen(app)?;
+            Ok(())
+        })
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -548,7 +538,29 @@ pub fn run() {
             tagger::tagger_read_file,
             tagger::tagger_fetch_url,
             tagger::tagger_run,
+            sync::sync_set_enabled,
+            sync::sync_record,
+            sync::sync_now,
+            sync::sync_peers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+// iOS shifts the page down to clear the status bar by default, which leaves a black strip at the bottom. with
+// that off the page fills the screen and pads itself with env(safe-area-inset-*)
+#[cfg(target_os = "ios")]
+fn fill_screen(app: &tauri::App) -> tauri::Result<()> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use tauri::Manager;
+
+    // UIScrollViewContentInsetAdjustmentNever
+    const NEVER: isize = 2;
+    let window = app.get_webview_window("main").expect("the app has a main window");
+    window.with_webview(|webview| unsafe {
+        let web_view: *mut AnyObject = webview.inner().cast();
+        let scroll_view: *mut AnyObject = msg_send![web_view, scrollView];
+        let _: () = msg_send![scroll_view, setContentInsetAdjustmentBehavior: NEVER];
+    })
 }

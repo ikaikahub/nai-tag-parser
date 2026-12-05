@@ -304,3 +304,19 @@ export function removeOverlay(removed: Overlay) {
   overlayStore.overlays = overlayStore.overlays.filter((each) => each !== removed);
   overlayStore.filled = overlayStore.filled.filter((id) => id !== removed.id);
 }
+
+// an overlay another device added, changed or deleted (null). the device that deleted it already moved its content
+// into the overlays holding it, and those come separately
+export function putSyncedOverlay(id: string, synced: Overlay | null) {
+  const index = overlayStore.overlays.findIndex((overlay) => overlay.id === id);
+  if (!synced) {
+    if (index >= 0) overlayStore.overlays.splice(index, 1);
+    overlayStore.filled = overlayStore.filled.filter((filledId) => filledId !== id);
+    return;
+  }
+  // the prompt finds overlays by name, so one made with the same name on two devices gets renamed
+  const nameTaken = overlayStore.overlays.some((overlay) => overlay.name === synced.name && overlay.id !== id);
+  const overlay = { ...synced, id, name: nameTaken ? uniqueName(synced.name) : synced.name };
+  if (index >= 0) overlayStore.overlays[index] = overlay;
+  else overlayStore.overlays.push(overlay);
+}

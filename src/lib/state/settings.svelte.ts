@@ -37,6 +37,8 @@ export const settings = await persisted('settings.json', {
   // tags the 🍆 page leaves out of the prompts it makes
   promptBlacklist: [] as string[],
   tipoFile: 'q8_0' as TipoFile,
+  // per device, see sync.svelte.ts
+  syncEnabled: false,
   // the user's own quality and UC tags, offered after the built-in presets. NovelAI and Anima read different tags
   customPresets: {
     novelai: { quality: [] as string[], uc: [] as string[] },

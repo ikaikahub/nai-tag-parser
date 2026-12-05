@@ -4,7 +4,12 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>Connects to the ComfyUI server on your network.</string>
+  <string>Connects to the ComfyUI server and syncs with Bocchi Tagger on your other devices.</string>
+  <!-- sync finds Bocchi Tagger on other devices with this, see bonjour_ios.rs -->
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_bocchitagger._tcp</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

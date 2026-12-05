@@ -18,6 +18,7 @@
   import { animaModel } from '$lib/comfy';
   import { comfyUnavailable } from '$lib/state/comfy.svelte';
   import { moveFavouritePrompts } from '$lib/state/favourites.svelte';
+  import { startSync, syncPeers } from '$lib/state/sync.svelte';
   import { linkOldCandidates } from '$lib/state/promptGenerator.svelte';
   import { gallery } from '$lib/state/history.svelte';
   import { onMount } from 'svelte';
@@ -99,6 +100,7 @@ more base tags
 
   onMount(refreshAccount);
   onMount(() => void moveFavouritePrompts());
+  onMount(() => void startSync());
   onMount(() => {
     linkOldCandidates().then((linked) => {
       if (linked) gallery.reload();
@@ -265,6 +267,30 @@ more base tags
     </div>
 
     <ComfyServerList open={settingsOpen} />
+
+    <div class="flex flex-col gap-1">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-sm">🔄 Sync with other devices</span>
+        <Switch bind:checked={settings.syncEnabled} aria-label="Sync with other devices" />
+      </div>
+      <span class="text-xs opacity-60">
+        Overlays, ComfyUI servers, the API key, prompt blacklist and custom presets stay the same on every device on this network that has sync on
+      </span>
+      {#if syncPeers.error}
+        <span class="text-xs text-destructive">Couldn't start sync: {syncPeers.error}</span>
+      {:else if settings.syncEnabled}
+        {#each syncPeers.list as peer (peer.id)}
+          <div class="flex items-center justify-between gap-2 rounded-lg bg-card px-2 py-1 text-sm">
+            <span class="min-w-0 truncate">{peer.name}</span>
+            <span class="shrink-0 text-xs opacity-60">
+              {peer.lastSynced ? `synced ${new Date(peer.lastSynced).toLocaleTimeString()}` : 'not synced yet'}
+            </span>
+          </div>
+        {:else}
+          <span class="text-xs opacity-60">No other devices found</span>
+        {/each}
+      {/if}
+    </div>
 
     {#snippet presetList(title: string, presets: string[])}
       <div class="flex flex-col gap-1">
