@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { page } from '$app/state';
+  import * as Popover from '$lib/components/ui/popover/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
@@ -16,6 +18,7 @@
     addsCharacterMarker,
     addOverlay,
     fromStored,
+    overlayBody,
     overlayStore,
     overlayTags,
     prepareOverlayItems,
@@ -30,7 +33,7 @@
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
 
   const GENDER_EMOJI = { female: '♀️', male: '♂️', other: '⚧️' } as const;
-  const CHIP = 'flex max-w-full items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
+  const CHIP = 'flex min-w-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
 
   // Danbooru's categories for the prompt's tags, which say who is a named character
   let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
@@ -222,27 +225,70 @@
     saveTags();
   }
   const overlayItems = $derived(prepareOverlayItems(text, parsed));
+
+  // the most recently used first. it's only worked out again when the Generate page is opened, so ticking one
+  // doesn't move it. ones made since go first
+  let order = $state<readonly string[]>([]);
+  $effect(() => {
+    if (page.route.id !== '/') return;
+    order = untrack(() => overlayStore.overlays.toSorted((first, second) => second.lastUsed - first.lastUsed).map((overlay) => overlay.id));
+  });
+
+  const kindOf = (overlay: Overlay) => (overlay.gender ? 'Characters' : overlay.text.includes(PLACEHOLDER) ? 'Templates' : 'Other');
+  const groups = $derived.by(() => {
+    const sorted = overlayItems.toSorted((first, second) => order.indexOf(first.overlay.id) - order.indexOf(second.overlay.id));
+    return (['Characters', 'Templates', 'Other'] as const)
+      .map((kind) => ({ kind, items: sorted.filter((item) => kindOf(item.overlay) === kind) }))
+      .filter((group) => group.items.length);
+  });
 </script>
 
-{#snippet label({ overlay, tagCount, changes }: PreparedOverlayItem)}
-  <span class="min-w-0 truncate">{overlay.name}</span>
-  {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
-  <span class="shrink-0 text-xs opacity-60">
-    {tagCount} tags{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
-  </span>
-  {#if changes && (changes.added || changes.removed)}
-    <button
-      type="button"
-      class="shrink-0 cursor-pointer rounded border border-primary/50 px-1.5 text-xs text-primary hover:bg-primary/10"
-      onclick={(e) => {
-        // the chip is a label, which would tick the box
-        e.preventDefault();
-        updateOverlay(overlay, changes.body);
-      }}
-    >
-      Update
-    </button>
-  {/if}
+<!-- the name shows what ticking it would add, only the box ticks it -->
+{#snippet chip({ overlay, tagCount, changes, on }: PreparedOverlayItem)}
+  <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, overlay)}>
+    <ContextMenu.Trigger>
+      {#snippet child({ props })}
+        <div {...props} class={[CHIP, 'border-foreground/20 select-none [-webkit-touch-callout:none]']}>
+          <Popover.Root>
+            <Popover.Trigger class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left">
+              <span class="min-w-0 truncate">{overlay.name}</span>
+              {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
+              <span class="shrink-0 text-xs opacity-60">
+                {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
+              </span>
+            </Popover.Trigger>
+            <Popover.Content align="start" class="w-80 p-2 font-mono text-xs break-words whitespace-pre-wrap">
+              {overlayBody(overlay)}
+            </Popover.Content>
+          </Popover.Root>
+          {#if changes && (changes.added || changes.removed)}
+            <button
+              type="button"
+              class="shrink-0 cursor-pointer rounded border border-primary/50 px-1.5 text-xs text-primary hover:bg-primary/10"
+              onclick={() => updateOverlay(overlay, changes.body)}
+            >
+              Update
+            </button>
+          {/if}
+          <!-- the space around the box ticks it too, so it's easier to hit on a phone -->
+          <label class="-my-1 -mr-2.5 flex cursor-pointer items-center self-stretch pr-2.5 pl-1">
+            <input
+              type="checkbox"
+              class="size-4 accent-primary"
+              aria-label="Use {overlay.name}"
+              checked={on}
+              onchange={(e) => onedit(toggleOverlay(text, overlay, e.currentTarget.checked))}
+            />
+          </label>
+        </div>
+      {/snippet}
+    </ContextMenu.Trigger>
+    <ContextMenu.Content class="min-w-44">
+      <ContextMenu.Item onSelect={startRename}>✏️ Rename</ContextMenu.Item>
+      <ContextMenu.Item onSelect={startEdit}>🏷️ Edit tags</ContextMenu.Item>
+      <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
+    </ContextMenu.Content>
+  </ContextMenu.Root>
 {/snippet}
 
 <div class="flex flex-col gap-1">
@@ -272,32 +318,18 @@
   </div>
   {#if overlayStore.overlays.length}
     <!-- the viewport fills its root, so the height limit goes on the viewport -->
-    <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-32">
-        <div class="flex flex-wrap gap-1">
-          {#each overlayItems as item (item.overlay.id)}
-            <ContextMenu.Root onOpenChange={(open) => onMenuOpen(open, item.overlay)}>
-              <ContextMenu.Trigger>
-                {#snippet child({ props })}
-                  <label {...props} for="overlay-{item.overlay.id}" class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']} title={item.displayText}>
-                    {@render label(item)}
-                    <input
-                      id="overlay-{item.overlay.id}"
-                      type="checkbox"
-                      class="ml-1 size-4 accent-primary"
-                      checked={item.on}
-                      onchange={(e) => onedit(toggleOverlay(text, item.overlay, e.currentTarget.checked))}
-                    />
-                  </label>
-                {/snippet}
-              </ContextMenu.Trigger>
-              <ContextMenu.Content class="min-w-44">
-                <ContextMenu.Item onSelect={startRename}>✏️ Rename</ContextMenu.Item>
-                <ContextMenu.Item onSelect={startEdit}>🏷️ Edit tags</ContextMenu.Item>
-                <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
-              </ContextMenu.Content>
-            </ContextMenu.Root>
-          {/each}
-        </div>
+    <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-48">
+      <div class="flex flex-col gap-1">
+        {#each groups as group (group.kind)}
+          <!-- a single group needs no heading -->
+          {#if groups.length > 1}<span class="text-xs opacity-60">{group.kind}</span>{/if}
+          <div class="grid grid-cols-2 gap-1">
+            {#each group.items as item (item.overlay.id)}
+              {@render chip(item)}
+            {/each}
+          </div>
+        {/each}
+      </div>
     </ScrollArea>
   {/if}
 </div>

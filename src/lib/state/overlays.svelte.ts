@@ -92,14 +92,6 @@ if (favourites.chunks.length) {
   favourites.chunks = [];
 }
 
-// ticked ones first, then the most recently used
-export function sortedOverlays(text: string) {
-  const ticked = new Set(overlayStore.overlays.filter((overlay) => isOverlayOn(text, overlay)));
-  return overlayStore.overlays.toSorted(
-    (first, second) => Number(ticked.has(second)) - Number(ticked.has(first)) || second.lastUsed - first.lastUsed,
-  );
-}
-
 // a character saved without its /c gets one when it goes in the prompt, along with its gender's word
 export function addsCharacterMarker(overlay: Overlay) {
   const body = fromStored(overlay.text);
@@ -256,8 +248,7 @@ export function prepareOverlayItems(
       }
 
       return { overlay, displayText, tagCount: saved.length, on, changes };
-    })
-    .sort((first, second) => Number(second.on) - Number(first.on) || second.overlay.lastUsed - first.overlay.lastUsed);
+    });
 }
 
 // a template takes in the characters already ticked, in the order they were. one whose copy in the prompt was edited
