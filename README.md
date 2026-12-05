@@ -17,3 +17,6 @@ Full interface
 
 ![Screenshot of a simple prompt and the history sidebar](screenshots/bocchi.png)
 <!--![Screenshot of a prompt with 4 characters and a disabled chunk](screenshots/ryo.png)-->
+
+### Credits
+Emoji graphics are [Twemoji](https://github.com/jdecked/twemoji) by Twitter and other contributors, licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). The font is [Mozilla's Twemoji COLR build](https://github.com/mozilla/twemoji-colr).

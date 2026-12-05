@@ -39,6 +39,7 @@ export const settings = await persisted('settings.json', {
   tipoFile: 'q8_0' as TipoFile,
   // per device, see sync.svelte.ts
   syncEnabled: false,
+  syncAutoImport: false,
   // the user's own quality and UC tags, offered after the built-in presets. NovelAI and Anima read different tags
   customPresets: {
     novelai: { quality: [] as string[], uc: [] as string[] },

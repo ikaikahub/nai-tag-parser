@@ -1,9 +1,8 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
-import { renameSpans } from '$lib/overlayText';
 import { favourites, moveFavouritePrompts, type FavouritePrompt } from '$lib/state/favourites.svelte';
 import { generationSettings, prompt } from '$lib/state/generate.svelte';
-import { addChunkOverlays, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
+import { addChunkOverlays, importOverlays, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
 import { settings } from '$lib/state/settings.svelte';
 
 // the web app exports the same shape from its settings dialog
@@ -48,29 +47,7 @@ export async function importBackup() {
 
   const overlayCount = overlayStore.overlays.length;
   addChunkOverlays(backup.favourites.chunks);
-  // an overlay that's already saved is skipped and one whose id is taken gets a new one. the overlays inside others
-  // point at ids, so those follow along once every id is settled
-  const newIds = new Map<string, string>();
-  const added: Overlay[] = [];
-  for (const overlay of backup.overlays ?? []) {
-    const duplicate = overlayStore.overlays.find((saved) => saved.text === overlay.text);
-    if (duplicate) {
-      if (overlay.id) newIds.set(overlay.id, duplicate.id);
-      continue;
-    }
-    const nameTaken = overlayStore.overlays.some((saved) => saved.name === overlay.name);
-    const idTaken = overlayStore.overlays.some((saved) => saved.id === overlay.id);
-    const id = !overlay.id || idTaken ? crypto.randomUUID() : overlay.id;
-    if (overlay.id) newIds.set(overlay.id, id);
-    added.push({ ...overlay, id, lastUsed: overlay.lastUsed ?? 0, name: nameTaken ? `${overlay.name} (imported)` : overlay.name });
-  }
-  for (const overlay of added) {
-    const text = renameSpans(overlay.text, (name) => {
-      const newId = name.startsWith('@') ? newIds.get(name.slice(1)) : undefined;
-      return newId && `@${newId}`;
-    });
-    overlayStore.overlays.push({ ...overlay, text });
-  }
+  importOverlays(backup.overlays ?? []);
 
   const novelAiPrompts = backup.favourites.prompts.filter((favourite) => favourite.backend === 'novelai') as FavouritePrompt[];
   favourites.prompts.push(...novelAiPrompts);

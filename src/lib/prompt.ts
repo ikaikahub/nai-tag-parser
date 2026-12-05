@@ -414,17 +414,24 @@ export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: st
   return { positive, negative };
 }
 
-export type Gender = 'female' | 'male';
+export type Gender = 'female' | 'male' | 'other';
 
-const FEMALE_TAGS = new Set(['girl', '1girl', 'woman', 'female']);
-const MALE_TAGS = new Set(['boy', '1boy', 'man', 'male']);
+// the word a character's /c block starts with
+export const GENDER_WORD = { female: 'girl', male: 'boy', other: 'other' } as const satisfies Record<Gender, string>;
 
-// only when the tags say one and not the other
+const GENDER_TAGS: Readonly<Record<Gender, ReadonlySet<string>>> = {
+  female: new Set(['girl', '1girl', 'woman', 'female']),
+  male: new Set(['boy', '1boy', 'man', 'male']),
+  other: new Set(['other', '1other']),
+};
+
+export const isGenderWord = (tag: string) => GENDER_WORDS.has(tagKey(plainTag(tag)));
+
+// only when the tags say one gender and no other
 export function genderOf(tags: readonly string[]): Gender | null {
   const keys = tags.map(tagKey);
-  const female = keys.some((key) => FEMALE_TAGS.has(key));
-  const male = keys.some((key) => MALE_TAGS.has(key));
-  return female === male ? null : female ? 'female' : 'male';
+  const found = (Object.keys(GENDER_TAGS) as Gender[]).filter((gender) => keys.some((key) => GENDER_TAGS[gender].has(key)));
+  return found.length === 1 ? found[0] : null;
 }
 
 // the gender every character shares when the base prompt's count tags only name one, like 2girls
@@ -435,6 +442,7 @@ export function baseGender(blocks: readonly Block[]): Gender | null {
     .flatMap((tag) => tagKey(tag).match(COUNT_TAG)?.[2] ?? []);
   if (words.length && words.every((word) => word === 'girl')) return 'female';
   if (words.length && words.every((word) => word === 'boy')) return 'male';
+  if (words.length && words.every((word) => word === 'other')) return 'other';
   return null;
 }
 
@@ -445,6 +453,17 @@ export function characterBlockText(block: Block) {
   return [CHARACTER, positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
 }
 
+// a character's tags the way a new overlay saves them, without the /c and gender word that go in when it's used
+export function characterTags(text: string) {
+  const blocks = parsePrompt(text).blocks;
+  const positive = formatTags(blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !isGenderWord(tag)));
+  const undesired = formatTags(blocks.flatMap((block) => parseTags(block.undesired)));
+  return [positive, undesired && `${UNDESIRED} ${undesired}`].filter(Boolean).join(' ');
+}
+
+// what a character overlay saved without its /c puts in the prompt
+export const withCharacterMarker = (tags: string, gender: Gender) => `${CHARACTER} ${GENDER_WORD[gender]}, ${tags}`;
+
 const countTag = (count: number, word: string) => (count >= 6 ? `6+${word}s` : count === 1 ? `1${word}` : `${count}${word}s`);
 
 // swaps the count tags in the prompt's first paragraph for these, like 1girl, 1boy. a prompt that starts with a
@@ -453,9 +472,12 @@ export function withCountTags(
   text: string,
   girls: number,
   boys: number,
+  others: number,
   inLeadingOverlay: (name: string) => boolean = () => false,
 ) {
-  const count = [girls && countTag(girls, 'girl'), boys && countTag(boys, 'boy')].filter(Boolean).join(', ');
+  const count = [girls && countTag(girls, 'girl'), boys && countTag(boys, 'boy'), others && countTag(others, 'other')]
+    .filter(Boolean)
+    .join(', ');
   const lines = text.split('\n');
   const startsBlock = (line: string) => /^\s*\/[ocu/]/.test(line);
   let first = 0;
@@ -488,10 +510,10 @@ export function withCountTags(
 // goes in after a /c, the base prompt gets a count tag instead
 export function placeholderFiller(overlayText: string, gender: Gender) {
   const blocks = parsePrompt(overlayText).blocks;
-  const tags = blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !GENDER_WORDS.has(tagKey(plainTag(tag))));
+  const tags = blocks.flatMap((block) => parseTags(block.positive)).filter((tag) => !isGenderWord(tag));
   return {
     tags: formatTags(tags),
-    word: gender === 'female' ? 'girl' : 'boy',
+    word: GENDER_WORD[gender],
     undesired: formatTags(blocks.flatMap((block) => parseTags(block.undesired))),
   };
 }

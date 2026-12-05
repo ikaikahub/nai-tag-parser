@@ -4,6 +4,8 @@ import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.view.ActionMode
+import android.view.Menu
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -14,6 +16,8 @@ import androidx.core.view.WindowInsetsCompat
 // Android 17 asks before an app may reach devices on the local network
 private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 private const val LOCAL_NETWORK_REQUEST = 1
+// after the WebView's own Copy, Paste and Select all
+private const val CREATE_OVERLAY_ORDER = 100
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
@@ -51,6 +55,16 @@ class MainActivity : TauriActivity() {
   private fun stopSyncing() {
     multicastLock?.release()
     multicastLock = null
+  }
+
+  // selecting text in the page shows Create overlay among Copy and the rest. the page reads the selection itself,
+  // see CreateOverlay.svelte, and the toolbar closes once it has
+  override fun onActionModeStarted(mode: ActionMode) {
+    super.onActionModeStarted(mode)
+    mode.menu.add(Menu.NONE, Menu.NONE, CREATE_OVERLAY_ORDER, "Create overlay").setOnMenuItemClickListener {
+      webView?.evaluateJavascript("dispatchEvent(new Event('createoverlayfromselection'))") { mode.finish() }
+      true
+    }
   }
 
   // sync started before the permission was given, so the page starts it again

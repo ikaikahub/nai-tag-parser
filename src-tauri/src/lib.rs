@@ -506,6 +506,8 @@ pub fn run() {
             sync::init(app.handle())?;
             #[cfg(target_os = "ios")]
             fill_screen(app)?;
+            #[cfg(windows)]
+            add_create_overlay_item(app)?;
             Ok(())
         })
         .plugin(tauri_plugin_fs::init())
@@ -539,12 +541,77 @@ pub fn run() {
             tagger::tagger_fetch_url,
             tagger::tagger_run,
             sync::sync_set_enabled,
-            sync::sync_record,
-            sync::sync_now,
+            sync::sync_share,
+            sync::sync_fetch,
             sync::sync_peers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+// right-clicking selected text offers Create overlay in WebView2's own menu, and picking it sends the text to the
+// page, see CreateOverlay.svelte
+#[cfg(windows)]
+fn add_create_overlay_item(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::{Emitter, Manager};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, ICoreWebView2_11, ICoreWebView2Environment9,
+    };
+    use webview2_com::{ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler, take_pwstr};
+    use windows::Win32::System::Com::IStream;
+    use windows::core::{BOOL, Interface, PWSTR, w};
+
+    let window = app.get_webview_window("main").expect("the app has a main window");
+    let app = app.handle().clone();
+    window.with_webview(move |webview| unsafe {
+        // both need a WebView2 runtime from 2022 or later
+        let Ok(core) = webview.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_11>()) else {
+            return;
+        };
+        let Ok(environment) = webview.environment().cast::<ICoreWebView2Environment9>() else {
+            return;
+        };
+        let on_menu = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let target = args.ContextMenuTarget()?;
+            let mut has_selection = BOOL::default();
+            target.HasSelection(&mut has_selection)?;
+            if !has_selection.as_bool() {
+                return Ok(());
+            }
+            let mut selection = PWSTR::null();
+            target.SelectionText(&mut selection)?;
+            let selection = take_pwstr(selection);
+
+            let item = environment.CreateContextMenuItem(
+                w!("Create overlay"),
+                None::<&IStream>,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            )?;
+            let app = app.clone();
+            let on_pick = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                let _ = app.emit("create-overlay", &selection);
+                Ok(())
+            }));
+            item.add_CustomItemSelected(&on_pick, &mut 0)?;
+
+            // it goes right after Copy, or last when there's no Copy
+            let items = args.MenuItems()?;
+            let mut count = 0;
+            items.Count(&mut count)?;
+            let mut index = count;
+            for position in 0..count {
+                let mut name = PWSTR::null();
+                items.GetValueAtIndex(position)?.Name(&mut name)?;
+                if take_pwstr(name) == "copy" {
+                    index = position + 1;
+                    break;
+                }
+            }
+            items.InsertValueAtIndex(index, &item)
+        }));
+        let _ = core.add_ContextMenuRequested(&on_menu, &mut 0);
+    })
 }
 
 // iOS shifts the page down to clear the status bar by default, which leaves a black strip at the bottom. with

@@ -1,37 +1,112 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { overlayStore, putSyncedOverlay, type Overlay } from './overlays.svelte';
-import { settings } from './settings.svelte';
+import { renameSpans } from '$lib/overlayText';
+import { tagKey } from '$lib/tags';
+import { prompt } from './generate.svelte';
+import {
+  changedOverlays,
+  importOverlays,
+  overlayAdditions,
+  overlayStore,
+  takeOverlayVersion,
+  type Overlay,
+} from './overlays.svelte';
+import { comfyAddresses, settings } from './settings.svelte';
 
-// overlays, ComfyUI addresses and the API key are the same on every device on the network, see sync.rs
-const OVERLAY_PREFIX = 'overlay:';
-// edits made in a row go out together
-const RECORD_DELAY_MS = 1000;
-const RESYNC_AFTER_MS = 10 * 1000;
+// other devices on the network can import this one's overlays and settings, and this one theirs. nothing is ever
+// removed. automatic importing only adds, the Import button in settings can also take on another device's edits.
+// see sync.rs
+type Presets = typeof settings.customPresets;
 
-export type SyncPeer = { id: string; name: string; lastSynced: number | null };
+type Shared = {
+  overlays: Overlay[];
+  comfyAddresses: string[];
+  promptBlacklist: string[];
+  customPresets: Presets;
+  apiKey: string | null;
+};
+
+export type SyncPeer = { id: string; name: string };
+
+// what a device has that this one doesn't. changedOverlays: its versions of overlays saved here that differ
+export type Additions = Shared & { changedOverlays: Overlay[] };
+export type AdditionKind = keyof Shared;
+
+const SHARE_DELAY_MS = 1000;
+const REIMPORT_AFTER_MS = 10 * 1000;
+const PRESET_LISTS = [
+  ['novelai', 'quality'],
+  ['novelai', 'uc'],
+  ['comfyui', 'quality'],
+  ['comfyui', 'uc'],
+] as const;
 
 // error: why sync couldn't start
-export const syncPeers = $state({ list: [] as SyncPeer[], error: null as string | null });
+export const sync = $state({ peers: [] as SyncPeer[], error: null as string | null });
 
-function syncedState() {
-  const state: Record<string, unknown> = {
-    apiKey: settings.apiKey,
-    comfyAddresses: settings.comfyAddresses ?? [],
+function sharedState(): Shared {
+  return $state.snapshot({
+    overlays: overlayStore.overlays,
+    comfyAddresses: comfyAddresses(),
     promptBlacklist: settings.promptBlacklist,
     customPresets: settings.customPresets,
-  };
-  for (const overlay of overlayStore.overlays) state[`${OVERLAY_PREFIX}${overlay.id}`] = overlay;
-  return $state.snapshot(state);
+    apiKey: settings.apiKey,
+  });
 }
 
-function applyReceived(received: Record<string, unknown>) {
-  for (const [key, value] of Object.entries(received)) {
-    if (key === 'apiKey') settings.apiKey = value as string | null;
-    else if (key === 'comfyAddresses') settings.comfyAddresses = (value as string[] | null) ?? [];
-    else if (key === 'promptBlacklist') settings.promptBlacklist = (value as string[] | null) ?? [];
-    else if (key === 'customPresets' && value) settings.customPresets = value as typeof settings.customPresets;
-    else if (key.startsWith(OVERLAY_PREFIX)) putSyncedOverlay(key.slice(OVERLAY_PREFIX.length), value as Overlay | null);
+export const presetCount = (presets: Presets) => PRESET_LISTS.reduce((count, [backend, kind]) => count + presets[backend][kind].length, 0);
+
+// skippedOverlayIds leaves out overlays on top of the ones saved here
+export async function fetchAdditions(device: string, skippedOverlayIds?: ReadonlySet<string>): Promise<Additions> {
+  // a device that hasn't shared anything yet answers null
+  const shared = (await invoke<Partial<Shared> | null>('sync_fetch', { device })) ?? {};
+  const addresses = new Set(comfyAddresses());
+  const blacklisted = new Set(settings.promptBlacklist.map(tagKey));
+  const customPresets: Presets = { novelai: { quality: [], uc: [] }, comfyui: { quality: [], uc: [] } };
+  for (const [backend, kind] of PRESET_LISTS) {
+    const saved = settings.customPresets[backend][kind];
+    customPresets[backend][kind] = (shared.customPresets?.[backend]?.[kind] ?? []).filter((preset) => !saved.includes(preset));
+  }
+  return {
+    overlays: overlayAdditions(shared.overlays ?? [], skippedOverlayIds),
+    changedOverlays: changedOverlays(shared.overlays ?? []),
+    comfyAddresses: (shared.comfyAddresses ?? []).filter((address) => !addresses.has(address.trim())),
+    promptBlacklist: (shared.promptBlacklist ?? []).filter((tag) => !blacklisted.has(tagKey(tag))),
+    customPresets,
+    // only fills in a missing key
+    apiKey: settings.apiKey ? null : (shared.apiKey ?? null),
+  };
+}
+
+// withChanges also replaces overlays saved here with the other device's versions
+export function importAdditions(additions: Additions, kinds: readonly AdditionKind[], withChanges = false) {
+  for (const kind of kinds) {
+    if (kind === 'overlays') {
+      importOverlays(additions.overlays);
+      if (!withChanges) continue;
+      for (const version of additions.changedOverlays) {
+        const names = takeOverlayVersion(version);
+        // the prompt's /o lines follow a rename, so its boxes stay ticked
+        if (names && names.oldName !== names.newName) {
+          prompt.text = renameSpans(prompt.text, (name) => (name === names.oldName ? names.newName : undefined));
+        }
+      }
+    } else if (kind === 'comfyAddresses') settings.comfyAddresses = [...(settings.comfyAddresses ?? []), ...additions.comfyAddresses];
+    else if (kind === 'promptBlacklist') settings.promptBlacklist.push(...additions.promptBlacklist);
+    else if (kind === 'customPresets') {
+      for (const [backend, kind] of PRESET_LISTS) settings.customPresets[backend][kind].push(...additions.customPresets[backend][kind]);
+    } else if (kind === 'apiKey' && additions.apiKey && !settings.apiKey) settings.apiKey = additions.apiKey;
+  }
+}
+
+const ALL_KINDS: readonly AdditionKind[] = ['overlays', 'comfyAddresses', 'promptBlacklist', 'customPresets', 'apiKey'];
+
+// overlays deleted here aren't brought back
+async function autoImport(device: string) {
+  try {
+    importAdditions(await fetchAdditions(device, new Set(overlayStore.removedIds)), ALL_KINDS);
+  } catch (error) {
+    console.warn(`Couldn't import from ${device}`, error);
   }
 }
 
@@ -39,7 +114,7 @@ function applyReceived(received: Record<string, unknown>) {
 type AndroidBridge = { setSyncing(syncing: boolean): void };
 const androidBridge = () => (window as { BocchiAndroid?: AndroidBridge }).BocchiAndroid;
 
-// syncs at launch, after every change and when the app comes back into view
+// with automatic importing on, a device's additions come in when it shows up and when this app comes back into view
 export async function startSync() {
   // the network was closed to sync when it started, so it starts again
   addEventListener('localnetworkgranted', async () => {
@@ -47,37 +122,38 @@ export async function startSync() {
     await invoke('sync_set_enabled', { enabled: false });
     await invoke('sync_set_enabled', { enabled: true });
   });
-  await listen<Record<string, unknown>>('sync-received', ({ payload }) => applyReceived(payload));
-  await listen<SyncPeer[]>('sync-peers', ({ payload }) => (syncPeers.list = payload));
-  syncPeers.list = await invoke<SyncPeer[]>('sync_peers');
+  await listen<SyncPeer[]>('sync-peers', ({ payload }) => (sync.peers = payload));
+  await listen<string>('sync-peer-found', ({ payload }) => {
+    if (settings.syncAutoImport) autoImport(payload);
+  });
+  sync.peers = await invoke<SyncPeer[]>('sync_peers');
 
   $effect.root(() => {
     $effect(() => {
       const enabled = settings.syncEnabled;
-      syncPeers.error = null;
+      sync.error = null;
       androidBridge()?.setSyncing(enabled);
       invoke('sync_set_enabled', { enabled }).catch((error) => {
-        syncPeers.error = String(error);
+        sync.error = String(error);
       });
     });
 
-    // what another device sent comes back through here too, sync.rs ignores what it already has. edits made while
-    // sync is off are recorded once it's turned on, as newer than anything from before
     let timer: ReturnType<typeof setTimeout> | undefined;
     $effect(() => {
       clearTimeout(timer);
       if (!settings.syncEnabled) return;
-      const state = syncedState();
-      timer = setTimeout(() => invoke('sync_record', { state }), RECORD_DELAY_MS);
+      const shared = sharedState();
+      timer = setTimeout(() => invoke('sync_share', { shared }), SHARE_DELAY_MS);
     });
   });
 
-  let lastSyncedAt = Date.now();
-  const syncIfStale = () => {
-    if (!settings.syncEnabled || document.visibilityState !== 'visible' || Date.now() - lastSyncedAt < RESYNC_AFTER_MS) return;
-    lastSyncedAt = Date.now();
-    invoke('sync_now');
+  let lastImportedAt = Date.now();
+  const importIfStale = () => {
+    if (!settings.syncEnabled || !settings.syncAutoImport) return;
+    if (document.visibilityState !== 'visible' || Date.now() - lastImportedAt < REIMPORT_AFTER_MS) return;
+    lastImportedAt = Date.now();
+    for (const peer of sync.peers) autoImport(peer.id);
   };
-  addEventListener('focus', syncIfStale);
-  document.addEventListener('visibilitychange', syncIfStale);
+  addEventListener('focus', importIfStale);
+  document.addEventListener('visibilitychange', importIfStale);
 }

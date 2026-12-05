@@ -29,7 +29,7 @@
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel } from '$lib/comfy';
   import { comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, resolveActiveComfyServer } from '$lib/state/comfy.svelte';
-  import { fromStored, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
+  import { overlayBody, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -389,7 +389,7 @@
       bind:value={prompt.text}
       bind:selection
       placeholder="Tags"
-      overlays={overlayStore.overlays.map(({ name, text }) => ({ name, body: fromStored(text) }))}
+      overlays={overlayStore.overlays.map((overlay) => ({ name: overlay.name, body: overlayBody(overlay) }))}
       onoverlayfill={withCharacterCount}
     />
 

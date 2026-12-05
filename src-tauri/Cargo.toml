@@ -54,6 +54,9 @@ mdns-sd = "0.22"
 ort = { version = "2.0.0-rc.15", features = ["directml"] }
 # finds the flags in a model file DirectML can't run, see allow_directml in tagger.rs
 memchr = "2"
+# adds Create overlay to WebView2's right-click menu, the same versions wry uses. see lib.rs
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
 
 [target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios", target_os = "macos"))))'.dependencies]
 ort = "2.0.0-rc.15"

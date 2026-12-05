@@ -6,13 +6,14 @@
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
-  import { baseGender, characterBlockText, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
+  import { baseGender, characterBlockText, characterTags, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
   import { renameSpans, spanBody, withOverlay } from '$lib/overlayText';
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import { parseTags, tagKey } from '$lib/tags';
   import {
     addBlockOverlay,
     addCharacterOverlay,
+    addsCharacterMarker,
     addOverlay,
     fromStored,
     overlayStore,
@@ -28,7 +29,7 @@
 
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
 
-  const GENDER_EMOJI = { female: '♀️', male: '♂️' } as const;
+  const GENDER_EMOJI = { female: '♀️', male: '♂️', other: '⚧️' } as const;
   const CHIP = 'flex max-w-full items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
 
   // Danbooru's categories for the prompt's tags, which say who is a named character
@@ -143,9 +144,13 @@
     return () => (current = false);
   });
 
-  // a template's tags are the ones around its characters
+  // a template's tags are the ones around its characters. a character saved without its /c stays that way
   function updateOverlay(overlay: Overlay, body: string) {
-    const updated = overlay.text.includes(PLACEHOLDER) ? placeholderPrompt(body, isCharacter) : body;
+    const updated = overlay.text.includes(PLACEHOLDER)
+      ? placeholderPrompt(body, isCharacter)
+      : addsCharacterMarker(overlay)
+        ? characterTags(body)
+        : body;
     setOverlayText(overlay, toStored(updated));
   }
 

@@ -1,13 +1,16 @@
 import {
   baseGender,
   characterBlockText,
+  characterTags,
   emptyPlaceholder,
   fillPlaceholder,
   findFilled,
   genderOf,
+  isGenderWord,
   parsePrompt,
   PLACEHOLDER,
   placeholderFiller,
+  withCharacterMarker,
   withCountTags,
   withoutBaseTag,
   withoutFilled,
@@ -39,8 +42,13 @@ export type Overlay = {
   lastUsed: number;
 };
 
-// filled: the ids of the overlays whose tags are standing in a <char>'s place
-export const overlayStore = await persisted('overlays.json', { overlays: [] as Overlay[], filled: [] as string[] });
+// filled: the ids of the overlays whose tags are standing in a <char>'s place. removedIds: the ones deleted here, which
+// importing other devices' additions automatically doesn't bring back
+export const overlayStore = await persisted('overlays.json', {
+  overlays: [] as Overlay[],
+  filled: [] as string[],
+  removedIds: [] as string[],
+});
 
 // overlays saved before they had ids get one
 overlayStore.overlays = overlayStore.overlays.map((overlay) => ({
@@ -92,6 +100,18 @@ export function sortedOverlays(text: string) {
   );
 }
 
+// a character saved without its /c gets one when it goes in the prompt, along with its gender's word
+export function addsCharacterMarker(overlay: Overlay) {
+  const body = fromStored(overlay.text);
+  return !!overlay.gender && !body.includes(PLACEHOLDER) && !parsePrompt(body).blocks.some((block) => block.character);
+}
+
+// what ticking an overlay puts in the prompt
+export function overlayBody(overlay: Overlay) {
+  const body = fromStored(overlay.text);
+  return addsCharacterMarker(overlay) ? withCharacterMarker(characterTags(body), overlay.gender!) : body;
+}
+
 // gives an overlay new content, and carries the change into the overlays that hold a copy of it
 export function setOverlayText(overlay: Overlay, text: string, updated = new Set<string>()) {
   const before = overlay.text;
@@ -124,10 +144,12 @@ export function overlayChanges(text: string, overlay: Overlay) {
   const template = overlay.text.includes(PLACEHOLDER);
   const ignored = new Set(
     template
-      ? [PLACEHOLDER, 'girl', 'boy', ...overlayStore.overlays.filter((each) => each.gender).flatMap(overlayTags)]
+      ? [PLACEHOLDER, 'girl', 'boy', 'other', ...overlayStore.overlays.filter((each) => each.gender).flatMap(overlayTags)]
       : [],
   );
-  const counts = (key: string) => !ignored.has(key) && !(template && /^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key));
+  const marked = addsCharacterMarker(overlay);
+  const counts = (key: string) =>
+    !ignored.has(key) && !(template && /^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key)) && !(marked && isGenderWord(key));
   return {
     added: current.filter((key) => counts(key) && !saved.includes(key)).length,
     removed: saved.filter((key) => counts(key) && !current.includes(key)).length,
@@ -167,7 +189,7 @@ export function withCharacterCount(text: string, clears = false) {
   const genders = characterGenders(text);
   if ((!genders.length && !clears) || genders.includes(null)) return text;
   const count = (gender: Gender) => genders.filter((each) => each === gender).length;
-  return withCountTags(text, count('female'), count('male'), (name) => !!byName(name)?.text.includes(PLACEHOLDER));
+  return withCountTags(text, count('female'), count('male'), count('other'), (name) => !!byName(name)?.text.includes(PLACEHOLDER));
 }
 
 export function isOverlayOn(text: string, overlay: Overlay) {
@@ -200,7 +222,7 @@ export function prepareOverlayItems(
     return { overlay, displayText, saved };
   });
 
-  const templateIgnored = new Set([PLACEHOLDER, 'girl', 'boy']);
+  const templateIgnored = new Set([PLACEHOLDER, 'girl', 'boy', 'other']);
   for (const { overlay, saved } of entries) {
     if (!overlay.gender) continue;
     for (const key of saved) templateIgnored.add(key);
@@ -222,8 +244,10 @@ export function prepareOverlayItems(
         const savedSet = new Set(saved);
         const currentSet = new Set(current);
         const template = overlay.text.includes(PLACEHOLDER);
+        const marked = addsCharacterMarker(overlay);
         const counts = (key: string) =>
-          !template || (!templateIgnored.has(key) && !/^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key));
+          (!template || (!templateIgnored.has(key) && !/^(\d+\+?|multiple) ?(girl|boy|other)s?$/.test(key))) &&
+          !(marked && isGenderWord(key));
         changes = {
           added: current.filter((key) => counts(key) && !savedSet.has(key)).length,
           removed: saved.filter((key) => counts(key) && !currentSet.has(key)).length,
@@ -264,7 +288,7 @@ function addTemplate(text: string, template: Overlay) {
 
 // an overlay with a gender fills the first <char> there is, anything else is added at the end
 export function toggleOverlay(text: string, overlay: Overlay, on: boolean) {
-  const body = fromStored(overlay.text);
+  const body = overlayBody(overlay);
   const filler = overlay.gender ? placeholderFiller(body, overlay.gender) : null;
   const hadCharacters = characterGenders(text).length > 0;
   const wasFilled = overlayStore.filled.includes(overlay.id);
@@ -303,20 +327,62 @@ export function removeOverlay(removed: Overlay) {
   }
   overlayStore.overlays = overlayStore.overlays.filter((each) => each !== removed);
   overlayStore.filled = overlayStore.filled.filter((id) => id !== removed.id);
+  overlayStore.removedIds.push(removed.id);
 }
 
-// an overlay another device added, changed or deleted (null). the device that deleted it already moved its content
-// into the overlays holding it, and those come separately
-export function putSyncedOverlay(id: string, synced: Overlay | null) {
-  const index = overlayStore.overlays.findIndex((overlay) => overlay.id === id);
-  if (!synced) {
-    if (index >= 0) overlayStore.overlays.splice(index, 1);
-    overlayStore.filled = overlayStore.filled.filter((filledId) => filledId !== id);
-    return;
+// overlays from a backup or another device that aren't saved here. one with the same id or the same content is,
+// even if it was edited since. skippedIds leaves out more, like the ones deleted here
+export function overlayAdditions(incoming: readonly Overlay[], skippedIds: ReadonlySet<string> = new Set()) {
+  return incoming.filter(
+    (overlay) => !skippedIds.has(overlay.id) && !overlayStore.overlays.some((saved) => saved.id === overlay.id || saved.text === overlay.text),
+  );
+}
+
+// another device's copies of overlays saved here, where it has changed them
+export function changedOverlays(incoming: readonly Overlay[]) {
+  return incoming.filter((overlay) => {
+    const saved = overlayStore.overlays.find((each) => each.id === overlay.id);
+    return saved && (saved.text !== overlay.text || saved.name !== overlay.name || (saved.gender ?? null) !== (overlay.gender ?? null));
+  });
+}
+
+// replaces a saved overlay with another device's version of it. the overlays holding it get the change too. returns
+// its name before and after, for the prompt's /o lines
+export function takeOverlayVersion(version: Overlay) {
+  const saved = overlayStore.overlays.find((overlay) => overlay.id === version.id);
+  if (!saved) return null;
+  if (saved.text !== version.text) setOverlayText(saved, version.text);
+  saved.gender = version.gender ?? null;
+  const oldName = saved.name;
+  if (version.name !== oldName) {
+    const taken = overlayStore.overlays.some((overlay) => overlay !== saved && overlay.name === version.name);
+    saved.name = taken ? uniqueName(version.name) : version.name;
   }
-  // the prompt finds overlays by name, so one made with the same name on two devices gets renamed
-  const nameTaken = overlayStore.overlays.some((overlay) => overlay.name === synced.name && overlay.id !== id);
-  const overlay = { ...synced, id, name: nameTaken ? uniqueName(synced.name) : synced.name };
-  if (index >= 0) overlayStore.overlays[index] = overlay;
-  else overlayStore.overlays.push(overlay);
+  return { oldName, newName: saved.name };
+}
+
+// they keep their ids so the overlays inside others still find them. one inside that's saved here under another id
+// is pointed at that one instead. the prompt finds overlays by name, so a taken name gets a number
+export function importOverlays(incoming: readonly Overlay[], skippedIds?: ReadonlySet<string>) {
+  const savedIds = new Map<string, string>();
+  for (const overlay of incoming) {
+    const duplicate = overlayStore.overlays.find((saved) => saved.text === overlay.text && saved.id !== overlay.id);
+    if (duplicate && overlay.id) savedIds.set(overlay.id, duplicate.id);
+  }
+  const added = overlayAdditions(incoming, skippedIds);
+  for (const overlay of added) {
+    const text = renameSpans(overlay.text, (name) => {
+      const savedId = name.startsWith('@') ? savedIds.get(name.slice(1)) : undefined;
+      return savedId && `@${savedId}`;
+    });
+    overlayStore.overlays.push({
+      ...overlay,
+      id: overlay.id || crypto.randomUUID(),
+      name: uniqueName(overlay.name),
+      text,
+      gender: overlay.gender ?? null,
+      lastUsed: overlay.lastUsed ?? 0,
+    });
+  }
+  return added.length;
 }
