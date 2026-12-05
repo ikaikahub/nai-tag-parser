@@ -1,5 +1,6 @@
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
+import { renameSpans } from '$lib/overlayText';
 import { favourites, moveFavouritePrompts, type FavouritePrompt } from '$lib/state/favourites.svelte';
 import { generationSettings, prompt } from '$lib/state/generate.svelte';
 import { addChunkOverlays, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
@@ -47,23 +48,36 @@ export async function importBackup() {
 
   const overlayCount = overlayStore.overlays.length;
   addChunkOverlays(backup.favourites.chunks);
+  // an overlay that's already saved is skipped and one whose id is taken gets a new one. the overlays inside others
+  // point at ids, so those follow along once every id is settled
+  const newIds = new Map<string, string>();
+  const added: Overlay[] = [];
   for (const overlay of backup.overlays ?? []) {
-    if (overlayStore.overlays.some((saved) => saved.text === overlay.text)) continue;
+    const duplicate = overlayStore.overlays.find((saved) => saved.text === overlay.text);
+    if (duplicate) {
+      if (overlay.id) newIds.set(overlay.id, duplicate.id);
+      continue;
+    }
     const nameTaken = overlayStore.overlays.some((saved) => saved.name === overlay.name);
-    // the id is kept so overlays inside others still find it
     const idTaken = overlayStore.overlays.some((saved) => saved.id === overlay.id);
     const id = !overlay.id || idTaken ? crypto.randomUUID() : overlay.id;
-    overlayStore.overlays.push({ ...overlay, id, lastUsed: overlay.lastUsed ?? 0, name: nameTaken ? `${overlay.name} (imported)` : overlay.name });
+    if (overlay.id) newIds.set(overlay.id, id);
+    added.push({ ...overlay, id, lastUsed: overlay.lastUsed ?? 0, name: nameTaken ? `${overlay.name} (imported)` : overlay.name });
   }
-  const savedPrompts = new Set(favourites.prompts.map((favourite) => JSON.stringify(favourite)));
+  for (const overlay of added) {
+    const text = renameSpans(overlay.text, (name) => {
+      const newId = name.startsWith('@') ? newIds.get(name.slice(1)) : undefined;
+      return newId && `@${newId}`;
+    });
+    overlayStore.overlays.push({ ...overlay, text });
+  }
+
   const novelAiPrompts = backup.favourites.prompts.filter((favourite) => favourite.backend === 'novelai') as FavouritePrompt[];
-  for (const favourite of novelAiPrompts) {
-    if (!savedPrompts.has(JSON.stringify(favourite))) favourites.prompts.push(favourite);
-  }
-  await moveFavouritePrompts();
+  favourites.prompts.push(...novelAiPrompts);
+  const promptCount = await moveFavouritePrompts();
 
   prompt.text = backup.prompt;
   Object.assign(generationSettings, backup.generationSettings);
   if (backup.apiKey) settings.apiKey = backup.apiKey;
-  return { overlays: overlayStore.overlays.length - overlayCount, prompts: novelAiPrompts.length };
+  return { overlays: overlayStore.overlays.length - overlayCount, prompts: promptCount };
 }

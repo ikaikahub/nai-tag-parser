@@ -9,19 +9,47 @@
   // github.com release downloads have no CORS headers, but the API does
   const LATEST_RELEASE = 'https://api.github.com/repos/ikaikahub/nai-tag-parser/releases/latest';
   const ON_ANDROID = /android/i.test(navigator.userAgent);
+  const RECHECK_AFTER_MS = 15 * 60 * 1000;
 
   type AvailableUpdate = { tag: string; install: () => Promise<void> };
 
   let available = $state<AvailableUpdate | null>(null);
   let installing = $state(false);
   let installError = $state<string | null>(null);
+  // ✕ hides that version until the app restarts, a newer one still shows
+  let dismissedTag: string | null = null;
+  let lastCheckedAt = 0;
 
-  onMount(() => {
+  function checkForUpdate() {
+    if (installing) return;
+    lastCheckedAt = Date.now();
     (ON_ANDROID ? androidUpdate() : desktopUpdate()).then(
-      (found) => (available = found),
+      (found) => {
+        if (!installing) available = found && found.tag !== dismissedTag ? found : null;
+      },
       (error) => console.warn('Update check failed', error),
     );
+  }
+
+  // at launch, then whenever the app comes back into view if the last check was a while ago. a phone app resumes
+  // instead of restarting, and a desktop window can stay open for days
+  onMount(() => {
+    checkForUpdate();
+    const checkIfStale = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastCheckedAt >= RECHECK_AFTER_MS) checkForUpdate();
+    };
+    addEventListener('focus', checkIfStale);
+    document.addEventListener('visibilitychange', checkIfStale);
+    return () => {
+      removeEventListener('focus', checkIfStale);
+      document.removeEventListener('visibilitychange', checkIfStale);
+    };
   });
+
+  function dismiss() {
+    dismissedTag = available?.tag ?? null;
+    available = null;
+  }
 
   // releases are tagged vN and the app version is 0.0.N
   const releaseNumber = (version: string) => Number(version.split('.').at(-1));
@@ -70,7 +98,7 @@
     <div class="pointer-events-auto flex max-w-[90vw] items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
       <span>{installError ?? (installing ? `Updating to ${available.tag}…` : `${available.tag} is available`)}</span>
       <Button size="sm" disabled={installing} onclick={install}>Update</Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Dismiss update" disabled={installing} onclick={() => (available = null)}>✕</Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Dismiss update" disabled={installing} onclick={dismiss}>✕</Button>
     </div>
   </div>
 {/if}

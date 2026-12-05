@@ -1,4 +1,4 @@
-import { isComfyRecord, saveGeneration } from '$lib/db/generations';
+import { imagelessPromptTexts, isComfyRecord, saveGeneration } from '$lib/db/generations';
 import { setFavourite } from '$lib/db/images';
 import { buildGeneration } from '$lib/generation';
 import { buildPrompt } from '$lib/prompt';
@@ -19,10 +19,18 @@ export const favourites = await persisted('favourites.json', {
 });
 
 // each ♥️ prompt becomes a favourite in the gallery without an image, oldest first so the newest stays on top.
-// each one leaves the list once it's saved, so a failure halfway doesn't save the rest twice
+// each one leaves the list once it's saved, so a failure halfway doesn't save the rest twice. a prompt that's already
+// there is skipped. returns how many were saved
 export async function moveFavouritePrompts() {
+  if (!favourites.prompts.length) return 0;
+  const saved = await imagelessPromptTexts();
+  let savedCount = 0;
   while (favourites.prompts.length) {
     const favourite = $state.snapshot(favourites.prompts.at(-1)!);
+    if (saved.has(favourite.text)) {
+      favourites.prompts.pop();
+      continue;
+    }
     const { model, effort, mode, params, quality, ucPreset, lora, loraStrength, size, samples } = favourite.settings;
     const setup = { model, effort, mode, params: withDefaultParams(model, params), quality, ucPreset, lora, loraStrength };
     const record = buildGeneration({ promptText: favourite.text, size, samples, setup });
@@ -32,6 +40,9 @@ export async function moveFavouritePrompts() {
     const seed = isComfyRecord(record) ? 0 : record.parameters.seed;
     const { imageIds } = await saveGeneration(record, favourite.text, size, tags, [{ path: '', seed }]);
     await setFavourite(imageIds[0], true);
+    saved.add(favourite.text);
+    savedCount++;
     favourites.prompts.pop();
   }
+  return savedCount;
 }

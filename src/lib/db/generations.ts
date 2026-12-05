@@ -37,6 +37,18 @@ export async function listGenerations(offset: number, limit: number): Promise<Ge
     }));
 }
 
+// the prompts of the old favourites already in the gallery, which have an image row without a file
+export async function imagelessPromptTexts() {
+    const rows = await db.select<{ prompt_text: string }[]>(
+        `SELECT DISTINCT g.prompt_text
+         FROM generations g
+         JOIN generation_image gi ON gi.generation_id = g.id
+         JOIN images i ON i.id = gi.image_id
+         WHERE i.relative_path = ''`,
+    );
+    return new Set(rows.map((row) => row.prompt_text));
+}
+
 export async function saveGeneration(
     record: GenerationRecord,
     promptText: string,
