@@ -262,6 +262,9 @@ jobs:
       - run: pnpm tauri ios init --ci
       # init makes the project with Tauri's own icon
       - run: cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+      - run: |
+          sed -i '' 's/^crate-type = \["cdylib", "rlib"\]$/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
+          grep -q '^crate-type = \["staticlib"' src-tauri/Cargo.toml
       - run: pnpm tauri ios build --ci --target aarch64 --no-sign
 
       - name: Rename IPA
