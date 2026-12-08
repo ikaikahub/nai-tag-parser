@@ -101,7 +101,7 @@
     selecting?: boolean;
     onselect?: (event: MouseEvent) => void;
     onlongpress?: () => void;
-    ondownload?: () => void;
+    ondownload?: () => Promise<boolean>;
     oncopy?: () => Promise<void>;
     ondelete?: () => void;
   } = $props();

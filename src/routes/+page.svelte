@@ -21,6 +21,7 @@
   import { comfyAddresses, settings } from '$lib/state/settings.svelte';
   import { comfyPasses, runGeneration, timingModel, type GenerationOptions } from '$lib/generation';
   import { registerMainPage } from '$lib/state/mainPage.svelte';
+  import { characterCount } from '$lib/state/overlays.svelte';
   import { estimateGenerationSeconds, formatSeconds, GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
@@ -371,6 +372,9 @@
       e.preventDefault();
       // holding Enter repeats the key, which would queue a job for every repeat
       if (!e.repeat) generateImage();
+    } else if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented) {
+      // same as the Cancel button, the prompt box's suggestion list takes Escape first when it's open
+      cancelNewest();
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isField) {
       e.preventDefault();
       stepImage(e.key === 'ArrowRight' ? 1 : -1);
@@ -393,6 +397,7 @@
       bind:value={prompt.text}
       bind:selection
       placeholder="Tags"
+      countTags={characterCount(prompt.text)}
     />
 
     <div class="flex items-center gap-1">

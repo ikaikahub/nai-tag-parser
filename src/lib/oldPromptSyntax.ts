@@ -1,4 +1,26 @@
-import { CHARACTER, CONTINUES_CHARACTER, OVERLAY } from '$lib/promptMarkers';
+import { CHARACTER, CONTINUES_CHARACTER, EXTRAS, OVERLAY } from '$lib/promptMarkers';
+
+// a template once had a <char> where each character went
+const OLD_PLACEHOLDER = '<char>';
+const PLACEHOLDER_BLOCK = new RegExp(`^(\\s*)${CHARACTER}\\s+${OLD_PLACEHOLDER}\\s*(?:${EXTRAS}(?=[\\s,]|$))?\\s*(.*)$`);
+const BASE_PLACEHOLDER = new RegExp(`${OLD_PLACEHOLDER}\\s*,\\s*|\\s*,?\\s*${OLD_PLACEHOLDER}`, 'g');
+
+export const hasOldPlaceholder = (text: string) => text.includes(OLD_PLACEHOLDER);
+
+// a character block's <char> becomes a /x line for a character to take, with its extras. the base prompt's go, they
+// were the same characters again
+export function fromPlaceholderTemplate(text: string) {
+  return text
+    .split('\n')
+    .flatMap((line) => {
+      if (!line.includes(OLD_PLACEHOLDER)) return [line];
+      const slot = line.match(PLACEHOLDER_BLOCK);
+      if (slot) return [`${slot[1]}${EXTRAS} ${slot[2]}`.trimEnd()];
+      const emptied = line.replace(BASE_PLACEHOLDER, '').trimEnd();
+      return emptied.trim() ? [emptied] : [];
+    })
+    .join('\n');
+}
 
 // before a character ran to the end of its line, it opened with /char and closed with /c, over as many lines as it liked
 const OLD_START = /(?<=^|[\s,])\/char(?=[\s,/]|$)/g;

@@ -36,6 +36,7 @@ import {
   type LoraChoice,
 } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
+import { expandOverlays } from '$lib/state/overlays.svelte';
 import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
 const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
@@ -212,13 +213,14 @@ function workflowLoras(workflow: ComfyWorkflow): LoraChoice[] {
 const novelAiArtists = (text: string) => text.replace(/(^|,\s*|\n\s*)@(?=[\p{L}\p{N}])/gu, '$1artist:');
 
 export function buildGeneration({
-  promptText = prompt.text,
+  promptText: typedText = prompt.text,
   size = generationSettings.size,
   samples = generationSettings.samples,
   setup = setupFor(generationSettings.model),
   categories,
 }: GenerationOptions = {}): GenerationRecord {
   const { model: baseModel, effort, mode, params, loras } = setup;
+  const promptText = expandOverlays(typedText);
   const ucPreset = findPreset(ucPresets(baseModel), setup.ucPreset);
   const quality = findPreset(qualityPresets(baseModel), setup.quality)?.tags ?? '';
   const seed = params.seed ?? Math.floor(Math.random() * 2 ** 32);
@@ -399,7 +401,8 @@ function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server
 export type GenerationListeners = ComfyListeners;
 
 export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
-  const promptText = options.promptText ?? prompt.text;
+  // the history keeps the prompt as it was sent, with its characters' tags written out
+  const promptText = expandOverlays(options.promptText ?? prompt.text);
   const setup = options.setup ?? setupFor(generationSettings.model);
   const isComfy = options.record ? isComfyRecord(options.record) : !!animaModel(setup.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time

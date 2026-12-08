@@ -17,6 +17,13 @@ export function registerMainPage(page: MainPage) {
   };
 }
 
+// rewrites the Generate page's prompt, as an edit Ctrl+Z can take back while the page is open
+export function editPrompt(text: string) {
+  if (text === prompt.text) return;
+  if (mainPage) mainPage.overwrite(text);
+  else prompt.text = text;
+}
+
 // puts the text in the prompt box and switches to the Generate tab, scrolled to an image of its history when given
 export async function usePrompt(text: string, entryId: number | null) {
   await goto('/');

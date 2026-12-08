@@ -29,6 +29,8 @@ export const settings = await persisted('settings.json', {
   historyOpen: true,
   sidebarWidth: 384,
   sidebarCollapsed: false,
+  // the most the overlay list grows to before it scrolls, see OverlayBox.svelte
+  overlayListHeight: 192,
   streamGeneration: true,
   blurStreamed: true,
   relatedTagSort: 'balance' as RelatedTagSort,

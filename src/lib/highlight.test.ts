@@ -1,12 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { blockEnds, highlightLines, parsePrompt } from '$lib/prompt';
 
-type Range = { start: number; end: number };
-
 // every piece of the highlighted text with how it's drawn, tags trimmed so they're easy to compare
-function pieces(text: string, saved: Record<string, string[]> = {}, filled: Range[] = []) {
+function pieces(text: string, saved: Record<string, string[]> = {}) {
   const savedTags = new Map(Object.entries(saved).map(([name, tags]) => [name, new Set(tags)]));
-  return highlightLines(text, parsePrompt(text), savedTags, filled)
+  return highlightLines(text, parsePrompt(text), savedTags)
     .flat()
     .flatMap(({ segment, parts }) =>
       parts
@@ -18,15 +16,12 @@ function pieces(text: string, saved: Record<string, string[]> = {}, filled: Rang
     );
 }
 
-const ghosted = (text: string, saved: Record<string, string[]> = {}, filled: Range[] = []) =>
-  pieces(text, saved, filled)
+const ghosted = (text: string, saved: Record<string, string[]> = {}) =>
+  pieces(text, saved)
     .filter((piece) => piece.ghost)
     .map((piece) => piece.piece);
 
-// where some text is, as the range a filled character's tags take up
-const rangeOf = (text: string, part: string): Range => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length });
-
-// a template's copy with a character filled into its <char>, closed partway through the character's line
+// an overlay's copy with a character in it, closed partway through the character's line
 const FILLED_TEMPLATE = [
   '1girl, explicit',
   '',
@@ -153,17 +148,8 @@ describe('weights', () => {
 describe('greyed out tags', () => {
   const saved = { t: ['solo', 'looking at viewer', 'explicit', 'uncensored', 'striped thighhighs'] };
 
-  test("an overlay's saved tags and its filled character are greyed out, nothing outside it", () => {
-    const filled = [rangeOf(FILLED_TEMPLATE, 'girl, manhattan cafe (umamusume)')];
-    expect(ghosted(FILLED_TEMPLATE, saved, filled)).toEqual([
-      'solo',
-      'looking at viewer',
-      'explicit',
-      'uncensored',
-      'girl',
-      'manhattan cafe (umamusume)',
-      'striped thighhighs',
-    ]);
+  test("an overlay's saved tags are greyed out, nothing outside it", () => {
+    expect(ghosted(FILLED_TEMPLATE, saved)).toEqual(['solo', 'looking at viewer', 'explicit', 'uncensored', 'striped thighhighs']);
   });
 
   test("a tag added to an overlay's copy isn't greyed out", () => {
@@ -178,11 +164,6 @@ describe('greyed out tags', () => {
 
   test('weight syntax around a saved tag still finds it', () => {
     expect(ghosted('/o t\n{solo}, 1.2::uncensored:: /o', saved)).toEqual(['solo', 'uncensored']);
-  });
-
-  test("a line of only spaces doesn't move where the filled character is", () => {
-    const text = '   \n/c girl, manhattan cafe (umamusume)';
-    expect(ghosted(text, {}, [rangeOf(text, 'girl, manhattan cafe (umamusume)')])).toEqual(['girl', 'manhattan cafe (umamusume)']);
   });
 });
 
@@ -204,6 +185,14 @@ describe('ghost end markers', () => {
 
   test('an unclosed overlay shows a /o where it ends, after a character ending there', () => {
     expect(ends('/o Miku\n/c girl, miku\n\nindoors\n\n/o Room\nsmile')).toEqual(['', '/c0', '', '/o', '', '', '/o']);
+  });
+
+  test('an unclosed template shows a /t where it ends', () => {
+    expect(ends('/t Scene\nindoors')).toEqual(['', '/t']);
+  });
+
+  test("a /co line's character ends after its /c and /x lines", () => {
+    expect(ends('/co Miku\n/c\n/x sitting\nindoors')).toEqual(['', '', '/c0', '']);
   });
 
   test('a closed overlay, or one with nothing in it yet, gets none', () => {

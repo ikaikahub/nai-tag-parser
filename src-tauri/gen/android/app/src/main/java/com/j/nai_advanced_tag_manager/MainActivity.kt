@@ -1,17 +1,26 @@
 package com.j.nai_advanced_tag_manager
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.ActionMode
 import android.view.Menu
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 
 // Android 17 asks before an app may reach devices on the local network
 private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -26,16 +35,55 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
-    webView.addJavascriptInterface(SyncBridge(), "BocchiAndroid")
+    webView.addJavascriptInterface(Bridge(), "BocchiAndroid")
   }
 
-  // the page calls these as sync is turned on and off, see sync.svelte.ts
-  inner class SyncBridge {
+  // what the page calls into, see android.ts
+  inner class Bridge {
     @JavascriptInterface
     fun setSyncing(syncing: Boolean) {
       runOnUiThread {
         if (syncing) startSyncing() else stopSyncing()
       }
+    }
+
+    // the WebView can't put images on the clipboard itself. other apps read it through the FileProvider, which can't
+    // reach the app's data, so a copy goes in the cache
+    @JavascriptInterface
+    fun copyImage(path: String) {
+      val folder = File(cacheDir, "clipboard")
+      folder.deleteRecursively()
+      val copy = File(path).copyTo(File(folder, File(path).name))
+      val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", copy)
+      val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+      clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Image", uri))
+    }
+
+    // false when it couldn't be saved
+    @JavascriptInterface
+    fun saveToGallery(path: String): Boolean {
+      // older versions need a storage permission for this
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        runOnUiThread { Toast.makeText(this@MainActivity, "Saving needs Android 10 or newer", Toast.LENGTH_SHORT).show() }
+        return false
+      }
+      val image = File(path)
+      val details = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, image.name)
+        put(MediaStore.Images.Media.MIME_TYPE, MimeTypeMap.getSingleton().getMimeTypeFromExtension(image.extension))
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bocchi Tagger")
+        // hidden from the gallery until it's fully written
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+      }
+      val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, details) ?: return false
+      try {
+        contentResolver.openOutputStream(uri)!!.use { output -> image.inputStream().use { it.copyTo(output) } }
+      } catch (error: Exception) {
+        contentResolver.delete(uri, null, null)
+        throw error
+      }
+      contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+      return true
     }
   }
 

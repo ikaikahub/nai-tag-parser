@@ -16,7 +16,7 @@
     // in a row of its own instead of over an image's corner
     inline?: boolean;
     onfavourite?: () => void;
-    ondownload?: () => void;
+    ondownload?: () => Promise<boolean>;
     oncopy?: () => Promise<void>;
     // the first press asks to confirm
     ondelete?: () => void;
@@ -24,6 +24,13 @@
 
   let deleteArmed = $state(false);
   let copied = $state(false);
+  let saved = $state(false);
+
+  async function download() {
+    if (!(await ondownload?.())) return;
+    saved = true;
+    setTimeout(() => (saved = false), 1500);
+  }
 
   async function copy() {
     await oncopy?.();
@@ -57,7 +64,7 @@
     </button>
   {/if}
   {#if ondownload}
-    <button class={['transition-opacity', visibility]} title="Download" onclick={ondownload}>💾</button>
+    <button class={['transition-opacity', saved ? 'opacity-100' : visibility]} title="Download" onclick={download}>{saved ? '✅' : '💾'}</button>
   {/if}
   {#if oncopy}
     <button class={['transition-opacity', copied ? 'opacity-100' : visibility]} title="Copy image" onclick={copy}>{copied ? '✅' : '📋'}</button>

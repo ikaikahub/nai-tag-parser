@@ -36,6 +36,7 @@
   import { refreshAccount } from '$lib/state/account.svelte';
   import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, reconcileComfySetup, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import { generationSettings, modelDefaults, prompt, setupFor, withLoraList, type GenerationSetup } from '$lib/state/generate.svelte';
+  import { expandOverlays } from '$lib/state/overlays.svelte';
   import { gallery, galleryQuery, history, refreshHistory } from '$lib/state/history.svelte';
   import { isBlacklisted, settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
   import { estimateTime, formatSeconds, GenerationProgress, recordTime } from '$lib/state/generationTimes.svelte';
@@ -328,7 +329,7 @@
       prefilled = true;
       // an empty Input starts from the main prompt, keeping its line breaks with each line tidied on its own
       if (!tags.trim()) {
-        tags = buildPrompt(prompt.text)
+        tags = buildPrompt(expandOverlays(prompt.text))
           .blocks.flatMap((block) => block.split('\n'))
           .map((line) => formatTags(parseTags(line)))
           .filter(Boolean)

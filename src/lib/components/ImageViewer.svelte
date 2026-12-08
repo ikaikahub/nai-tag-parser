@@ -37,7 +37,7 @@
     onstep: (direction: 1 | -1) => void;
     onstepprompt: (direction: 1 | -1) => void;
     onfavourite: () => void;
-    ondownload: () => void;
+    ondownload: () => Promise<boolean>;
     oncopy: () => Promise<void>;
     ondelete: () => void;
     menu: readonly GenerationAction[];
@@ -102,7 +102,7 @@
     {/snippet}
     {#if src}
       <!-- a tap on the image closes the viewer, like zooming back out -->
-      <ImageMenu actions={menu} mouseOnly>
+      <ImageMenu actions={menu}>
         <div class="size-full cursor-zoom-out">
           <ZoomableImage bind:this={zoomable} {src} {size} overlay={icons} ontap={onclose} />
         </div>

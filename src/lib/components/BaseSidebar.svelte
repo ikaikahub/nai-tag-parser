@@ -85,7 +85,7 @@
       const target = e.target as Element;
       swiping = false;
       start =
-        !open || isDesktop.current || e.touches.length !== 1 || target.closest('[role="slider"], [data-slot="slider"]') || scrolledDown(target)
+        !open || isDesktop.current || e.touches.length !== 1 || target.closest('[role="slider"], [data-slot="slider"], [role="separator"]') || scrolledDown(target)
           ? null
           : { x: e.touches[0].clientX, y: e.touches[0].clientY, height: openHeight };
     };

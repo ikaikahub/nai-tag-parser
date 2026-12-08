@@ -39,7 +39,6 @@ export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: s
 
 export type ComfyImage = { bytes: Uint8Array; extension: string };
 
-const POLL_MS = 500;
 const SOCKET_FALLBACK_POLL_MS = 2500;
 const FINISH_POLL_MS = 150;
 
@@ -511,14 +510,26 @@ function previewMime(bytes: Uint8Array) {
 
 // ComfyUI's binary frames start with a 4 byte event type. A plain preview (1) then has a 4 byte image type,
 // a preview with metadata (4) has a 4 byte JSON length and the JSON, and the image comes last in both
-function previewFromFrame(frame: number[]): Blob | null {
+function imageFromFrame(frame: number[]): Uint8Array<ArrayBuffer> | null {
   const bytes = Uint8Array.from(frame);
   const view = new DataView(bytes.buffer);
   const event = view.getUint32(0);
   if (event !== 1 && event !== 4) return null;
-  const image = bytes.subarray(event === 1 ? 8 : 8 + view.getUint32(4));
-  return new Blob([image], { type: previewMime(image) });
+  return bytes.subarray(event === 1 ? 8 : 8 + view.getUint32(4));
 }
+
+// PreviewImage writes every image to ComfyUI's temp folder. this node sends it over the websocket instead and writes
+// nothing, it's the example node in ComfyUI's custom_nodes/websocket_image_save.py. SaveImage is left alone since
+// a workflow with it wants the file kept on the server
+const WEBSOCKET_OUTPUT = 'SaveImageWebsocket';
+
+const withWebsocketOutput = (workflow: ComfyWorkflow): ComfyWorkflow =>
+  Object.fromEntries(
+    Object.entries(workflow).map(([id, node]) => [
+      id,
+      node.class_type === 'PreviewImage' ? { class_type: WEBSOCKET_OUTPUT, inputs: { images: node.inputs.images } } : node,
+    ]),
+  );
 
 export type ComfyListeners = {
   readonly onprogress?: (step: number, steps: number) => void;
@@ -548,61 +559,70 @@ const STAGES: Record<string, string> = {
   LoraLoaderModelOnly: 'Loading LoRA',
   KSampler: 'Sampling',
   VAEDecode: 'Decoding',
-  PreviewImage: 'Saving',
+  SaveImageWebsocket: 'Saving',
   SaveImage: 'Saving',
 };
 
-// the websocket only carries progress and previews, so if it can't connect the generation still runs without them.
+// the websocket carries progress, previews and the finished images, so a generation can't run without it.
 // ComfyUI sends a job's events only to the client that queued it, and every generation has its own client, so
 // nothing needs filtering by the prompt id, which arrives after the job may have already started
-async function watchProgress(
-  address: string,
-  workflow: ComfyWorkflow,
-  clientId: string,
-  listeners: ComfyListeners,
-  onwake?: () => void,
-) {
+async function watchProgress(address: string, workflow: ComfyWorkflow, clientId: string, listeners: ComfyListeners, onwake: () => void) {
   const url = comfyBase(address);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname += 'ws';
   url.searchParams.set('clientId', clientId);
+  let socket: WebSocket;
   try {
-    const socket = await WebSocket.connect(url.toString());
-    // ComfyUI's first preview of a job is the last preview of the job before it, the real ones follow
-    let skippedStalePreview = false;
-    socket.addListener((message) => {
-      if (message.type === 'Text') {
-        const event: { type: string; data: { value?: number; max?: number; node?: string | null } } = JSON.parse(message.data);
-        if (event.type === 'progress') listeners.onprogress?.(event.data.value!, event.data.max!);
-        // a null node means the whole job is done
-        if (event.type === 'executing' && event.data.node) {
-          const nodeClass = workflow[event.data.node]?.class_type ?? event.data.node;
-          listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
-        }
-        if (
-          event.type === 'execution_success' ||
-          event.type === 'execution_error' ||
-          event.type === 'execution_interrupted' ||
-          (event.type === 'executing' && !event.data.node)
-        ) {
-          onwake?.();
-        }
-      } else if (message.type === 'Close') {
-        onwake?.();
-      } else if (message.type === 'Binary' && listeners.onpreview) {
-        if (!skippedStalePreview) {
-          skippedStalePreview = true;
-          return;
-        }
-        const image = previewFromFrame(message.data);
-        if (image) listeners.onpreview(image, 0);
-      }
-    });
-    return socket;
+    socket = await WebSocket.connect(url.toString());
   } catch (error) {
-    console.warn('[comfy] no progress, the websocket did not connect', error);
-    return null;
+    if (!(await comfyReachable(address))) throw new ComfyUnreachableError(`Couldn't reach ComfyUI at ${url.origin}`, { cause: error });
+    throw new ComfyError("Couldn't connect to ComfyUI's websocket, the images are sent over it", { cause: error });
   }
+
+  const images: ComfyImage[] = [];
+  let closed = false;
+  let markFinished = () => {};
+  // the job's last event, the images sent before it have all arrived by then
+  const finished = new Promise<void>((resolve) => (markFinished = resolve));
+  // ComfyUI's first preview of a job is the last preview of the job before it, the real ones follow
+  let skippedStalePreview = false;
+  let runningNode: string | null = null;
+  socket.addListener((message) => {
+    if (message.type === 'Text') {
+      const event: { type: string; data: { value?: number; max?: number; node?: string | null } } = JSON.parse(message.data);
+      if (event.type === 'progress') listeners.onprogress?.(event.data.value!, event.data.max!);
+      if (event.type === 'executing') runningNode = event.data.node ?? null;
+      // a null node means the whole job is done
+      if (event.type === 'executing' && event.data.node) {
+        const nodeClass = workflow[event.data.node]?.class_type ?? event.data.node;
+        listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
+      }
+      if (
+        event.type === 'execution_success' ||
+        event.type === 'execution_error' ||
+        event.type === 'execution_interrupted' ||
+        (event.type === 'executing' && !event.data.node)
+      ) {
+        markFinished();
+        onwake();
+      }
+    } else if (message.type === 'Close') {
+      closed = true;
+      markFinished();
+      onwake();
+    } else if (message.type === 'Binary') {
+      const image = imageFromFrame(message.data);
+      if (!image) return;
+      if (runningNode && workflow[runningNode]?.class_type === WEBSOCKET_OUTPUT) {
+        // a copy, so the frame's header isn't left in the buffer it's written from
+        images.push({ bytes: image.slice(), extension: previewMime(image).slice('image/'.length) });
+      } else if (listeners.onpreview) {
+        if (skippedStalePreview) listeners.onpreview(new Blob([image], { type: previewMime(image) }), 0);
+        skippedStalePreview = true;
+      }
+    }
+  });
+  return { socket, images, finished, isClosed: () => closed };
 }
 
 export async function generateComfyImages(address: string, workflow: ComfyWorkflow, listeners: ComfyListeners = {}): Promise<ComfyImage[]> {
@@ -620,8 +640,8 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
       woken = true;
     }
   };
-  const socket = await watchProgress(address, workflow, clientId, listeners, triggerWake);
-  const pollMs = socket ? SOCKET_FALLBACK_POLL_MS : POLL_MS;
+  const sent = withWebsocketOutput(workflow);
+  let watch: Awaited<ReturnType<typeof watchProgress>> | null = null;
   const waitForNextPoll = () => {
     if (woken) {
       woken = false;
@@ -631,7 +651,7 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
       const timer = setTimeout(() => {
         wake = null;
         resolve();
-      }, finishing ? FINISH_POLL_MS : pollMs);
+      }, finishing ? FINISH_POLL_MS : SOCKET_FALLBACK_POLL_MS);
       wake = () => {
         clearTimeout(timer);
         resolve();
@@ -644,23 +664,27 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
   const cancel = () => promptId && cancelJob(address, promptId);
   listeners.signal?.addEventListener('abort', cancel);
   try {
+    watch = await watchProgress(address, sent, clientId, listeners, triggerWake);
     const queued = await comfyFetch(address, 'prompt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // previews are off unless ComfyUI was started with --preview-method, but a single job can ask for them
-      body: JSON.stringify({ prompt: workflow, client_id: clientId, extra_data: listeners.onpreview ? { preview_method: 'auto' } : {} }),
+      body: JSON.stringify({ prompt: sent, client_id: clientId, extra_data: listeners.onpreview ? { preview_method: 'auto' } : {} }),
     });
     if (!queued.ok) {
       const body = await readJson<QueueError>(queued);
       const nodeErrors = Object.entries(body.node_errors ?? {}).flatMap(([id, node]) =>
-        node.errors.map((error) => `${workflow[id]?.class_type ?? id}: ${error.message}${error.details ? ` (${error.details})` : ''}`),
+        node.errors.map((error) => `${sent[id]?.class_type ?? id}: ${error.message}${error.details ? ` (${error.details})` : ''}`),
       );
       throw new ComfyError([body.error?.message ?? `ComfyUI error ${queued.status}`, ...nodeErrors].join('\n'));
     }
 
     promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
     if (listeners.signal?.aborted) cancel();
-    return await downloadResult(address, await waitForResult(address, promptId, waitForNextPoll));
+    const entry = await waitForResult(address, promptId, waitForNextPoll);
+    // history can say it's done before the websocket has delivered everything
+    await Promise.race([watch.finished, new Promise((resolve) => setTimeout(resolve, REQUEST_TIMEOUT_MS))]);
+    return await downloadResult(address, entry, watch.images, watch.isClosed());
   } catch (error) {
     if (error instanceof ComfyError && !(error instanceof ComfyUnreachableError)) {
       const prefix = `[${serverLabel(address)}] `;
@@ -669,14 +693,19 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
     throw error;
   } finally {
     listeners.signal?.removeEventListener('abort', cancel);
-    socket?.disconnect().catch(() => {});
+    watch?.socket.disconnect().catch(() => {});
   }
 }
 
-async function downloadResult(address: string, entry: HistoryEntry): Promise<ComfyImage[]> {
+// images kept in ComfyUI's output folder win, then the websocket's, then whatever else the workflow made
+async function downloadResult(address: string, entry: HistoryEntry, socketImages: ComfyImage[], socketClosed: boolean): Promise<ComfyImage[]> {
   const images = Object.values(entry.outputs).flatMap((output) => output.images ?? []);
-  const saved = images.some((image) => image.type === 'output') ? images.filter((image) => image.type === 'output') : images;
-  if (!saved.length) throw new ComfyError('The workflow finished without making any images');
+  const outputs = images.filter((image) => image.type === 'output');
+  if (!outputs.length && socketImages.length) return socketImages;
+  const saved = outputs.length ? outputs : images;
+  if (!saved.length) {
+    throw new ComfyError(socketClosed ? 'Lost the websocket connection to ComfyUI before the images arrived' : 'The workflow finished without making any images');
+  }
 
   return Promise.all(
     saved.map(async (image) => {

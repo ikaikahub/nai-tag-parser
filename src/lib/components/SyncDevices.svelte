@@ -6,7 +6,7 @@
   import { tagKeys } from '$lib/overlayText';
   import { loraName } from '$lib/comfy';
   import { loraAliases } from '$lib/state/generate.svelte';
-  import { fromStored, overlayBody, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
+  import { fromStored, overlayStore, type Overlay } from '$lib/state/overlays.svelte';
   import { settings } from '$lib/state/settings.svelte';
   import { fetchAdditions, importAdditions, presetCount, sync, type AdditionKind, type Additions, type SyncPeer } from '$lib/state/sync.svelte';
 
@@ -219,7 +219,7 @@
                           {#if item.detail}<span class="shrink-0 text-xs opacity-60">{item.detail}</span>{/if}
                           {#if item.overlay}
                             <InfoTip label="Tags of {item.label}">
-                              <span class="font-mono break-words whitespace-pre-wrap">{overlayBody(item.overlay)}</span>
+                              <span class="font-mono break-words whitespace-pre-wrap">{fromStored(item.overlay.text)}</span>
                             </InfoTip>
                           {/if}
                         </span>

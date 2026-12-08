@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { buildAnimaPrompt, buildPrompt, findFilled, parsePrompt, placeholderFiller, placeholderPrompt, withoutExtras, withPromptLoras } from '$lib/prompt';
-import { fromOldSyntax } from '$lib/oldPromptSyntax';
-import { overlaySpans, spanBody, tagKeys, withoutOverlay } from '$lib/overlayText';
+import { buildAnimaPrompt, buildPrompt, parsePrompt, withPromptLoras } from '$lib/prompt';
+import { fromOldSyntax, fromPlaceholderTemplate } from '$lib/oldPromptSyntax';
+import { characterHeaders, overlaySpans, renameSpans, spanBody, tagKeys, withoutOverlay } from '$lib/overlayText';
 import { parseTags } from '$lib/tags';
 
-// a template's copy in the prompt with a character filled into its <char>, closed partway through the character's line
+// an overlay's copy in the prompt with a character in it, closed partway through the character's line
 const FILLED_TEMPLATE = [
   '1girl, explicit',
   '',
@@ -16,8 +16,6 @@ const FILLED_TEMPLATE = [
   '',
   '/c girl, manhattan cafe (umamusume), /x striped thighhighs /o from behind',
 ].join('\n');
-
-const isCharacter = (tag: string) => tag === 'manhattan cafe (umamusume)';
 
 const characterBlocks = (text: string) => parsePrompt(text).blocks.filter((block) => block.character);
 const trimmed = (tags: string) => tags.replace(/\s+/g, ' ').trim();
@@ -144,37 +142,66 @@ describe('character extras', () => {
   });
 });
 
-describe('updating a character overlay', () => {
-  test.each([
-    ['on one line', '/c girl, long hair /x sitting', '/c girl, long hair'],
-    ['with undesired extras', '/c girl, long hair /u short hair /x sitting /u standing', '/c girl, long hair /u short hair'],
-    ['over several lines', '/c girl, long hair\n/x sitting\n/u standing', '/c girl, long hair'],
-    ['next to a comma', '/c girl, long hair,/x sitting', '/c girl, long hair,'],
-    ['before a closing /o', '/c girl, long hair /x sitting /o', '/c girl, long hair /o'],
-    ['with lines after the character', '/c girl /x sitting\nindoors', '/c girl\nindoors'],
-    ['without any', '/c girl, long hair', '/c girl, long hair'],
-  ])('leaves out the extras %s', (_, text, expected) => {
-    expect(withoutExtras(text)).toBe(expected);
+describe('templates', () => {
+  test('/t opens a template and a bare /t closes it, apart from the /o inside it', () => {
+    const text = '/t Scene\nindoors\n/o Pose\nsitting /o\n/x /t';
+    expect(overlaySpans(text).map((span) => [span.marker, span.name, span.closed])).toEqual([
+      ['/t', 'Scene', true],
+      ['/o', 'Pose', true],
+    ]);
+    expect(spanBody(text, overlaySpans(text)[0])).toBe('indoors\n/o Pose\nsitting /o\n/x');
   });
 
-  test("a disabled /x isn't the start of the extras", () => {
-    expect(withoutExtras('/c girl, //x sitting')).toBe('/c girl, //x sitting');
+  test('a /x with no character before it is a character of its own', () => {
+    const blocks = parsePrompt('indoors\n/x sweater').blocks;
+    expect(blocks.map((block) => [block.character, block.freeSlot, trimmed(block.positive)])).toEqual([
+      [false, false, 'indoors'],
+      [true, true, 'sweater'],
+    ]);
+    expect(buildPrompt('indoors\n/x sweater').characters).toEqual([{ prompt: 'sweater', undesired: '' }]);
+  });
+
+  test('an empty /x is still where a character goes, but sends nothing', () => {
+    expect(parsePrompt('indoors\n/x').blocks.filter((block) => block.freeSlot)).toHaveLength(1);
+    expect(buildPrompt('indoors\n/x').characters).toEqual([]);
+  });
+
+  test("a /x after a character's line is still its extras", () => {
+    expect(parsePrompt('/c girl\n/x sitting').blocks.map((block) => block.freeSlot)).toEqual([false]);
+  });
+
+  test.each([
+    ['a character block', '/c <char> /x sitting', '/x sitting'],
+    ['an empty character block', 'indoors\n/c <char>', 'indoors\n/x'],
+    ["the base prompt's", 'solo, <char>, smile', 'solo, smile'],
+    ['a line of only a <char>', '<char>\n/c <char>', '/x'],
+  ])("an old template's <char> in %s", (_, text, expected) => {
+    expect(fromPlaceholderTemplate(text)).toBe(expected);
   });
 });
 
-describe('templates', () => {
-  test('saving a template keeps the extras around its <char>', () => {
-    const [span] = overlaySpans(FILLED_TEMPLATE);
-    const saved = placeholderPrompt(spanBody(FILLED_TEMPLATE, span), isCharacter);
-    expect(saved).toContain('/c <char> /x striped thighhighs');
-    expect(saved).not.toContain('manhattan cafe');
+describe('character overlays', () => {
+  test('a /co line starts a character, kept even with nothing typed for it', () => {
+    const blocks = parsePrompt('indoors\n/co Miku\n/c\n/x').blocks;
+    expect(blocks.map((block) => [block.character, block.characterOverlay])).toEqual([
+      [false, null],
+      [true, 'Miku'],
+    ]);
   });
 
-  test('the filled character is found in the template', () => {
-    const filler = placeholderFiller('manhattan cafe (umamusume)', 'female');
-    const found = findFilled(FILLED_TEMPLATE, filler);
-    expect(found?.line).toBe(8);
-    expect(found?.character).toBe(true);
+  test('the /c line under it is the same character, with its typed tags', () => {
+    const [block] = characterBlocks('/co Miku\n/c smiling\n/x sitting');
+    expect(trimmed(block.ownPositive)).toBe('smiling');
+    expect(trimmed(block.extrasPositive)).toBe('sitting');
+  });
+
+  test("its name isn't a tag", () => {
+    expect(tagKeys('/co Miku\n/c smiling')).toEqual(['smiling']);
+  });
+
+  test('a rename follows it like an overlay', () => {
+    expect(characterHeaders('/co Miku\n/c').map((header) => header.name)).toEqual(['Miku']);
+    expect(renameSpans('/co Miku\n/c', (name) => (name === 'Miku' ? 'Teto' : undefined))).toBe('/co Teto\n/c');
   });
 });
 

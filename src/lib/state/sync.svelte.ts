@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { untrack } from 'svelte';
+import { androidBridge } from '$lib/android';
 import { renameSpans } from '$lib/overlayText';
 import { tagKey } from '$lib/tags';
 import { loraAliases, prompt } from './generate.svelte';
@@ -97,7 +98,7 @@ export function importAdditions(additions: Additions, kinds: readonly AdditionKi
       if (!withChanges) continue;
       for (const version of additions.changedOverlays) {
         const names = takeOverlayVersion(version);
-        // the prompt's /o lines follow a rename, so its boxes stay ticked
+        // the prompt's /o, /t and /co lines follow a rename, so its boxes stay ticked
         if (names && names.oldName !== names.newName) {
           prompt.text = renameSpans(prompt.text, (name) => (name === names.oldName ? names.newName : undefined));
         }
@@ -124,10 +125,6 @@ async function autoImport(device: string) {
     console.warn(`Couldn't import from ${device}`, error);
   }
 }
-
-// MainActivity.kt's, which lets Bonjour through Wi-Fi and asks for the local network permission
-type AndroidBridge = { setSyncing(syncing: boolean): void };
-const androidBridge = () => (window as { BocchiAndroid?: AndroidBridge }).BocchiAndroid;
 
 // with automatic importing on, a device's additions come in when it shows up and when this app comes back into view
 export async function startSync() {

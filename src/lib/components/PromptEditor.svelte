@@ -8,6 +8,7 @@
   import { fileBaseName, loraName } from '$lib/comfy';
   import { comfyOptions } from '$lib/state/comfy.svelte';
   import { loraAliases, loraStrengths } from '$lib/state/generate.svelte';
+  import { overlayLinesAt } from '$lib/state/overlays.svelte';
 
   let {
     value = $bindable(),
@@ -15,6 +16,7 @@
     placeholder,
     completes = true,
     singleTag = false,
+    countTags = '',
   }: {
     value: string;
     selection: { start: number; end: number };
@@ -23,7 +25,12 @@
     completes?: boolean;
     // one tag on one line, a completion replaces it without the comma
     singleTag?: boolean;
+    // the count tags the characters add up to, shown in front of the text without being written in it
+    countTags?: string;
   } = $props();
+
+  // the textarea's first line is indented by the count tags' width, so the text lines up with the copy behind it
+  let countRect = $state<DOMRectReadOnly>();
 
   // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
   const TEXT_LAYOUT = 'pl-3 pr-16 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
@@ -132,7 +139,16 @@
     requestId++;
   }
 
-  function oninput() {
+  function oninput(e: Event) {
+    // a line break typed after a /co, /t or /o line naming a saved overlay writes out the rest of its lines
+    const inputType = (e as InputEvent).inputType;
+    if (textarea && inputType?.startsWith('insert') && inputType !== 'insertFromPaste' && textarea.selectionStart === textarea.selectionEnd) {
+      const lines = overlayLinesAt(textarea.value, textarea.selectionStart);
+      if (lines) {
+        replaceText(textarea.selectionStart, textarea.selectionStart, lines.insert, lines.caret);
+        return;
+      }
+    }
     if (!completes) return;
     clearTimeout(lookupTimer);
     lookupTimer = setTimeout(lookUp, LOOKUP_DELAY_MS);
@@ -220,6 +236,12 @@
     whileFocused(() => document.execCommand('redo'));
   }
 
+  // with the caret at the end, so Enter can carry on from what was filled in
+  export function focus() {
+    textarea?.focus();
+    textarea?.setSelectionRange(value.length, value.length);
+  }
+
   function accept(item: TagSuggestion) {
     if (!textarea) return;
     const text = textarea.value;
@@ -297,19 +319,26 @@
 <svelte:document {onselectionchange} />
 
 <div bind:this={editorBox} class="relative rounded-md border border-foreground/20 bg-background focus-within:border-foreground/50">
-  <div class={[TEXT_LAYOUT, 'pointer-events-none', singleTag ? 'min-h-10' : 'min-h-32']} aria-hidden="true">
-    <PromptText text={value} />{' '}
+  <!-- a character's tags shown at the end of a long line are cut off at the edge rather than spilling out -->
+  <div class={[TEXT_LAYOUT, 'pointer-events-none overflow-x-clip', singleTag ? 'min-h-10' : 'min-h-32']} aria-hidden="true">
+    <!-- inline-block so its width can be measured, and pre so its trailing space counts -->
+    {#if countTags}<span class="inline-block whitespace-pre opacity-55" bind:contentRect={countRect}>{countTags}, </span
+      >{/if}<PromptText text={value} />{' '}
   </div>
 
   {#if popup}
     <!-- an invisible copy of the text up to the caret, to find where the list goes -->
-    <div class={[TEXT_LAYOUT, 'pointer-events-none invisible absolute inset-0 overflow-hidden']} aria-hidden="true">{value.slice(0, selection.start)}<span bind:this={caretMarker}></span></div>
+    <div
+      class={[TEXT_LAYOUT, 'pointer-events-none invisible absolute inset-0 overflow-hidden']}
+      style:text-indent={countTags && countRect ? `${countRect.width}px` : undefined}
+      aria-hidden="true">{value.slice(0, selection.start)}<span bind:this={caretMarker}></span></div>
   {/if}
 
   <textarea
     bind:this={textarea}
     bind:value
     {placeholder}
+    style:text-indent={countTags && countRect ? `${countRect.width}px` : undefined}
     spellcheck="false"
     autocorrect="off"
     class={[
