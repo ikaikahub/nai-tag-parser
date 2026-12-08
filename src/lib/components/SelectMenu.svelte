@@ -1,6 +1,8 @@
 <script lang="ts" generics="T extends string | number">
   import * as Select from '$lib/components/ui/select/index.js';
   import type { ClassValue } from 'svelte/elements';
+  import CheckIcon from '@lucide/svelte/icons/check';
+  import Dialog from './Dialog.svelte';
 
   let {
     value = $bindable(),
@@ -37,9 +39,21 @@
     value = option.value;
     onchange?.(option.value);
   }
+
+  // a touch screen gets the list in a dialog instead, which doesn't fight the page's scrolling. the select stays for
+  // its trigger and never opens itself. the dialog opens on the trigger's click: the select opens as the finger
+  // lifts, and the tap's click that follows would land on whichever option is under it
+  const touch = matchMedia('(pointer: coarse)').matches;
+  let selectOpen = $state(false);
+  let dialogOpen = $state(false);
+
+  function setOpen(open: boolean) {
+    if (open) onopen?.();
+    if (!touch) selectOpen = open;
+  }
 </script>
 
-<Select.Root type="single" value={String(value)} onValueChange={pick} onOpenChange={(open) => open && onopen?.()} {disabled}>
+<Select.Root type="single" value={String(value)} onValueChange={pick} bind:open={() => selectOpen, setOpen} {disabled}>
   <Select.Trigger
     size="sm"
     {side}
@@ -49,6 +63,9 @@
       triggerClass,
     ]}
     {title}
+    onclick={() => {
+      if (touch) dialogOpen = true;
+    }}
   >
     <span class="truncate">{current?.label ?? ''}</span>
   </Select.Trigger>
@@ -64,3 +81,30 @@
     {/each}
   </Select.Content>
 </Select.Root>
+
+{#if touch}
+  <Dialog bind:open={dialogOpen} title={title ?? current?.label ?? 'Choose'} menu>
+    {#each options as option, index (option.value)}
+      {@const selected = option.value === value}
+      {#if option.group && option.group !== options[index - 1]?.group}
+        <span class="px-2 pt-2 pb-1 text-xs text-muted-foreground">{option.group}</span>
+      {/if}
+      <!-- the picked one starts in view, like a phone's own pickers -->
+      <button
+        type="button"
+        class={['flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-muted', selected && 'bg-muted']}
+        {@attach (button) => {
+          if (selected) button.scrollIntoView({ block: 'center' });
+        }}
+        onclick={() => {
+          pick(String(option.value));
+          dialogOpen = false;
+        }}
+      >
+        <span class="min-w-0 flex-1">{option.label}{#if option.suffix}<span class="ml-2 text-xs opacity-50">{option.suffix}</span>{/if}</span>
+        {#if option.hint}<span class="text-xs opacity-50">{option.hint}</span>{/if}
+        <CheckIcon class={['size-4 shrink-0', !selected && 'invisible']} />
+      </button>
+    {/each}
+  </Dialog>
+{/if}

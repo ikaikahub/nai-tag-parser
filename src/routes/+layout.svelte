@@ -61,7 +61,7 @@
   let helpOpen = $state(false);
 
   const PROMPT_EXAMPLE = `tags placed anywhere are included in the base prompt
-/char starts a character and /c ends it /c
+/c starts a character, which ends at the end of the line
 
 /u denotes base undesired content
 
@@ -69,16 +69,15 @@ more base tags
 
 /u more undesired content
 
-/char character #2
+/c character #2
 /u undesired content for that character
-/x extras: tags that go with whoever is in this
-character, which a template saves but the character doesn't
-/u undesired extras /c
+/x extras: tags that go with whoever is in this character, which a template saves but the character doesn't
+/u undesired extras
 
-// text after this until the next blank new line will be disabled
-/char disabled character /u their undesired content /c
+// text after this until the end of the line will be disabled
+/c //disabled character /u their undesired content
 
-/char character #3 /u undesired content /c /char character #4 /c`;
+/c character #3 /u undesired content /c character #4`;
 
   const KEYBINDS: readonly (readonly [keys: string[], action: string])[] = [
     [['Enter'], 'Generate (new line on mobile)'],
@@ -246,7 +245,7 @@ character, which a template saves but the character doesn't
   </p>
 </Dialog>
 
-<Dialog bind:open={settingsOpen} title="Settings">
+<Dialog bind:open={settingsOpen} title="Settings" focusesField={false}>
   <div class="flex flex-col gap-4">
     <label class="flex flex-col gap-1">
       <span class="flex items-center gap-1.5 text-sm">

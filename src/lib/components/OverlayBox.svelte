@@ -1,14 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { page } from '$app/state';
-  import { Tooltip } from 'bits-ui';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
   import Dialog from './Dialog.svelte';
   import PromptEditor from './PromptEditor.svelte';
-  import { baseGender, characterBlockText, characterTags, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag } from '$lib/prompt';
+  import { baseGender, characterBlockText, characterTags, genderOf, parsePrompt, PLACEHOLDER, placeholderPrompt, withoutBaseTag, withoutExtras } from '$lib/prompt';
   import { bareTag, renameSpans, spanBody, withOverlay } from '$lib/overlayText';
   import { OVERLAY } from '$lib/promptMarkers';
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
@@ -19,6 +18,7 @@
     addCharacterOverlay,
     addsCharacterMarker,
     addOverlay,
+    asTemplate,
     fromStored,
     overlayBody,
     overlayStore,
@@ -69,7 +69,7 @@
   });
   const savedCharacter = (name: string) => savedCharacterKeys.has(tagKey(name));
 
-  // the characters that can be saved: one for each named character, and each /char block without one
+  // the characters that can be saved: one for each named character, and each /c block without one
   type Addable = { readonly key: string; readonly name: string; readonly add: () => void };
 
   const namesIn = (prompt: string) => [
@@ -148,13 +148,16 @@
     return () => (current = false);
   });
 
-  // a template's tags are the ones around its characters. a character saved without its /char stays that way
+  // a template's tags are the ones around its characters. a character saved without its /c stays that way, and
+  // one saved with it leaves out its extras
   function updateOverlay(overlay: Overlay, body: string) {
     const updated = overlay.text.includes(PLACEHOLDER)
-      ? placeholderPrompt(body, isCharacter)
+      ? asTemplate(body, isCharacter)
       : addsCharacterMarker(overlay)
         ? characterTags(body)
-        : body;
+        : overlay.gender
+          ? withoutExtras(body)
+          : body;
     setOverlayText(overlay, toStored(updated));
   }
 
@@ -225,7 +228,7 @@
     e.preventDefault();
     saveTags();
   }
-  const overlayItems = $derived(prepareOverlayItems(text, parsed, (body) => placeholderPrompt(body, isCharacter)));
+  const overlayItems = $derived(prepareOverlayItems(text, parsed, (body) => asTemplate(body, isCharacter)));
 
   // the most recently used first. it's only worked out again when the Generate page is opened, so ticking one
   // doesn't move it. ones made since go first
@@ -250,28 +253,13 @@
     <ContextMenu.Trigger>
       {#snippet child({ props })}
         <label {...props} class={[CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]']}>
-          <Tooltip.Root>
-            <Tooltip.Trigger>
-              {#snippet child({ props: tooltipProps })}
-                <span {...tooltipProps} class="flex min-w-0 flex-1 items-center gap-1.5">
-                  <span class="min-w-0 truncate">{overlay.name}</span>
-                  {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
-                  <span class="shrink-0 text-xs opacity-60">
-                    {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
-                  </span>
-                </span>
-              {/snippet}
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-              <Tooltip.Content
-                side="top"
-                sideOffset={4}
-                class="z-50 w-80 rounded-md bg-popover p-2 font-mono text-xs break-words whitespace-pre-wrap text-popover-foreground shadow-md ring-1 ring-foreground/10"
-              >
-                {overlayBody(overlay)}
-              </Tooltip.Content>
-            </Tooltip.Portal>
-          </Tooltip.Root>
+          <span class="flex min-w-0 flex-1 items-center gap-1.5" title={overlayBody(overlay)}>
+            <span class="min-w-0 truncate">{overlay.name}</span>
+            {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
+            <span class="shrink-0 text-xs opacity-60">
+              {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
+            </span>
+          </span>
           {#if changes && (changes.added || changes.removed)}
             <button
               type="button"
@@ -329,22 +317,20 @@
     {/if}
   </div>
   {#if overlayStore.overlays.length}
-    <Tooltip.Provider delayDuration={400}>
-      <!-- the viewport fills its root, so the height limit goes on the viewport -->
-      <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-48">
-        <div class="flex flex-col gap-1">
-          {#each groups as group (group.kind)}
-            <!-- a single group needs no heading -->
-            {#if groups.length > 1}<span class="text-xs opacity-60">{group.kind}</span>{/if}
-            <div class="grid grid-cols-2 gap-1">
-              {#each group.items as item (item.overlay.id)}
-                {@render chip(item)}
-              {/each}
-            </div>
-          {/each}
-        </div>
-      </ScrollArea>
-    </Tooltip.Provider>
+    <!-- the viewport fills its root, so the height limit goes on the viewport -->
+    <ScrollArea type="auto" class="pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-48">
+      <div class="flex flex-col gap-1">
+        {#each groups as group (group.kind)}
+          <!-- a single group needs no heading -->
+          {#if groups.length > 1}<span class="text-xs opacity-60">{group.kind}</span>{/if}
+          <div class="grid grid-cols-2 gap-1">
+            {#each group.items as item (item.overlay.id)}
+              {@render chip(item)}
+            {/each}
+          </div>
+        {/each}
+      </div>
+    </ScrollArea>
   {/if}
 </div>
 

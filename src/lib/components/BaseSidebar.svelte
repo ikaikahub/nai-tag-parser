@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onBackButtonPress } from '@tauri-apps/api/app';
+  import { closeOnBack } from '$lib/backButton';
   import { untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { fade, slide } from 'svelte/transition';
@@ -17,7 +17,6 @@
   }: { open?: boolean; icon: string; title: string; children: Snippet; footer?: Snippet } = $props();
 
   const isDesktop = new MediaQuery('min-width: 768px');
-  const isAndroid = /Android/i.test(navigator.userAgent);
 
   let resizing: { x: number; width: number } | null = null;
   let dragWidth = $state<number | null>(null);
@@ -67,9 +66,7 @@
   // Android's back button closes the open drawer. the listener is only there while it's open, so back otherwise
   // does what it always does
   $effect(() => {
-    if (!open || !isAndroid) return;
-    const listening = onBackButtonPress(() => (open = false));
-    return () => void listening.then((listener) => listener.unregister());
+    if (open) return closeOnBack(() => (open = false));
   });
 
   // a swipe down anywhere on the drawer closes it, like a bottom sheet. only once everything under the finger is

@@ -25,11 +25,10 @@
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, type Resolution } from '$lib/presets';
-  import { generationSettings, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
+  import { generationSettings, isTurboModel, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { animaModel } from '$lib/comfy';
-  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras } from '$lib/state/comfy.svelte';
-  import { overlayBody, overlayStore, withCharacterCount } from '$lib/state/overlays.svelte';
+  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -333,6 +332,11 @@
     else prompt.text = text;
   }
 
+  function changeModel(model: string) {
+    switchModel(model);
+    if (isTurboModel(model)) editPrompt(withoutTurboLora(prompt.text));
+  }
+
   function removeJob(job: Job) {
     for (const preview of job.previews) {
       if (preview.src?.startsWith('blob:')) URL.revokeObjectURL(preview.src);
@@ -389,8 +393,6 @@
       bind:value={prompt.text}
       bind:selection
       placeholder="Tags"
-      overlays={overlayStore.overlays.map((overlay) => ({ name: overlay.name, body: overlayBody(overlay) }))}
-      onoverlayfill={withCharacterCount}
     />
 
     <div class="flex items-center gap-1">
@@ -417,7 +419,7 @@
       bind:effort={generationSettings.effort}
       bind:mode={generationSettings.mode}
       loras={generationSettings.loras}
-      onmodelchange={switchModel}
+      onmodelchange={changeModel}
       onloraschange={(loras) => editPrompt(withDropdownLoras(prompt.text, loras))}
     />
 

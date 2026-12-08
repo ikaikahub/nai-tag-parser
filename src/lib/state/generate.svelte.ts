@@ -40,13 +40,15 @@ export function withLoraList<T extends object>(saved: T & LegacyLora & Partial<L
 // everything one generation runs with, the sidebar's settings or the prompt generator's own for its previews
 export type GenerationSetup = ModelSettings & LoraList & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
 
-const isTurboModel = (model: string) => animaModel(model)?.family === 'anima-turbo';
-const isTurboLora = (lora: LoraChoice) => /turbo/i.test(lora.file);
-const isTurbo = (model: string, loras: readonly LoraChoice[]) => isTurboModel(model) || loras.some(isTurboLora);
+export const isTurboModel = (model: string) => animaModel(model)?.family === 'anima-turbo';
+// by its file, or by its name in a <lora:> tag
+export const isTurboLora = (file: string) => /turbo/i.test(file);
+const hasTurboLora = (loras: readonly LoraChoice[]) => loras.some((lora) => isTurboLora(lora.file));
+const isTurbo = (model: string, loras: readonly LoraChoice[]) => isTurboModel(model) || hasTurboLora(loras);
 const comfyBucket = (model: string, loras: readonly LoraChoice[]): 'turbo' | 'normal' => (isTurbo(model, loras) ? 'turbo' : 'normal');
 // switching onto a Turbo model drops a Turbo LoRA, the other LoRAs stay picked
 const resolveComfyLoras = (model: string, loras: readonly LoraChoice[]) =>
-    isTurboModel(model) ? loras.filter((lora) => !isTurboLora(lora)) : [...loras];
+    isTurboModel(model) ? loras.filter((lora) => !isTurboLora(lora.file)) : [...loras];
 
 // what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo.
 // distilled Turbo already looks polished, quality and UC tags only push it further into the AI look. what any other
@@ -54,7 +56,7 @@ const resolveComfyLoras = (model: string, loras: readonly LoraChoice[]) =>
 export function modelDefaults(model: string, loras: readonly LoraChoice[] = []): ModelSettings {
     const anima = animaModel(model);
     if (anima) {
-        const turbo = loras.some(isTurboLora);
+        const turbo = hasTurboLora(loras);
         const presets = loras.length || isTurbo(model, loras) ? 'none' : null;
         return {
             params: {
@@ -214,7 +216,7 @@ export function resetModelSettings() {
     Object.assign(generationSettings, { params: { ...params, seed: generationSettings.params.seed }, quality, ucPreset });
 }
 
-const sameLoras = (first: readonly LoraChoice[], second: readonly LoraChoice[]) =>
+export const sameLoras = (first: readonly LoraChoice[], second: readonly LoraChoice[]) =>
     first.length === second.length && first.every((lora, index) => lora.file === second[index].file && lora.strength === second[index].strength);
 
 // what a model would generate with: the current setup when unchanged, otherwise keeping shared ComfyUI settings
@@ -245,5 +247,5 @@ export function useSetup(setup: GenerationSetup, size: { width: number; height: 
 }
 
 export const prompt = await persisted('prompt.json', { text: '' });
-// a prompt from before /char is converted once
+// a prompt written with /char ... /c is converted once
 prompt.text = fromOldSyntax(prompt.text);

@@ -1,10 +1,9 @@
 // the prompt's markers, in one place so the parser, the editor and the highlighting agree on them
 
-// disables the rest of the line's block, up to a blank line, a lone / or the character block's end
+// disables the rest of the line, or up to a lone /
 export const DISABLED = '//';
-// a character block opens with /char and closes with /c. only /c ends it
-export const CHARACTER_START = '/char';
-export const CHARACTER_END = '/c';
+// /c starts a character, which runs to the end of its line. a next line starting with /x or /u is still part of it
+export const CHARACTER = '/c';
 // starts the undesired part of a block, in a character block of its own part or of its extras
 export const UNDESIRED = '/u';
 // in a character block, starts the extras: tags that go with whoever is in the block, like a template's pose, rather
@@ -12,15 +11,16 @@ export const UNDESIRED = '/u';
 export const EXTRAS = '/x';
 // a lone / ends a base block, so the rest of the line starts a new one
 export const BLOCK_END = '/';
-// /o Name opens an overlay's content and a bare /o closes it
+// /o Name opens an overlay's content and a bare /o closes it. without one it runs to the next /o Name or the end
 export const OVERLAY = '/o';
 
-// the longer marker first, so /char isn't read as /c followed by har
-const MARKERS = [DISABLED, CHARACTER_START, CHARACTER_END, UNDESIRED, EXTRAS] as const;
+const MARKERS = [DISABLED, CHARACTER, UNDESIRED, EXTRAS] as const;
 const MARKER_SOURCE = MARKERS.join('|');
 
 export const MARKER = new RegExp(MARKER_SOURCE, 'g');
-// a word made of markers only, like /char//
+// a word made of markers only, like /c//
 export const MARKER_RUN = new RegExp(`^(?:${MARKER_SOURCE})+`);
+// a line that carries on the character above it
+export const CONTINUES_CHARACTER = new RegExp(`^\\s*(?:${EXTRAS}|${UNDESIRED})(?=[\\s,]|$)`);
 // a marker standing on its own between spaces, commas or the line's ends
 export const STANDALONE_MARKER = new RegExp(`(?<=^|[\\s,])(?:${MARKER_SOURCE}|${BLOCK_END})(?=[\\s,]|$)`, 'g');

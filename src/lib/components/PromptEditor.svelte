@@ -2,7 +2,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
-  import { overlayFill, overlayTokens } from '$lib/overlayText';
+  import { overlayTokens } from '$lib/overlayText';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
   import { fileBaseName, loraName } from '$lib/comfy';
@@ -15,8 +15,6 @@
     placeholder,
     completes = true,
     singleTag = false,
-    overlays,
-    onoverlayfill,
   }: {
     value: string;
     selection: { start: number; end: number };
@@ -25,38 +23,7 @@
     completes?: boolean;
     // one tag on one line, a completion replaces it without the comma
     singleTag?: boolean;
-    // typing a /o line with one of these names fills its tags in underneath
-    overlays?: readonly { readonly name: string; readonly body: string }[];
-    onoverlayfill?: (text: string) => string;
   } = $props();
-
-  // what the box held before the edit being handled, set from outside edits too
-  let lastText = '';
-  $effect(() => {
-    lastText = value;
-  });
-
-  function fillOverlay(inputType: string) {
-    const previous = lastText;
-    if (!textarea) return;
-    lastText = textarea.value;
-    // undo and redo bring back what was there, filling again would fight them
-    if (!overlays || inputType.startsWith('history')) return;
-    const caret = textarea.selectionStart;
-    const change = overlayFill(previous, textarea.value, caret, overlays);
-    if (!change) return;
-    replaceText(change.start, change.end, change.insert, caret);
-    if (!onoverlayfill) return;
-    const current = textarea.value;
-    const updated = onoverlayfill(current);
-    if (updated === current) return;
-    let suffix = 0;
-    while (suffix < current.length && suffix < updated.length && current[current.length - 1 - suffix] === updated[updated.length - 1 - suffix]) {
-      suffix++;
-    }
-    const nextCaret = caret >= current.length - suffix ? caret + updated.length - current.length : updated.length - suffix;
-    replaceText(0, current.length, updated, nextCaret);
-  }
 
   // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
   const TEXT_LAYOUT = 'pl-3 pr-16 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
@@ -97,11 +64,15 @@
       .filter((lora) => lora.name.toLowerCase().includes(search) || lora.alias?.toLowerCase().includes(search));
   }
 
+  let editorBox = $state<HTMLDivElement>();
   let textarea = $state<HTMLTextAreaElement>();
   let caretMarker = $state<HTMLSpanElement>();
   let suggestionList = $state<HTMLDivElement>();
   let popup = $state<Popup | null>(null);
-  let caret = $state({ top: 0, left: 0 });
+  // the list's tallest, and the least it shrinks to when there's little room on either side
+  const LIST_HEIGHT = 256;
+  const LIST_MIN_HEIGHT = 2 * LINE_HEIGHT;
+  let caret = $state({ top: 0, left: 0, above: false, maxHeight: LIST_HEIGHT });
 
   // bumped whenever the popup closes or a new lookup starts, so stale responses are dropped
   let requestId = 0;
@@ -113,10 +84,38 @@
     }
   });
 
+  // the part of the screen the list can be seen in: above a phone's keyboard, and inside every box around the editor
+  // that cuts off what overflows it, like a scrolling sidebar above its footer
+  function visibleArea(element: HTMLElement) {
+    const viewport = window.visualViewport;
+    let top = viewport?.offsetTop ?? 0;
+    let bottom = top + (viewport?.height ?? window.innerHeight);
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (getComputedStyle(parent).overflowY === 'visible') continue;
+      const rect = parent.getBoundingClientRect();
+      top = Math.max(top, rect.top);
+      bottom = Math.min(bottom, rect.bottom);
+    }
+    return { top, bottom };
+  }
+
+  // the list goes under the caret's line, or over it when there's more room there
   $effect(() => {
     void value;
     void selection.start;
-    if (popup && caretMarker) caret = { top: caretMarker.offsetTop + LINE_HEIGHT, left: caretMarker.offsetLeft };
+    if (!popup || !caretMarker || !editorBox) return;
+    const lineTop = caretMarker.offsetTop;
+    const lineOnScreen = editorBox.getBoundingClientRect().top + lineTop;
+    const area = visibleArea(editorBox);
+    const roomBelow = area.bottom - (lineOnScreen + LINE_HEIGHT);
+    const roomAbove = lineOnScreen - area.top;
+    const above = roomBelow < LIST_HEIGHT && roomAbove > roomBelow;
+    caret = {
+      top: above ? lineTop : lineTop + LINE_HEIGHT,
+      left: caretMarker.offsetLeft,
+      above,
+      maxHeight: Math.max(Math.min(LIST_HEIGHT, above ? roomAbove : roomBelow), LIST_MIN_HEIGHT),
+    };
   });
 
   $effect(() => () => clearTimeout(lookupTimer));
@@ -133,8 +132,7 @@
     requestId++;
   }
 
-  function oninput(e: Event) {
-    fillOverlay(e instanceof InputEvent ? e.inputType : '');
+  function oninput() {
     if (!completes) return;
     clearTimeout(lookupTimer);
     lookupTimer = setTimeout(lookUp, LOOKUP_DELAY_MS);
@@ -229,8 +227,8 @@
     if (!query) return closePopup();
     // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
     const tag = /[a-z0-9]{2}/i.test(item.value) ? item.value.replaceAll('_', ' ') : item.value;
-    // editing a tag mid-prompt already has a comma after it
-    const insert = singleTag || /^\s*,/.test(text.slice(query.end)) ? tag : `${tag}, `;
+    // editing a tag mid-prompt already has a comma after it. one typed in front of another tag needs one between them
+    const insert = singleTag || (!query.beforeRest && /^\s*,/.test(text.slice(query.end))) ? tag : `${tag}, `;
     // a tag that's already written out needs no edit, which would only add an empty undo step
     if (text.slice(query.start, query.end) !== insert) replaceText(query.start, query.end, insert, query.start + insert.length);
     closePopup();
@@ -298,7 +296,7 @@
 
 <svelte:document {onselectionchange} />
 
-<div class="relative rounded-md border border-foreground/20 bg-background focus-within:border-foreground/50">
+<div bind:this={editorBox} class="relative rounded-md border border-foreground/20 bg-background focus-within:border-foreground/50">
   <div class={[TEXT_LAYOUT, 'pointer-events-none', singleTag ? 'min-h-10' : 'min-h-32']} aria-hidden="true">
     <PromptText text={value} />{' '}
   </div>
@@ -313,6 +311,7 @@
     bind:value
     {placeholder}
     spellcheck="false"
+    autocorrect="off"
     class={[
       TEXT_LAYOUT,
       'absolute inset-0 size-full resize-none overflow-hidden bg-transparent text-transparent caret-foreground outline-none',
@@ -343,8 +342,9 @@
       bind:this={suggestionList}
       role="listbox"
       tabindex="-1"
-      class="absolute z-30 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-lg border border-border bg-card shadow-lg"
+      class={['absolute z-30 w-[min(18rem,100%)] overflow-y-auto rounded-lg border border-border bg-card shadow-lg', caret.above && '-translate-y-full']}
       style:top="{caret.top}px"
+      style:max-height="{caret.maxHeight}px"
       style:left="min({caret.left}px, 100% - min(18rem, 100%))"
       onmousedown={(e) => e.preventDefault()}
     >

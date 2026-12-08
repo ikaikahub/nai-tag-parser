@@ -1,8 +1,8 @@
 import { tagKey } from '$lib/tags';
-import { BLOCK_END, CHARACTER_END, CHARACTER_START, DISABLED, EXTRAS, OVERLAY, UNDESIRED } from '$lib/promptMarkers';
+import { BLOCK_END, CHARACTER, DISABLED, EXTRAS, OVERLAY, UNDESIRED } from '$lib/promptMarkers';
 
-// an overlay in a prompt runs from /o Name to the /o that closes it, and can hold others. one that isn't closed
-// runs to a blank line, the next /o Name or a /char starting the next character
+// an overlay in a prompt runs from /o Name to the /o that closes it. one that isn't closed runs to the next /o Name
+// or the end of the prompt
 export type OverlaySpan = {
   readonly name: string;
   // offsets into the text: the /o, where the name ends, where the content ends and where the whole thing ends
@@ -19,13 +19,15 @@ type OverlayToken = { readonly start: number; readonly end: number; readonly nam
 
 const OVERLAY_TOKEN = new RegExp(`(?<=^|[\\s,])${OVERLAY}(?=[\\s,]|$)`, 'g');
 
+// only a /o that starts its line opens an overlay. one after tags closes it, and what follows is tags again
 export function overlayTokens(line: string): OverlayToken[] {
   if (!line.includes(OVERLAY)) return [];
   const starts = [...line.matchAll(OVERLAY_TOKEN)].map((match) => match.index);
   return starts.map((start, index) => {
+    const opens = index === 0 && !line.slice(0, start).trim();
     const rest = line.slice(start + OVERLAY.length, starts[index + 1] ?? line.length);
     const name = rest.trim();
-    if (!name || name.startsWith(',')) return { start, end: start + OVERLAY.length, name: null, nameStart: start + OVERLAY.length };
+    if (!opens || !name || name.startsWith(',')) return { start, end: start + OVERLAY.length, name: null, nameStart: start + OVERLAY.length };
     const nameStart = start + OVERLAY.length + rest.indexOf(name);
     return { start, end: nameStart + name.length, name, nameStart };
   });
@@ -54,14 +56,8 @@ export function overlaySpans(text: string): OverlaySpan[] {
   }
 
   for (const span of open) {
-    const lines = text.slice(span.nameEnd).split('\n');
-    let end = span.nameEnd + lines[0].length;
-    for (let index = 1; index < lines.length; index++) {
-      const line = lines[index];
-      const startsNext = overlayTokens(line).some((token) => token.name !== null) || (index > 1 && line.trimStart().startsWith(CHARACTER_START));
-      if (!line.trim() || startsNext) break;
-      end += line.length + 1;
-    }
+    const next = spans.find((each) => each.start > span.start);
+    const end = span.nameEnd + text.slice(span.nameEnd, next?.start ?? text.length).trimEnd().length;
     Object.assign(span, { bodyEnd: end, end });
   }
   return spans;
@@ -73,7 +69,7 @@ export const spanBody = (text: string, span: OverlaySpan) => text.slice(span.nam
 
 // a tag without the markers and weight syntax around it
 const MARKERS_AND_WEIGHTS = new RegExp(
-  `${DISABLED}|(?:${[CHARACTER_START, CHARACTER_END, UNDESIRED, EXTRAS].join('|')})(?=\\s|$)|(?<=^|\\s)${BLOCK_END}(?=\\s|$)|[{}[\\]]|-?[\\d.]+::|::`,
+  `${DISABLED}|(?:${[CHARACTER, UNDESIRED, EXTRAS].join('|')})(?=\\s|$)|(?<=^|\\s)${BLOCK_END}(?=\\s|$)|[{}[\\]]|-?[\\d.]+::|::`,
   'g',
 );
 export const bareTag = (piece: string) => piece.replace(MARKERS_AND_WEIGHTS, '').trim();
@@ -157,28 +153,4 @@ export function unwrapOverlays(text: string, matches: (span: OverlaySpan) => boo
     .replace(/[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-}
-
-// what to insert after a /o Name was typed: its tags go under it when there's nothing there. a name that starts
-// another one's waits for Enter, so typing the longer one isn't filled early. null when nothing should change
-export function overlayFill(previous: string, next: string, caret: number, overlays: readonly { readonly name: string; readonly body: string }[]) {
-  if (!next.includes(OVERLAY)) return null;
-  const lineStart = next.lastIndexOf('\n', caret - 1) + 1;
-  const pressedEnter = next.length === previous.length + 1 && next[caret - 1] === '\n';
-  const span = overlaySpans(next).find((each) =>
-    pressedEnter ? each.nameEnd === caret - 1 : each.start >= lineStart && each.nameEnd === caret,
-  );
-  const overlay = span && overlays.find((each) => each.name === span.name);
-  if (!span || !overlay) return null;
-  if (!pressedEnter && overlays.some((each) => each !== overlay && each.name.startsWith(overlay.name))) return null;
-
-  const after = next.slice(pressedEnter ? caret : span.nameEnd);
-  const closesAlready = new RegExp(`^\\s*${OVERLAY}(?!\\s*[^\\s,/])`).test(after);
-  // the line the tags would go on, and the one after it, are empty or the next overlay starts there
-  const nothingUnder = new RegExp(`^[ \\t]*($|\\n[ \\t]*($|\\n|${OVERLAY}\\s+\\S))`).test(after);
-  if (!nothingUnder && !closesAlready) return null;
-
-  const body = closesAlready ? overlay.body.trim() : `${overlay.body.trim()} ${OVERLAY}`;
-  // after Enter the caret is already on the new line
-  return { start: caret, end: caret, insert: pressedEnter ? body : `\n${body}` };
 }

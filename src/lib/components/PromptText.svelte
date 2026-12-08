@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { parsePrompt, PLACEHOLDER, type Segment } from '$lib/prompt';
-  import { bareTag, innermostSpan } from '$lib/overlayText';
-  import { CHARACTER_END, CHARACTER_START, EXTRAS, UNDESIRED } from '$lib/promptMarkers';
-  import { overlayStore, overlayTags } from '$lib/state/overlays.svelte';
+  import { blockEnds, highlightLines, parsePrompt, PLACEHOLDER, type Segment } from '$lib/prompt';
+  import { CHARACTER, EXTRAS, UNDESIRED } from '$lib/promptMarkers';
+  import { filledRanges, overlayStore, overlayTags } from '$lib/state/overlays.svelte';
   import { tagKey } from '$lib/tags';
   import { TAG_COLOURS, type TagCategory } from '$lib/tagSuggestions';
 
@@ -13,34 +12,9 @@
 
   const savedTags = $derived(new Map(overlayStore.overlays.map((overlay) => [overlay.name, new Set(overlayTags(overlay))])));
 
-  // keeps each comma and <char> as its own part
-  const PIECE_SPLIT = new RegExp(`(,|${PLACEHOLDER})`);
-
-  // segments cut at their commas and <char>s, with the tags that came from the overlay around them marked
-  const lines = $derived.by(() => {
-    const { lines: parsedLines, spans } = parsePrompt(text);
-    const hasSpans = spans.length > 0;
-    let offset = 0;
-    return parsedLines.map((segments) => {
-      const rendered = segments.map((segment) => {
-        const isText = segment.kind === 'text';
-        const parts = segment.text.split(PIECE_SPLIT).map((piece) => {
-          let ghost = false;
-          if (hasSpans && isText && piece !== ',' && piece !== PLACEHOLDER && piece.trim()) {
-            const span = innermostSpan(spans, offset);
-            if (span) {
-              const key = tagKey(bareTag(piece));
-              ghost = !!key && (savedTags.get(span.name)?.has(key) ?? false);
-            }
-          }
-          offset += piece.length;
-          return { piece, ghost };
-        });
-        return { segment, parts };
-      });
-      offset += 1;
-      return rendered;
-    });
+  const highlighted = $derived.by(() => {
+    const parsed = parsePrompt(text);
+    return { lines: highlightLines(text, parsed, savedTags, filledRanges(text, parsed.blocks)), ends: blockEnds(text, parsed) };
   });
 
   // weights blend between these, negatives get the wider range since they are usable much further out
@@ -65,9 +39,10 @@
     return `linear-gradient(${faded}, ${faded})`;
   }
 
-  // each character's /char, /x, /u and /c markers share a muted colour, spread around the colour wheel by the golden
-  // angle so neighbouring characters always look different, and /u outside a character gets a plain one
-  const COLOURED_MARKER = new RegExp([CHARACTER_START, CHARACTER_END, UNDESIRED, EXTRAS].join('|'));
+  // each character's markers, and the ghost /c where it ends, share a muted colour so it shows which go together. they're
+  // spread around the colour wheel by the golden angle so neighbouring characters always look different, and /u
+  // outside a character gets a plain one
+  const COLOURED_MARKER = new RegExp([CHARACTER, UNDESIRED, EXTRAS].join('|'));
   const markerColour = (characterNumber: number | null) =>
     characterNumber === null ? 'oklch(0.45 0.02 260)' : `oklch(0.45 0.09 ${(characterNumber * 137.508) % 360})`;
 
@@ -85,7 +60,7 @@
   };
 </script>
 
-{#each lines as segments, lineIndex (lineIndex)}{lineIndex ? '\n' : ''}{#each segments as { segment, parts }, index (index)}<span
+{#each highlighted.lines as segments, lineIndex (lineIndex)}{lineIndex ? '\n' : ''}{#each segments as { segment, parts }, index (index)}<span
       class={[KIND_CLASSES[segment.kind], segment.disabled && 'opacity-35']}
       style:background-color={segmentBackground(segment)}
       style:background-image={segment.emphasised ? weightBackground(segment.weight) : undefined}
@@ -94,4 +69,12 @@
           style:color={categories && segment.kind === 'text' && piece !== ',' && piece !== PLACEHOLDER ? tagColour(piece) : undefined}
           >{piece}</span
         >{/each}</span
-    >{/each}{/each}
+    >{/each}{#if highlighted.ends[lineIndex].length}<!-- takes up no room, so the text stays lined up with what's typed --><span
+      class="relative"
+      ><span class="pointer-events-none absolute left-0 whitespace-nowrap opacity-55 select-none"
+        >{#each highlighted.ends[lineIndex] as end, endIndex (endIndex)}<span
+            class={['ms-1', KIND_CLASSES.marker]}
+            style:background-color={end.marker === CHARACTER ? markerColour(end.characterNumber) : undefined}>{end.marker}</span
+          >{/each}</span
+      ></span
+    >{/if}{/each}
