@@ -5,9 +5,9 @@
   import { overlayTokens } from '$lib/overlayText';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
-  import { fileBaseName, loraName } from '$lib/comfy';
+  import { comfyModel, fileBaseName, loraName } from '$lib/comfy';
   import { comfyOptions } from '$lib/state/comfy.svelte';
-  import { loraAliases, loraStrengths } from '$lib/state/generate.svelte';
+  import { generationSettings, loraAliases, loraStrengths } from '$lib/state/generate.svelte';
   import { overlayLinesAt } from '$lib/state/overlays.svelte';
 
   let {
@@ -52,6 +52,9 @@
   // matches leading-6, so the list starts on the line below the caret
   const LINE_HEIGHT = 24;
   const LOOKUP_DELAY_MS = 180;
+
+  // the picked model's own tags, like UltraReal's @ tags, complete along with Danbooru's
+  const modelTags = $derived(comfyModel(generationSettings.model)?.promptTags ?? []);
 
   // completions for the tag or <lora: being typed
   type LoraSuggestion = { file: string; name: string; alias: string | undefined };
@@ -171,7 +174,7 @@
 
     const id = ++requestId;
     try {
-      const items = await suggestTags(tag.query);
+      const items = await suggestTags(tag.query, modelTags);
       if (id !== requestId) return;
       popup = items.length ? { kind: 'tags', query: tag.query, items, index: 0 } : null;
     } catch (error) {
@@ -247,8 +250,8 @@
     const text = textarea.value;
     const query = getTagQuery(text, textarea.selectionStart);
     if (!query) return closePopup();
-    // NovelAI tags use spaces, emoticons like ^_^ keep their underscores
-    const tag = /[a-z0-9]{2}/i.test(item.value) ? item.value.replaceAll('_', ' ') : item.value;
+    // NovelAI tags use spaces, emoticons like ^_^ and the model's own tags keep their underscores
+    const tag = !item.fromModel && /[a-z0-9]{2}/i.test(item.value) ? item.value.replaceAll('_', ' ') : item.value;
     // editing a tag mid-prompt already has a comma after it. one typed in front of another tag needs one between them
     const insert = singleTag || (!query.beforeRest && /^\s*,/.test(text.slice(query.end))) ? tag : `${tag}, `;
     // a tag that's already written out needs no edit, which would only add an empty undo step
@@ -284,7 +287,7 @@
     clearTimeout(lookupTimer);
     const id = ++requestId;
     try {
-      const [first] = await suggestTags(tag.query);
+      const [first] = await suggestTags(tag.query, modelTags);
       if (id !== requestId) return;
       if (first) accept(first);
       else closePopup();
@@ -413,7 +416,9 @@
             {#if item.antecedent}
               <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
             {/if}
-            {#if item.category === 'rating'}
+            {#if item.fromModel}
+              <span class="text-[10px] uppercase opacity-45">model</span>
+            {:else if item.category === 'rating'}
               <span class="text-[10px] uppercase opacity-45">rating</span>
             {:else}
               <span class="text-[10px] uppercase opacity-45">{item.category}</span>

@@ -199,3 +199,12 @@ describe('ghost end markers', () => {
     expect(ends('/o Pose\nsitting /o\n/o Room')).toEqual(['', '', '']);
   });
 });
+
+describe('a /co being typed', () => {
+  test('is a marker before its name is typed, like a bare /t, and nothing is sent', () => {
+    for (const text of ['/co', '/co ']) {
+      expect(pieces(text).map((piece) => piece.kind)).toEqual(['marker']);
+      expect(parsePrompt(text).blocks.map((block) => block.positive.trim()).join('')).toBe('');
+    }
+  });
+});

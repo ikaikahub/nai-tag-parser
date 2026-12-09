@@ -1,8 +1,8 @@
 <script lang="ts">
   import { blockEnds, highlightLines, parsePrompt, type Segment } from '$lib/prompt';
   import { CHARACTER, EXTRAS, UNDESIRED } from '$lib/promptMarkers';
-  import { characterHeaders, tagKeys } from '$lib/overlayText';
-  import { characterGhost, fromStored, overlayStore } from '$lib/state/overlays.svelte';
+  import { tagKeys } from '$lib/overlayText';
+  import { fromStored, overlayStore } from '$lib/state/overlays.svelte';
   import { tagKey } from '$lib/tags';
   import { TAG_COLOURS, type TagCategory } from '$lib/tagSuggestions';
 
@@ -13,20 +13,9 @@
 
   const savedTags = $derived(new Map(overlayStore.overlays.map((overlay) => [overlay.name, new Set(tagKeys(fromStored(overlay.text)))])));
 
-  // a character overlay's tags show after the /c line under its /co, or after the /co when it has none
-  function characterGhosts(lines: readonly string[]) {
-    const ghosts = new Map<number, string>();
-    for (const header of characterHeaders(text)) {
-      const tags = characterGhost(header.name);
-      const line = /^\s*\/c(?=[\s,]|$)/.test(lines[header.line + 1] ?? '') ? header.line + 1 : header.line;
-      if (tags) ghosts.set(line, tags);
-    }
-    return ghosts;
-  }
-
   const highlighted = $derived.by(() => {
     const parsed = parsePrompt(text);
-    return { lines: highlightLines(text, parsed, savedTags), ends: blockEnds(text, parsed), ghosts: characterGhosts(text.split('\n')) };
+    return { lines: highlightLines(text, parsed, savedTags), ends: blockEnds(text, parsed) };
   });
 
   // weights blend between these, negatives get the wider range since they are usable much further out
@@ -81,10 +70,10 @@
           style:color={categories && segment.kind === 'text' && piece !== ',' ? tagColour(piece) : undefined}
           >{piece}</span
         >{/each}</span
-    >{/each}{#if highlighted.ends[lineIndex].length || highlighted.ghosts.has(lineIndex)}<!-- takes up no room, so the text stays lined up with what's typed --><span
+    >{/each}{#if highlighted.ends[lineIndex].length}<!-- takes up no room, so the text stays lined up with what's typed --><span
       class="relative"
       ><span class="pointer-events-none absolute left-0 whitespace-nowrap opacity-55 select-none"
-        >{#if highlighted.ghosts.has(lineIndex)}<span class="ms-1">{highlighted.ghosts.get(lineIndex)}</span>{/if}{#each highlighted.ends[lineIndex] as end, endIndex (endIndex)}<span
+        >{#each highlighted.ends[lineIndex] as end, endIndex (endIndex)}<span
             class={['ms-1', KIND_CLASSES.marker]}
             style:background-color={end.marker === CHARACTER ? markerColour(end.characterNumber) : undefined}>{end.marker}</span
           >{/each}</span

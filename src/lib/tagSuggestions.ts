@@ -14,6 +14,8 @@ export type TagSuggestion = {
   readonly category: TagCategory;
   // the alias or other name that matched the query
   readonly antecedent: string | null;
+  // one of the picked model's own tags, written exactly as its card has it
+  readonly fromModel?: boolean;
 };
 
 const CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
@@ -96,9 +98,19 @@ function ratingSuggestions(query: string): TagSuggestion[] {
   }));
 }
 
-// completions while typing in the prompt box, ratings first, and still there when Danbooru can't be reached
-export async function suggestTags(query: string): Promise<TagSuggestion[]> {
-  const ratings = ratingSuggestions(query);
+// the picked model's own tags, found with or without their @
+function modelTagSuggestions(query: string, modelTags: readonly string[]): TagSuggestion[] {
+  const typed = query.trim().toLowerCase().replace(/^@/, '');
+  return modelTags
+    .filter((tag) => tag.toLowerCase().replace(/^@/, '').startsWith(typed))
+    .map((tag) => ({ value: tag, label: tag, postCount: 0, category: 'meta', antecedent: null, fromModel: true }));
+}
+
+// completions while typing in the prompt box, the model's own tags and ratings first, and still there when Danbooru
+// can't be reached. Danbooru has no tags starting with @
+export async function suggestTags(query: string, modelTags: readonly string[] = []): Promise<TagSuggestion[]> {
+  const ratings = [...modelTagSuggestions(query, modelTags), ...ratingSuggestions(query)];
+  if (query.trim().startsWith('@')) return ratings;
   const fromDanbooru = await suggestFromDanbooru(query).catch((error) => {
     if (!ratings.length) throw error;
     console.warn('[tag-suggest] Danbooru failed, showing ratings only', error);

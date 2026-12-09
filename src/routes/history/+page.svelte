@@ -20,6 +20,7 @@
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
   import ImageViewer from '$lib/components/ImageViewer.svelte';
   import { copyImage, saveImage } from '$lib/images';
+  import { referenceActions } from '$lib/components/ImageMenu.svelte';
   import { tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { ANIMATION_MS } from '$lib/theme';
@@ -154,7 +155,7 @@
 
   const menuFor = (image: GalleryItem) => [
     ...actionsFor(image),
-    ...(image.src ? [{ label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }] : []),
+    ...(image.src ? [{ label: '🖼️ Copy image', onclick: () => copyImage(image.relative_path) }, ...referenceActions(image.relative_path)] : []),
   ];
 
   const candidateTagCache = new WeakMap<GalleryItem, CandidateTag[]>();

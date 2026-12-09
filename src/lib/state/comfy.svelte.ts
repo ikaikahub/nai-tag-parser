@@ -38,6 +38,7 @@ export const comfyOptions = $state<ComfyOptions & { server: string | null; error
   samplers: [],
   schedulers: [],
   loras: [],
+  ipAdapters: [],
   server: null,
   error: '',
 });

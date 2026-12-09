@@ -16,6 +16,9 @@ const {
   toggleTags,
   updateOverlay,
   withNewSyntax,
+  withSavedCharacterTags,
+  overlaySuggestions,
+  saveSuggestion,
 } = await import('$lib/state/overlays.svelte');
 const { parsePrompt } = await import('$lib/prompt');
 
@@ -36,17 +39,17 @@ const addScene = () => addOverlay('Scene', 'indoors\n/x sitting', 'template');
 describe('character overlays', () => {
   test('turning one on puts its /co, /c and an empty /x at the end', () => {
     addMiku();
-    expect(tick('indoors', ['Miku', true])).toBe('indoors\n\n/co Miku\n/c\n/x ');
+    expect(tick('indoors', ['Miku', true])).toBe('indoors\n\n/co Miku\n/c hatsune miku, long hair\n/x ');
   });
 
   test('it goes above the first /x with no character, which becomes its extras', () => {
     addMiku();
-    expect(tick('indoors\n/x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c\n/x sitting');
+    expect(tick('indoors\n/x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting');
   });
 
   test('the count tags written in the prompt go, the count is worked out instead', () => {
     addMiku();
-    expect(tick('2girls, indoors', ['Miku', true])).toBe('indoors\n\n/co Miku\n/c\n/x ');
+    expect(tick('2girls, indoors', ['Miku', true])).toBe('indoors\n\n/co Miku\n/c hatsune miku, long hair\n/x ');
   });
 
   test('turning it off takes out its lines and its empty /x', () => {
@@ -65,13 +68,20 @@ describe('character overlays', () => {
     expect(isOverlayOn('indoors', miku)).toBe(false);
   });
 
-  test('tags typed on its /c line are a change that Update moves into it', () => {
+  test('tags added and taken out on its /c line are changes that Update saves', () => {
     addMiku();
-    const text = 'indoors\n\n/co Miku\n/c smiling\n/x ';
+    const text = 'indoors\n\n/co Miku\n/c hatsune miku, smiling\n/x ';
     const [item] = prepareOverlayItems(text, parsePrompt(text).spans);
-    expect(item.changes).toEqual({ added: 1, removed: 0 });
-    expect(updateOverlay(text, named('Miku'))).toBe('indoors\n\n/co Miku\n/c\n/x ');
-    expect(named('Miku').text).toBe('hatsune miku, long hair, smiling');
+    expect(item.changes).toEqual({ added: 1, removed: 1 });
+    expect(updateOverlay(text, named('Miku'))).toBe(text);
+    expect(named('Miku').text).toBe('hatsune miku, smiling');
+  });
+
+  test("a prompt from before the tags were written out gets them in front of the typed ones", () => {
+    addMiku();
+    expect(withSavedCharacterTags('/co Miku\n/c smiling\n/x sitting')).toBe('/co Miku\n/c hatsune miku, long hair, smiling\n/x sitting');
+    expect(withSavedCharacterTags('/co Miku\n/x sitting')).toBe('/co Miku\n/c hatsune miku, long hair\n/x sitting');
+    expect(withSavedCharacterTags('/co Miku\n/c hatsune miku\n/x ')).toBe('/co Miku\n/c hatsune miku\n/x ');
   });
 });
 
@@ -110,19 +120,14 @@ describe('count tags', () => {
 });
 
 describe('sending', () => {
-  test("a /co line becomes its character's /c line, with the tags typed for it, and the count goes in front", () => {
+  test("a /co line and its /c line become one /c line with the gender word, and the count goes in front", () => {
     addMiku();
-    expect(expandOverlays('indoors\n\n/co Miku\n/c smiling\n/x sitting')).toBe('1girl, indoors\n\n/c girl, hatsune miku, long hair, smiling\n/x sitting');
-  });
-
-  test('its saved undesired tags go on a /u line under it', () => {
-    addOverlay('Miku', 'hatsune miku /u short hair', 'character', 'female');
-    expect(expandOverlays('/co Miku\n/c\n/x sitting')).toBe('1girl\n\n/c girl, hatsune miku\n/u short hair\n/x sitting');
+    expect(expandOverlays('indoors\n\n/co Miku\n/c hatsune miku, smiling\n/x sitting')).toBe('1girl, indoors\n\n/c girl, hatsune miku, smiling\n/x sitting');
   });
 
   test('a prompt that was already sent stays the same', () => {
     addMiku();
-    const sent = expandOverlays('indoors\n\n/co Miku\n/c\n/x sitting');
+    const sent = expandOverlays('indoors\n\n/co Miku\n/c hatsune miku\n/x sitting');
     expect(expandOverlays(sent)).toBe(sent);
   });
 });
@@ -136,13 +141,13 @@ describe('templates', () => {
   test('a character picked with it goes into its /x', () => {
     addScene();
     addMiku();
-    expect(tick(pickTemplate('', named('Scene')), ['Miku', true])).toBe('/t Scene\nindoors\n/co Miku\n/c\n/x sitting /t');
+    expect(tick(pickTemplate('', named('Scene')), ['Miku', true])).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting /t');
   });
 
   test('a character that was already on moves into it', () => {
     addScene();
     addMiku();
-    expect(pickTemplate(tick('', ['Miku', true]), named('Scene'))).toBe('/t Scene\nindoors\n/co Miku\n/c\n/x sitting /t');
+    expect(pickTemplate(tick('', ['Miku', true]), named('Scene'))).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting /t');
   });
 
   test('turning a character off in it keeps its /x for the next one', () => {
@@ -155,7 +160,7 @@ describe('templates', () => {
     addScene();
     addMiku();
     const text = tick(pickTemplate('', named('Scene')), ['Miku', true]);
-    expect(pickTemplate(text, null)).toBe('/co Miku\n/c\n/x ');
+    expect(pickTemplate(text, null)).toBe('/co Miku\n/c hatsune miku, long hair\n/x ');
   });
 
   test('picking another one swaps it, and its characters move over', () => {
@@ -163,7 +168,7 @@ describe('templates', () => {
     addOverlay('Beach', 'outdoors, beach\n/x swimsuit', 'template');
     addMiku();
     const text = tick(pickTemplate('', named('Scene')), ['Miku', true]);
-    expect(pickTemplate(text, named('Beach'))).toBe('/t Beach\noutdoors, beach\n/co Miku\n/c\n/x swimsuit /t');
+    expect(pickTemplate(text, named('Beach'))).toBe('/t Beach\noutdoors, beach\n/co Miku\n/c hatsune miku, long hair\n/x swimsuit /t');
   });
 
   test("its characters and the count tags aren't changes to it", () => {
@@ -190,7 +195,8 @@ describe('a line break after an overlay line', () => {
   test("a character's /c and /x lines are written out", () => {
     addMiku();
     const text = 'indoors\n/co Miku\n';
-    expect(overlayLinesAt(text, text.length)).toEqual({ insert: '/c\n/x ', caret: text.length + 6 });
+    const insert = '/c hatsune miku, long hair\n/x ';
+    expect(overlayLinesAt(text, text.length)).toEqual({ insert, caret: text.length + insert.length });
   });
 
   test("a template's content and its closing /t are written out, the caret before the /t", () => {
@@ -222,5 +228,19 @@ describe('overlays from before they had a kind', () => {
   test('any other is tags', () => {
     const [pose] = withNewSyntax([{ id: 'a', name: 'Pose', text: 'sitting', gender: null, lastUsed: 0 } as never]);
     expect(pose).toMatchObject({ kind: 'tags', text: 'sitting' });
+  });
+});
+
+describe('suggestions', () => {
+  test('saving a typed character puts it in the prompt as its overlay, with its tags on the /c line', () => {
+    const text = 'indoors\n/c girl, long hair';
+    const [character] = overlaySuggestions(text, new Map());
+    expect(character).toMatchObject({ name: 'character 1', type: 'female' });
+    expect(saveSuggestion(text, character)).toBe('indoors\n/co character 1\n/c long hair\n/x ');
+  });
+
+  test('saving the whole prompt puts it between /o lines', () => {
+    const prompt = overlaySuggestions('indoors, smile', new Map()).find((suggestion) => suggestion.key === 'prompt')!;
+    expect(saveSuggestion('indoors, smile', prompt)).toBe('/o Prompt\nindoors, smile /o');
   });
 });

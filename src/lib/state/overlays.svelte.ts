@@ -1,4 +1,6 @@
 import {
+  baseGender,
+  characterBlockText,
   characterTags,
   countTags,
   extrasLine,
@@ -13,6 +15,7 @@ import {
   type Gender,
 } from '$lib/prompt';
 import {
+  bareTag,
   characterHeaders,
   headerName,
   mergeOverlayChange,
@@ -28,12 +31,14 @@ import {
   type OverlaySpan,
 } from '$lib/overlayText';
 import { fromOldSyntax, fromPlaceholderTemplate, hasOldPlaceholder } from '$lib/oldPromptSyntax';
-import { CHARACTER, CHARACTER_OVERLAY, CONTINUES_CHARACTER, CONTINUES_CHARACTER_OVERLAY, EXTRAS, TEMPLATE, UNDESIRED } from '$lib/promptMarkers';
-import { joinTags, parseTags } from '$lib/tags';
+import { CHARACTER, CHARACTER_OVERLAY, CONTINUES_CHARACTER, CONTINUES_CHARACTER_OVERLAY, EXTRAS, TEMPLATE } from '$lib/promptMarkers';
+import type { TagCategory } from '$lib/tagSuggestions';
+import { joinTags, parseTags, tagKey } from '$lib/tags';
+import { prompt } from './generate.svelte';
 import { persisted } from './persisted.svelte';
 
-// a character's tags show in the prompt without being written out, a template is the prompt's base with a /x where
-// each character goes, and tags are added on at the end
+// a character's tags are written on the /c line under its /co, a template is the prompt's base with a /x where each
+// character goes, and tags are added on at the end
 export type OverlayKind = 'character' | 'template' | 'tags';
 
 export type Overlay = {
@@ -130,7 +135,6 @@ export function overlayTags(overlay: Overlay) {
 }
 
 const CHARACTER_LINE = new RegExp(`^\\s*${CHARACTER}(?=[\\s,]|$)`);
-const UNDESIRED_TOKEN = new RegExp(`(?<=^|[\\s,])${UNDESIRED}(?=[\\s,]|$)`);
 
 // a /co line's /c line with the tags typed for it, if it has one, and where its /x and /u lines end
 function characterLines(lines: readonly string[], header: number) {
@@ -140,11 +144,22 @@ function characterLines(lines: readonly string[], header: number) {
   return { typedLine, typed: typedLine === null ? '' : lines[typedLine].replace(CHARACTER_LINE, '').trim(), partsEnd: (typedLine ?? header) + 1, end };
 }
 
-// the tags a character overlay shows in the prompt without them being written out
-export const characterGhost = (name: string) => {
-  const overlay = characterNamed(name);
-  return overlay ? fromStored(overlay.text) : null;
-};
+// prompts from before a character's tags were written out have only the extra ones typed on its /c line. a /c line
+// with none of the saved tags gets them put in front
+export function withSavedCharacterTags(text: string) {
+  const lines = text.split('\n');
+  for (const header of characterHeaders(text).toReversed()) {
+    const overlay = characterNamed(header.name);
+    if (!overlay) continue;
+    const saved = fromStored(overlay.text);
+    const { typedLine, typed } = characterLines(lines, header.line);
+    if (tagKeys(typed).some((key) => tagKeys(saved).includes(key))) continue;
+    const merged = characterTags(`${CHARACTER} ${saved}\n${CHARACTER} ${typed}`);
+    if (typedLine === null) lines.splice(header.line + 1, 0, `${CHARACTER} ${merged}`);
+    else lines[typedLine] = `${lines[typedLine].match(/^\s*/)![0]}${CHARACTER} ${merged}`;
+  }
+  return lines.join('\n');
+}
 
 // the count tags the prompt's characters add up to, shown in front of it and sent with it. none when one is written
 // in the prompt. an empty /x sends nothing, so it isn't a character
@@ -158,18 +173,16 @@ export function characterCount(text: string, blocks: readonly Block[] = parsePro
   );
 }
 
-// the prompt as it's sent: each /co line and the /c line after it become one /c line with the character's gender word,
-// saved tags and the ones typed for it, and the count tags go in front
+// the prompt as it's sent: each /co line and the /c line after it become one /c line with the character's gender word
+// in front of its tags, and the count tags go in front
 export function expandOverlays(text: string) {
   const count = characterCount(text);
   const lines = text.split('\n');
   for (const header of characterHeaders(text).toReversed()) {
     const overlay = characterNamed(header.name);
     const { typedLine, typed } = characterLines(lines, header.line);
-    const [saved = '', savedUndesired = ''] = overlay ? fromStored(overlay.text).split(UNDESIRED_TOKEN) : [];
     const word = overlay?.gender ? GENDER_WORD[overlay.gender] : '';
-    const expanded = [`${CHARACTER} ${joinTags(word, saved, typed)}`.trimEnd(), ...(savedUndesired.trim() ? [`${UNDESIRED} ${savedUndesired.trim()}`] : [])];
-    lines.splice(header.line, (typedLine ?? header.line) - header.line + 1, ...expanded);
+    lines.splice(header.line, (typedLine ?? header.line) - header.line + 1, `${CHARACTER} ${joinTags(word, typed)}`.trimEnd());
   }
   const expanded = lines.join('\n');
   return count ? withCountTags(expanded, count) : expanded;
@@ -180,11 +193,14 @@ const hasTags = (line: string) => tagKeys(line).length > 0;
 const inTemplate = (text: string, offset: number) =>
   overlaySpans(text).some((span) => span.marker === TEMPLATE && span.start <= offset && offset < span.end);
 
+const savedCharacterText = (name: string) => fromStored(characterNamed(name)?.text ?? '');
+
 // a character goes above the first /x with no character, so that /x becomes its extras, or at the end with a /x of its
-// own. the count tags written in the prompt go, the count is worked out from the characters
-function withCharacter(text: string, name: string, typed = '') {
+// own. its /c line has its saved tags unless it's moving with what was on it. the count tags written in the prompt go,
+// the count is worked out from the characters
+function withCharacter(text: string, name: string, tags = savedCharacterText(name)) {
   const counted = withCountTags(text, '');
-  const own = [`${CHARACTER_OVERLAY} ${name}`, [CHARACTER, typed].filter(Boolean).join(' ')];
+  const own = [`${CHARACTER_OVERLAY} ${name}`, [CHARACTER, tags].filter(Boolean).join(' ')];
   const slot = parsePrompt(counted).blocks.find((block) => block.freeSlot);
   if (!slot) return [withoutBlankEnd(counted), [...own, `${EXTRAS} `].join('\n')].filter((part) => part.trim()).join('\n\n');
   const lines = counted.split('\n');
@@ -263,8 +279,7 @@ export type PreparedOverlayItem = {
   readonly displayText: string;
   readonly tagCount: number;
   readonly on: boolean;
-  // the tags its copy in the prompt has gained and lost, which Update saves. a character's are the ones typed on its
-  // /c line
+  // the tags its copy in the prompt has gained and lost, which Update saves. a character's copy is its /c line
   readonly changes: { readonly added: number; readonly removed: number } | null;
 };
 
@@ -286,8 +301,8 @@ export function prepareOverlayItems(text: string, spans: readonly OverlaySpan[])
 
     let changes: PreparedOverlayItem['changes'] = null;
     if (overlay.kind === 'character' && header) {
-      const { typed } = characterLines(lines, header.line);
-      changes = { added: tagKeys(typed).filter((key) => !saved.includes(key) && !isGenderWord(key)).length, removed: 0 };
+      const current = tagKeys(characterLines(lines, header.line).typed).filter((key) => !isGenderWord(key));
+      changes = { added: current.filter((key) => !saved.includes(key)).length, removed: saved.filter((key) => !current.includes(key)).length };
     } else if (span) {
       const body = spanBody(text, span);
       const template = overlay.kind === 'template';
@@ -302,17 +317,12 @@ export function prepareOverlayItems(text: string, spans: readonly OverlaySpan[])
   });
 }
 
-// saves what the overlay's copy in the prompt has gained and lost. a character's tags typed on its /c line move into
-// it, so they aren't there twice
+// saves what the overlay's copy in the prompt has gained and lost. a character's copy is its /c line
 export function updateOverlay(text: string, overlay: Overlay) {
   if (overlay.kind === 'character') {
     const header = characterHeaders(text).find((each) => each.name === overlay.name);
-    const lines = text.split('\n');
-    const { typedLine, typed } = header ? characterLines(lines, header.line) : { typedLine: null, typed: '' };
-    if (typedLine === null) return text;
-    setOverlayText(overlay, toStored(characterTags(`${CHARACTER} ${fromStored(overlay.text)}\n${CHARACTER} ${typed}`)));
-    lines[typedLine] = lines[typedLine].match(/^\s*/)![0] + CHARACTER;
-    return lines.join('\n');
+    if (header) setOverlayText(overlay, toStored(characterTags(`${CHARACTER} ${characterLines(text.split('\n'), header.line).typed}`)));
+    return text;
   }
   const span = overlaySpans(text).find((each) => each.name === overlay.name);
   if (span) {
@@ -331,7 +341,8 @@ export function withBlockAsCharacter(text: string, block: Block, name: string) {
     .filter((token) => token.name === null)
     .map((token) => ` ${token.marker}`)
     .join('');
-  lines.splice(block.startLine, block.endLine - block.startLine + 1, `${CHARACTER_OVERLAY} ${name}`, CHARACTER, `${extrasLine(block)}${closing}`);
+  const own = [CHARACTER, savedCharacterText(name)].filter(Boolean).join(' ');
+  lines.splice(block.startLine, block.endLine - block.startLine + 1, `${CHARACTER_OVERLAY} ${name}`, own, `${extrasLine(block)}${closing}`);
   return lines.join('\n');
 }
 
@@ -365,7 +376,8 @@ export function overlayLinesAt(text: string, caret: number): { readonly insert: 
   const characterName = headerName(line);
   if (characterName !== null) {
     if (!characterNamed(characterName) || CONTINUES_CHARACTER_OVERLAY.test(following ?? '')) return null;
-    const insert = `${CHARACTER}\n${EXTRAS} `;
+    const own = [CHARACTER, savedCharacterText(characterName)].filter(Boolean).join(' ');
+    const insert = `${own}\n${EXTRAS} `;
     return { insert, caret: caret + insert.length };
   }
   const [token, ...rest] = overlayTokens(line);
@@ -445,4 +457,96 @@ export function importOverlays(incoming: readonly Overlay[], skippedIds?: Readon
     });
   }
   return added.length;
+}
+
+// the prompt box's prompt from before a character's tags were written out
+prompt.text = withSavedCharacterTags(prompt.text);
+
+// a character's type is its gender
+export type OverlayType = 'template' | Gender | 'tags';
+
+export const isCharacterType = (type: OverlayType): type is Gender => type !== 'template' && type !== 'tags';
+
+// what the prompt has that can be saved: its characters, the /o and /t lines with names that aren't saved, and the
+// whole prompt. convert rewrites the prompt to use the overlay once it's saved under its final name
+export type OverlaySuggestion = {
+  readonly key: string;
+  readonly name: string;
+  readonly type: OverlayType;
+  readonly tags: string;
+  readonly convert: (text: string, name: string) => string;
+};
+
+// Danbooru's categories say which of the prompt's tags are named characters
+export function overlaySuggestions(source: string, categories: ReadonlyMap<string, TagCategory>): OverlaySuggestion[] {
+  const whole = source.trim();
+  if (!whole) return [];
+  const { blocks, spans } = parsePrompt(source);
+  const isCharacter = (tag: string) => categories.get(tagKey(tag)) === 'character';
+  const savedTexts = new Set(overlayStore.overlays.map((overlay) => overlay.text));
+  const savedNames = new Set(overlayStore.overlays.map((overlay) => overlay.name));
+  const savedCharacters = new Set(overlayStore.overlays.filter((overlay) => overlay.kind === 'character').flatMap(overlayTags));
+  const typed = blocks.filter((block) => block.character && block.characterOverlay === null && !block.freeSlot);
+  const tagsOf = (block: Block) => parseTags(block.positive).map(bareTag);
+  const genderFor = (tags: readonly string[]) => genderOf(tags) ?? baseGender(blocks) ?? 'female';
+  const list: OverlaySuggestion[] = [];
+
+  // a named character's own block, if it has one, is saved with it
+  const names = [...new Set(blocks.filter((block) => block.characterOverlay === null).flatMap(tagsOf).filter(isCharacter))];
+  for (const name of names.filter((each) => !savedCharacters.has(tagKey(each)))) {
+    const own = typed.find((block) => tagsOf(block).some((tag) => tagKey(tag) === tagKey(name)));
+    list.push({
+      key: `name ${name}`,
+      name,
+      type: genderFor(own ? parseTags(own.positive) : []),
+      tags: own ? characterTags(characterBlockText(own)) : name,
+      convert: (text, saved) => (own ? withBlockAsCharacter(text, own, saved) : withNameAsCharacter(text, name, saved)),
+    });
+  }
+
+  typed.forEach((block, index) => {
+    const tags = characterTags(characterBlockText(block));
+    if (!tags || tagsOf(block).some(isCharacter) || savedTexts.has(toStored(tags))) return;
+    const name = `character ${index + 1}`;
+    list.push({ key: `block ${block.startLine}`, name, type: genderFor(parseTags(block.positive)), tags, convert: (text, saved) => withBlockAsCharacter(text, block, saved) });
+  });
+
+  // an unclosed one is closed, so it doesn't run on into what's typed after it
+  for (const span of spans) {
+    const body = spanBody(source, span);
+    if (savedNames.has(span.name) || !body) continue;
+    const template = span.marker === TEMPLATE;
+    list.push({
+      key: `span ${span.start}`,
+      name: span.name,
+      type: template ? 'template' : 'tags',
+      tags: template ? asTemplate(body) : body,
+      convert: (text, saved) => {
+        const closed = span.closed ? text : `${text.slice(0, span.bodyEnd)} ${span.marker}${text.slice(span.bodyEnd)}`;
+        return renameSpans(closed, (name) => (name === span.name ? saved : undefined));
+      },
+    });
+  }
+
+  if (!savedTexts.has(toStored(whole))) {
+    list.push({ key: 'prompt', name: 'Prompt', type: 'tags', tags: whole, convert: (text, saved) => withOverlay('', saved, text) });
+  }
+  const template = asTemplate(whole);
+  if (template && !spans.some((span) => span.marker === TEMPLATE) && !savedTexts.has(toStored(template))) {
+    list.push({ key: 'template', name: 'Template', type: 'template', tags: template, convert: withPromptAsTemplate });
+  }
+  return list;
+}
+
+// a character keeps only its own tags, without a gender word or extras
+export function saveOverlay(name: string, tags: string, type: OverlayType) {
+  return isCharacterType(type)
+    ? addOverlay(name, toStored(characterTags(tags)), 'character', type)
+    : addOverlay(name, toStored(tags.trim()), type);
+}
+
+// saves a suggestion as it is, and the prompt uses the overlay in place of what it came from
+export function saveSuggestion(text: string, suggestion: OverlaySuggestion) {
+  const overlay = saveOverlay(suggestion.name, suggestion.tags, suggestion.type);
+  return suggestion.convert(text, overlay.name);
 }

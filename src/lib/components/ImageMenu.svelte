@@ -6,6 +6,8 @@
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { seeInGallery } from '$lib/state/history.svelte';
   import { usePrompt } from '$lib/state/mainPage.svelte';
+  import { setReference, type ReferenceKind } from '$lib/state/references.svelte';
+  import { toast } from 'svelte-sonner';
   import type { GenerationAction } from './GenerationCard.svelte';
 
   // the menu for an image outside the gallery, which has its prompt looked up only once something is picked
@@ -24,6 +26,19 @@
       { label: 'Text + settings', onclick: () => use('settings') },
       { label: 'Text + settings + seed', onclick: () => use('seed') },
       { label: '🍆 See in gallery', onclick: () => seeInGallery(imageId) },
+      ...referenceActions(relativePath),
+    ];
+  }
+
+  // picking a generated image for the Generate page's Image2Image or Precise Reference, for Anima models
+  export function referenceActions(relativePath: string): GenerationAction[] {
+    const use = (kind: ReferenceKind, label: string) => async () => {
+      await setReference(kind, relativePath);
+      toast.success(`Set as the ${label} image`);
+    };
+    return [
+      { label: '🖼️ Use for Image2Image', onclick: use('base', 'Image2Image') },
+      { label: '👤 Use as Precise Reference', onclick: use('character', 'Precise Reference') },
     ];
   }
 </script>

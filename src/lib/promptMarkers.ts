@@ -15,7 +15,7 @@ export const BLOCK_END = '/';
 export const OVERLAY = '/o';
 // /t Name opens a template's content and a bare /t closes it, the same way
 export const TEMPLATE = '/t';
-// /co Name on a line of its own is a character overlay. its saved tags aren't written out, they go in when it's sent
+// /co Name on a line of its own is a character overlay, with its tags on the /c line under it
 export const CHARACTER_OVERLAY = '/co';
 
 const MARKERS = [DISABLED, CHARACTER, UNDESIRED, EXTRAS] as const;

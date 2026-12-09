@@ -35,7 +35,8 @@ export type ComfySettings = {
   batchSize: number;
 };
 
-export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: string[]; loras: string[] };
+// ipAdapters are the Anima IP-Adapter weights, empty when the server doesn't have its custom nodes
+export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: string[]; loras: string[]; ipAdapters: string[] };
 
 export type ComfyImage = { bytes: Uint8Array; extension: string };
 
@@ -107,6 +108,8 @@ export type AnimaModel = {
   negative: string;
   // the prompt is sent as written, for a model trained on sentences rather than Anima's tag order
   asTyped: boolean;
+  // tags the model was trained with that Danbooru doesn't have, offered as completions while it's picked
+  promptTags: readonly string[];
   guide?: ModelGuide;
 };
 
@@ -118,6 +121,13 @@ const ANIMA_FINETUNES: readonly (Partial<Omit<AnimaModel, 'id' | 'architecture' 
     quality: '',
     negative: 'score_1, score_2, score_3, score_4',
     asTyped: true,
+    promptTags: [
+      ...['@smartphone_photo', '@compact_digital_photo', '@film_photo', '@vhs_screencap', '@dslr_photo'],
+      ...['@available_light', '@direct_flash', '@candid_photo', '@posed_photo', '@mirror_reflection', '@underexposed', '@overexposed'],
+      ...['@sfw', '@nsfw'],
+      ...['@1995', '@2000', '@2005', '@2010', '@2020', '@2025'],
+      ...['score_6', 'score_7', 'score_8', 'score_9'],
+    ],
     guide: {
       tips: [
         'Write camera and look tags, then a plain English description, then an era tag and a score. Avoid tag soup',
@@ -187,7 +197,7 @@ export function normalizeServerAddress(raw: string) {
   return /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 }
 
-const FAMILY_DEFAULTS = { sampler: 'er_sde', scheduler: 'simple', asTyped: false } as const;
+const FAMILY_DEFAULTS = { sampler: 'er_sde', scheduler: 'simple', asTyped: false, promptTags: [] } as const;
 
 // any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise. a known
 // finetune's own defaults go over Base's
@@ -427,8 +437,13 @@ export function findNodes(workflow: ComfyWorkflow): WorkflowNodes {
     return id;
   };
 
-  const latent = linkedNode(workflow, sampler, 'latent_image');
-  if (!['width', 'height', 'batch_size'].every((input) => typeof workflow[latent].inputs[input] === 'number')) {
+  const hasSize = (id: string) => ['width', 'height', 'batch_size'].every((input) => typeof workflow[id].inputs[input] === 'number');
+  // a sampler starting from an image still has the size and batch on the empty latent it would otherwise start from
+  const linkedLatent = linkedNode(workflow, sampler, 'latent_image');
+  const latent = hasSize(linkedLatent)
+    ? linkedLatent
+    : Object.keys(workflow).find((id) => workflow[id].class_type === 'EmptyLatentImage' && hasSize(id));
+  if (!latent) {
     throw new ComfyError('The KSampler latent_image input needs to come from an Empty Latent Image node');
   }
 
@@ -651,6 +666,10 @@ const STAGES: Record<string, string> = {
   CLIPTextEncode: 'Encoding prompt',
   EmptyLatentImage: 'Preparing',
   LoraLoaderModelOnly: 'Loading LoRA',
+  LoadImage: 'Loading image',
+  VAEEncode: 'Encoding image',
+  AnimaIPAdapterLoader: 'Loading IP-Adapter',
+  AnimaIPAdapterApply: 'Reading reference',
   KSampler: 'Sampling',
   VAEDecode: 'Decoding',
   SaveImageWebsocket: 'Saving',
@@ -829,17 +848,82 @@ function comboOptions(info: ObjectInfo, nodeClass: string, input: string): strin
 
 export async function getComfyOptions(address: string, workflow: ComfyWorkflow, nodes: WorkflowNodes): Promise<ComfyOptions> {
   const loaderClass = workflow[nodes.loader].class_type;
-  const [samplerInfo, loaderInfo, loraInfo] = await Promise.all([
+  const [samplerInfo, loaderInfo, loraInfo, ipAdapterInfo] = await Promise.all([
     getJson<ObjectInfo>(address, 'object_info/KSampler'),
     getJson<ObjectInfo>(address, `object_info/${encodeURIComponent(loaderClass)}`),
     getJson<ObjectInfo>(address, 'object_info/LoraLoaderModelOnly'),
+    // ComfyUI answers {} for a node it doesn't have
+    getJson<ObjectInfo>(address, `object_info/${IP_ADAPTER_LOADER}`),
   ]);
   return {
     models: comboOptions(loaderInfo, loaderClass, nodes.modelInput),
     samplers: comboOptions(samplerInfo, 'KSampler', 'sampler_name'),
     schedulers: comboOptions(samplerInfo, 'KSampler', 'scheduler'),
     loras: comboOptions(loraInfo, 'LoraLoaderModelOnly', 'lora_name'),
+    ipAdapters: ipAdapterInfo[IP_ADAPTER_LOADER] ? comboOptions(ipAdapterInfo, IP_ADAPTER_LOADER, 'ip_adapter_name') : [],
   };
+}
+
+// puts an image in ComfyUI's input folder, replacing one of the same name, and returns the name a LoadImage node reads
+export async function uploadComfyImage(address: string, name: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const form = new FormData();
+  form.append('image', new Blob([bytes]), name);
+  form.append('overwrite', 'true');
+  const response = await comfyFetch(address, 'upload/image', { method: 'POST', body: form });
+  if (!response.ok) throw new ComfyError(`ComfyUI didn't take the image (error ${response.status})`);
+  const uploaded = await readJson<{ name: string; subfolder?: string }>(response);
+  return uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name;
+}
+
+// image to image: the sampler starts from the image, scaled and cropped to the latent's size, instead of from noise.
+// denoise is how much of it gets redrawn
+export function withBaseImage(workflow: ComfyWorkflow, nodes: WorkflowNodes, image: string, denoise: number): ComfyWorkflow {
+  const withImage = structuredClone(workflow);
+  const latent = withImage[nodes.latent].inputs;
+  const vae = Object.values(withImage).find((node) => node.class_type === 'VAEDecode')?.inputs.vae;
+  if (!vae) throw new ComfyError('The workflow needs a VAE Decode node to start from an image');
+  withImage.baseImage = { class_type: 'LoadImage', inputs: { image } };
+  withImage.baseImageScaled = {
+    class_type: 'ImageScale',
+    inputs: { image: ['baseImage', 0], upscale_method: 'lanczos', width: latent.width, height: latent.height, crop: 'center' },
+  };
+  withImage.baseLatent = { class_type: 'VAEEncode', inputs: { pixels: ['baseImageScaled', 0], vae } };
+  withImage.baseLatentBatch = { class_type: 'RepeatLatentBatch', inputs: { samples: ['baseLatent', 0], amount: latent.batch_size } };
+  Object.assign(withImage[nodes.sampler].inputs, { latent_image: ['baseLatentBatch', 0], denoise });
+  return withImage;
+}
+
+// the Anima IP-Adapter custom nodes (LuciferTC9527/ComfyUI-Anima_IP-Adapter), which keep a character from a reference
+// image. the weights go in models/ipadapter, and the SigLIP2 image encoder it needs downloads itself the first time
+const IP_ADAPTER_LOADER = 'AnimaIPAdapterLoader';
+
+// the reference goes right before the sampler, after any LoRAs
+export function withReferenceImage(
+  workflow: ComfyWorkflow,
+  nodes: WorkflowNodes,
+  reference: { image: string; ipAdapter: string; strength: number },
+): ComfyWorkflow {
+  const withReference = structuredClone(workflow);
+  withReference.referenceAdapter = { class_type: IP_ADAPTER_LOADER, inputs: { ip_adapter_name: reference.ipAdapter, auto_download: true } };
+  withReference.referenceImage = { class_type: 'LoadImage', inputs: { image: reference.image } };
+  // the rest are the node's defaults
+  withReference.referenceApply = {
+    class_type: 'AnimaIPAdapterApply',
+    inputs: {
+      model: withReference[nodes.sampler].inputs.model,
+      ip_adapter: ['referenceAdapter', 0],
+      ref_image: ['referenceImage', 0],
+      strength: reference.strength,
+      ref_image_size: 512,
+      siglip_layer: -1,
+      ip_cfg_scale: 4,
+      ip_cfg_separate: false,
+      gray_null: false,
+      use_lora: true,
+    },
+  };
+  withReference[nodes.sampler].inputs.model = ['referenceApply', 0];
+  return withReference;
 }
 
 // prompts name LoRAs without the extension, like A1111

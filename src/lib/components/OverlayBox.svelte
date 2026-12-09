@@ -9,13 +9,17 @@
   import PromptEditor from './PromptEditor.svelte';
   import { openCreateOverlay } from './CreateOverlay.svelte';
   import { characterTags, parsePrompt } from '$lib/prompt';
-  import { renameSpans } from '$lib/overlayText';
+  import { bareTag, renameSpans } from '$lib/overlayText';
+  import { parseTags } from '$lib/tags';
+  import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import {
     fromStored,
     overlayStore,
+    overlaySuggestions,
     pickTemplate,
     prepareOverlayItems,
     removeOverlay,
+    saveSuggestion,
     setOverlayText,
     toggleCharacter,
     toggleTags,
@@ -28,6 +32,21 @@
   import { settings } from '$lib/state/settings.svelte';
 
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
+
+  // Danbooru's categories for the prompt's tags, which say who is a named character
+  let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
+  const promptTags = $derived(parsePrompt(text).blocks.flatMap((block) => parseTags(block.positive)).map(bareTag));
+  $effect(() => {
+    const tags = promptTags;
+    let current = true;
+    // a moment after typing stops
+    const timer = setTimeout(() => tagCategories(tags).then((found) => current && (categories = found)), 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  });
+  const suggestions = $derived(overlaySuggestions(text, categories));
 
   // the bar under the list sets how far it grows. it stops at the overlays there are, so it never leaves a gap
   const MIN_LIST_HEIGHT = 48;
@@ -195,10 +214,15 @@
 {/snippet}
 
 <div class="flex flex-col gap-1">
-  <div class="flex">
+  <div class="flex flex-wrap gap-1">
     <Button variant="outline" size="xs" title="Save tags as a character, template or tags overlay" onclick={() => openCreateOverlay()}>
       ➕ Add overlay
     </Button>
+    {#each suggestions as suggestion (suggestion.key)}
+      <Button variant="outline" size="xs" title="Save as an overlay and use it in the prompt" onclick={() => onedit(saveSuggestion(text, suggestion))}>
+        💾 {suggestion.name}
+      </Button>
+    {/each}
   </div>
   {#if overlayStore.overlays.length}
     <!-- the viewport fills its root, so the height limit goes on the viewport -->

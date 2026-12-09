@@ -1,4 +1,4 @@
-import { BaseDirectory, mkdir, writeFile } from '@tauri-apps/plugin-fs';
+import { BaseDirectory, mkdir, readFile, writeFile } from '@tauri-apps/plugin-fs';
 import { toast } from 'svelte-sonner';
 import { buildRequest, generateImages, MEDIUM_PARAMS, MODELS, MODES, resolveModel, SAMPLERS, type GenerateRequest } from '$lib/napi';
 import {
@@ -7,6 +7,7 @@ import {
   ANIMA_WORKFLOW,
   applySettings,
   comfyModel,
+  ComfyError,
   ComfyUnreachableError,
   fileBaseName,
   findNodes,
@@ -15,6 +16,9 @@ import {
   matchLora,
   modelFile,
   serverLabel,
+  uploadComfyImage,
+  withBaseImage,
+  withReferenceImage,
   workflowModel,
   type ComfyListeners,
   type ComfyOptions,
@@ -37,6 +41,7 @@ import {
 } from '$lib/state/generate.svelte';
 import { settings } from '$lib/state/settings.svelte';
 import { expandOverlays } from '$lib/state/overlays.svelte';
+import type { ImageReference, ReferenceImages } from '$lib/state/references.svelte';
 import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
 const WORKFLOWS = {
@@ -135,6 +140,10 @@ export type GenerationOptions = {
   readonly groupId?: number | null | Promise<number | null>;
   // a saved request sent again as it is, in place of one built from the setup
   readonly record?: GenerationRecord;
+  // the Generate page's images to start from or keep a character from, on ComfyUI
+  readonly references?: ReferenceImages;
+  // the names ComfyUI has those images under once they're uploaded
+  readonly uploadedReferences?: { readonly base?: string; readonly character?: string; readonly ipAdapter?: string };
 };
 
 // a saved request with another seed, for making more of the same image. it makes one image
@@ -145,6 +154,8 @@ export function withSeed(record: GenerationRecord, seed: number): GenerationReco
     const nodes = findNodes(copy.workflow);
     copy.workflow[nodes.sampler].inputs.seed = seed;
     copy.workflow[nodes.latent].inputs.batch_size = 1;
+    // one starting from an image repeats it to make the batch
+    for (const node of Object.values(copy.workflow)) if (node.class_type === 'RepeatLatentBatch') node.inputs.amount = 1;
   } else {
     copy.parameters.seed = seed;
     copy.parameters.n_samples = 1;
@@ -219,6 +230,8 @@ export function buildGeneration({
   samples = generationSettings.samples,
   setup = setupFor(generationSettings.model),
   categories,
+  references,
+  uploadedReferences = {},
 }: GenerationOptions = {}): GenerationRecord {
   const { model: baseModel, effort, mode, params, loras } = setup;
   const promptText = expandOverlays(typedText);
@@ -243,13 +256,14 @@ export function buildGeneration({
       size,
       batchSize: samples,
     };
-    const workflow = addLoras(applySettings(baseWorkflow, nodes, comfySettings, text), nodes, loras);
-    return {
-      backend: 'comfyui',
-      prompt: text.positive,
-      negative: text.negative,
-      workflow: params.easyCache.enabled ? addEasyCache(workflow, nodes, params.easyCache) : workflow,
-    };
+    let workflow = addLoras(applySettings(baseWorkflow, nodes, comfySettings, text), nodes, loras);
+    const { base: baseImage, character: characterImage, ipAdapter } = uploadedReferences;
+    if (references?.character && characterImage && ipAdapter) {
+      workflow = withReferenceImage(workflow, nodes, { image: characterImage, ipAdapter, strength: references.character.strength });
+    }
+    if (params.easyCache.enabled) workflow = addEasyCache(workflow, nodes, params.easyCache);
+    if (references?.base && baseImage) workflow = withBaseImage(workflow, nodes, baseImage, references.base.strength);
+    return { backend: 'comfyui', prompt: text.positive, negative: text.negative, workflow };
   }
 
   const built = buildPrompt(novelAiArtists(promptText));
@@ -400,6 +414,40 @@ function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server
   return copy;
 }
 
+type ReferenceFile = { name: string; bytes: Uint8Array<ArrayBuffer> };
+
+// the picked images' files, read once for however many servers get tried
+async function readReferences(references: ReferenceImages) {
+  const read = async (reference: ImageReference | null, label: string): Promise<ReferenceFile | null> => {
+    if (!reference) return null;
+    try {
+      // named after its own file, so a newly picked image never reuses an old upload
+      return { name: `reference-${fileBaseName(reference.path)}`, bytes: await readFile(reference.path, { baseDir: BaseDirectory.AppData }) };
+    } catch {
+      throw new Error(`The ${label} image is gone, pick it again`);
+    }
+  };
+  return { base: await read(references.base, 'Image2Image'), character: await read(references.character, 'Precise Reference') };
+}
+
+// the images go up to the server each run, since another server or a restart may not have them
+async function uploadReferences(
+  server: string,
+  references: { base: ReferenceFile | null; character: ReferenceFile | null } | null,
+  ipAdapters: readonly string[],
+): Promise<GenerationOptions['uploadedReferences']> {
+  if (!references) return {};
+  const upload = (file: ReferenceFile | null) => (file ? uploadComfyImage(server, file.name, file.bytes) : undefined);
+  if (references.character && !ipAdapters.length) {
+    throw new ComfyError(`Precise Reference needs the Anima IP-Adapter nodes and weights on ${serverLabel(server)}`);
+  }
+  return {
+    base: await upload(references.base),
+    character: await upload(references.character),
+    ipAdapter: ipAdapters.find((file) => /anima/i.test(file)) ?? ipAdapters[0],
+  };
+}
+
 // progress comes from both backends, previews only when the caller asks for them, which turns NovelAI streaming on
 export type GenerationListeners = ComfyListeners;
 
@@ -429,6 +477,9 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
 
   if (isComfy) {
     const tried = new Set<string>();
+    // a server that stopped answering hands the job to the next one
+    const movesOn = (error: unknown) => error instanceof ComfyUnreachableError && !listeners.signal?.aborted;
+    const references = !options.record && options.references ? await readReferences(options.references) : null;
     for (;;) {
       const server = await ensureComfyServer(tried);
       if (!server) throw new ComfyUnreachableError('No reachable ComfyUI server');
@@ -438,6 +489,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
         samplers: [...comfyOptions.samplers],
         schedulers: [...comfyOptions.schedulers],
         loras: [...comfyOptions.loras],
+        ipAdapters: [...comfyOptions.ipAdapters],
       };
 
       let candidateRecord: ComfyRecord;
@@ -447,7 +499,16 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
         // through JSON, since a setup held in $state is a proxy that structuredClone refuses
         const serverSetup: typeof setup = JSON.parse(JSON.stringify(setup));
         reconcileComfySetup(serverSetup, serverOptions, server, { notify: true });
-        candidateRecord = buildGeneration({ ...options, setup: serverSetup, categories }) as ComfyRecord;
+        let uploadedReferences;
+        try {
+          uploadedReferences = await uploadReferences(server, references, serverOptions.ipAdapters);
+        } catch (error) {
+          if (!movesOn(error)) throw error;
+          comfyServerStatus[server] = 'offline';
+          tried.add(server);
+          continue;
+        }
+        candidateRecord = buildGeneration({ ...options, setup: serverSetup, categories, uploadedReferences }) as ComfyRecord;
       }
 
       runningSince = null;
@@ -483,12 +544,10 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
         activeServer = server;
         break;
       } catch (error) {
-        if (error instanceof ComfyUnreachableError && !listeners.signal?.aborted) {
-          comfyServerStatus[server] = 'offline';
-          tried.add(server);
-          continue;
-        }
-        throw error;
+        if (!movesOn(error)) throw error;
+        comfyServerStatus[server] = 'offline';
+        tried.add(server);
+        continue;
       }
     }
   } else {

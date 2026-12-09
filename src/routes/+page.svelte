@@ -6,6 +6,7 @@
   import PromptEditor from '$lib/components/PromptEditor.svelte';
   import OverlayBox from '$lib/components/OverlayBox.svelte';
   import GenerationSettings from '$lib/components/GenerationSettings.svelte';
+  import ReferenceImages from '$lib/components/ReferenceImages.svelte';
   import HistoryPanel from '$lib/components/HistoryPanel.svelte';
   import { fade, slide } from 'svelte/transition';
   import { ANIMATION_MS } from '$lib/theme';
@@ -29,6 +30,7 @@
   import { generationSettings, isTurboModel, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { comfyModel } from '$lib/comfy';
+  import { referenceImages } from '$lib/state/references.svelte';
   import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
@@ -273,7 +275,13 @@
     const size = { ...generationSettings.size };
     const job: Job = {
       id: nextJobId++,
-      options: { promptText: prompt.text, size, samples: generationSettings.samples, setup: setupFor(generationSettings.model) },
+      options: {
+        promptText: prompt.text,
+        size,
+        samples: generationSettings.samples,
+        setup: setupFor(generationSettings.model),
+        references: comfy ? $state.snapshot(referenceImages) : undefined,
+      },
       comfy,
       size,
       controller: new AbortController(),
@@ -441,6 +449,10 @@
       lastSeed={history.items[0]?.images[0]?.seed}
       onreset={resetModelSettings}
     />
+
+    {#if comfy}
+      <ReferenceImages />
+    {/if}
     {#snippet footer()}
       <div class="flex gap-2">
         <!-- while jobs run it shows the oldest one, and pressing it queues another with what's set now -->

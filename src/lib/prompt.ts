@@ -267,6 +267,13 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
 
     // the /o and /t markers aren't sent. the base prompt runs on through them, a character block too, and the tags on
     // either side of one stay apart
+    // a /co with no name yet is still a marker, like a bare /t, so it shows as one while it's being typed
+    if (!isHeader && BARE_CHARACTER_OVERLAY.test(line)) {
+      segments.push({ text: line, kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
+      if (block.character) finishBlock();
+      continue;
+    }
+
     const tokens = isHeader ? [] : overlayTokens(line);
     let read = 0;
     for (const token of tokens) {
@@ -707,6 +714,9 @@ export function characterTags(text: string) {
   const positive = blocks.flatMap((block) => parseTags(ownPositive(block))).filter((tag) => !isGenderWord(tag));
   return partText(formatTags([...positive, ...promptLoras(text).map(loraTag)]), blocks.map(ownUndesired).join(','));
 }
+
+// a /co still waiting for its name
+const BARE_CHARACTER_OVERLAY = new RegExp(`^\\s*${CHARACTER_OVERLAY}\\s*$`);
 
 // a line the base prompt's first paragraph doesn't run on into
 const STARTS_BLOCK = new RegExp(`^\\s*(?:${[OVERLAY, CHARACTER, UNDESIRED, BLOCK_END].join('|')})`);

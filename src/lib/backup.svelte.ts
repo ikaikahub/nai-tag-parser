@@ -2,7 +2,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { favourites, moveFavouritePrompts, type FavouritePrompt } from '$lib/state/favourites.svelte';
 import { generationSettings, prompt, withLoraList } from '$lib/state/generate.svelte';
-import { addChunkOverlays, importOverlays, overlayStore, withNewSyntax, type Overlay } from '$lib/state/overlays.svelte';
+import { addChunkOverlays, importOverlays, overlayStore, withNewSyntax, withSavedCharacterTags, type Overlay } from '$lib/state/overlays.svelte';
 import { settings } from '$lib/state/settings.svelte';
 import { fromOldSyntax } from '$lib/oldPromptSyntax';
 
@@ -54,7 +54,7 @@ export async function importBackup() {
   favourites.prompts.push(...novelAiPrompts);
   const promptCount = await moveFavouritePrompts();
 
-  prompt.text = fromOldSyntax(backup.prompt);
+  prompt.text = withSavedCharacterTags(fromOldSyntax(backup.prompt));
   // a backup from before several LoRAs could be picked has one
   Object.assign(generationSettings, withLoraList(backup.generationSettings));
   if (backup.apiKey) settings.apiKey = backup.apiKey;
