@@ -64,9 +64,9 @@ export function modelDefaults(model: string, loras: readonly LoraChoice[] = []):
                 scale: turbo ? 1 : anima.cfg,
                 seed: null,
                 // the Turbo LoRA's creator finds er_sde too noisy with it and suggests plain euler
-                sampler: turbo ? 'euler' : 'er_sde',
+                sampler: turbo ? 'euler' : anima.sampler,
                 cfg_rescale: 0,
-                scheduler: 'simple',
+                scheduler: anima.scheduler,
                 easyCache: { ...EASY_CACHE_DEFAULTS },
             },
             quality: presets ?? 'standard',

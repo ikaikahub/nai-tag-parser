@@ -70,15 +70,29 @@ export const ANIMA_WORKFLOW: ComfyWorkflow = {
   '45': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
 };
 
+// the model card recommends score tags, except for Aesthetic which was tuned without them
+const SCORED_QUALITY = 'masterpiece, best quality, score_7';
+const SCORED_NEGATIVE = 'worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration';
+
 // defaults from the model card: Turbo is distilled for CFG 1 and 8-12 steps, the others want 30-50 steps at CFG 4-5.
 // each family's id also stands for the newest official file of it that ComfyUI has, so updating keeps its settings
 export const ANIMA_FAMILIES = [
-  { id: 'anima-turbo', label: 'Anima Turbo', steps: 8, cfg: 1, scoreTags: true },
-  { id: 'anima-aesthetic', label: 'Anima Aesthetic', steps: 30, cfg: 4, scoreTags: false },
-  { id: 'anima-base', label: 'Anima Base', steps: 30, cfg: 4, scoreTags: true },
+  { id: 'anima-turbo', label: 'Anima Turbo', steps: 8, cfg: 1, quality: SCORED_QUALITY, negative: SCORED_NEGATIVE },
+  {
+    id: 'anima-aesthetic',
+    label: 'Anima Aesthetic',
+    steps: 30,
+    cfg: 4,
+    quality: 'masterpiece, best quality',
+    negative: 'worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration',
+  },
+  { id: 'anima-base', label: 'Anima Base', steps: 30, cfg: 4, quality: SCORED_QUALITY, negative: SCORED_NEGATIVE },
 ] as const;
 
 type AnimaFamily = (typeof ANIMA_FAMILIES)[number]['id'];
+
+// what a model's ⓘ in the model picker shows, for remembering how to prompt it
+export type ModelGuide = { readonly tips: readonly string[]; readonly settings: readonly string[]; readonly link: string };
 
 export type AnimaModel = {
   id: string;
@@ -87,8 +101,64 @@ export type AnimaModel = {
   label: string;
   steps: number;
   cfg: number;
-  scoreTags: boolean;
+  sampler: string;
+  scheduler: string;
+  quality: string;
+  negative: string;
+  // the prompt is sent as written, for a model trained on sentences rather than Anima's tag order
+  asTyped: boolean;
+  guide?: ModelGuide;
 };
+
+// finetunes of Anima Base, picked out by their file name, with their card's defaults and notes
+const ANIMA_FINETUNES: readonly (Partial<Omit<AnimaModel, 'id' | 'architecture' | 'family' | 'label'>> & { name: RegExp })[] = [
+  {
+    name: /ultrareal/i,
+    // the card has no negative, only that scores can go in it
+    quality: '',
+    negative: 'score_1, score_2, score_3, score_4',
+    asTyped: true,
+    guide: {
+      tips: [
+        'Write camera and look tags, then a plain English description, then an era tag and a score. Avoid tag soup',
+        'Camera: @smartphone_photo, @compact_digital_photo, @film_photo, @vhs_screencap, @dslr_photo',
+        'Look: @available_light, @direct_flash, @candid_photo, @posed_photo, @mirror_reflection, @underexposed, @overexposed',
+        'Always add @sfw or @nsfw',
+        'Era: @1995, @2000, @2005, @2010, @2020, @2025',
+        'score_8 or score_9 for clean detail. score_6 or score_7 with a phone or compact camera for a lo-fi look',
+        "Pouting doesn't work well yet",
+        'The prompt is sent as typed, nothing is reordered',
+      ],
+      settings: [
+        "The card gives no sampling settings, these are Anima Base's: 30 steps, CFG 4, er_sde with simple",
+        'Negative: score_1 to score_4',
+      ],
+      link: 'https://huggingface.co/Danrisi/UltraReal_FineTune_Anima_base1_v3',
+    },
+  },
+  {
+    name: /realcosplay/i,
+    cfg: 4.5,
+    quality: 'masterpiece, best quality, newest, high resolution',
+    negative: 'worst quality, low quality, lowres, signature, text, logo',
+    guide: {
+      tips: [
+        'Danbooru tags and artists like Anima',
+        'For more realism add photo (medium), weighted 0.5 to 3, like 1.5::photo (medium)::',
+        'Use solo focus instead of solo, which pushes it toward 2D',
+        "Don't repeat tags like shirt, red shirt",
+      ],
+      settings: [
+        'CFG 3 to 5, 4.5 for realistic',
+        'Sampler: er_sde, euler SDE, heun or dpmpp_2m_sde',
+        'Scheduler: beta or simple',
+        'Quality: masterpiece, best quality, newest, high resolution',
+        'Negative: worst quality, low quality, lowres, signature, text, logo',
+      ],
+      link: 'https://huggingface.co/Sennke/RealCosplayAnima_All-IN-ONE_FullFinetuned',
+    },
+  },
+];
 
 // every kind of model that runs on ComfyUI, each telling itself apart by its architecture
 export type ComfyModel = AnimaModel;
@@ -117,14 +187,18 @@ export function normalizeServerAddress(raw: string) {
   return /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 }
 
-// any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise
+const FAMILY_DEFAULTS = { sampler: 'er_sde', scheduler: 'simple', asTyped: false } as const;
+
+// any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise. a known
+// finetune's own defaults go over Base's
 export function animaModel(id: string): AnimaModel | undefined {
   const named = ANIMA_FAMILIES.find((family) => family.id === id);
-  if (named) return { ...named, architecture: 'anima', family: named.id };
+  if (named) return { ...named, ...FAMILY_DEFAULTS, architecture: 'anima', family: named.id };
   if (!MODEL_FILE.test(id)) return undefined;
   const [turbo, aesthetic, base] = ANIMA_FAMILIES;
   const family = /turbo/i.test(id) ? turbo : /aesthetic/i.test(id) ? aesthetic : base;
-  return { ...family, id, architecture: 'anima', family: family.id, label: loraName(id) };
+  const { name: _, ...finetune } = ANIMA_FINETUNES.find((each) => each.name.test(fileBaseName(id))) ?? { name: null };
+  return { ...family, ...FAMILY_DEFAULTS, ...finetune, id, architecture: 'anima', family: family.id, label: loraName(id) };
 }
 
 const newestOfficial = (family: string, installed: readonly string[]) =>

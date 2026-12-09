@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { animaLookupTags, buildAnimaPrompt } from '$lib/prompt';
+import { animaLookupTags, buildAnimaPrompt, buildTypedPrompt } from '$lib/prompt';
 import { tagKey } from '$lib/tags';
 import type { TagCategory } from '$lib/tagSuggestions';
 
@@ -182,5 +182,17 @@ describe('undesired', () => {
 
   test('weights in the undesired tags become ComfyUI ones too', () => {
     expect(buildAnimaPrompt('smile /u {blurry}', '', '').negative).toBe('(blurry:1.05)');
+  });
+});
+
+describe('sent as typed', () => {
+  test('lines stay in order and the quality goes last', () => {
+    const text = '@film_photo @sfw A woman dressed as Katara, sitting on a pier\n@2005 score_5';
+    expect(buildTypedPrompt(text, 'score_8', '').positive).toBe(`${text}, score_8`);
+  });
+
+  test('weights, disabled lines and undesired content still work', () => {
+    const built = buildTypedPrompt('{smiling} woman\n//sad\n/u blurry', '', 'lowres');
+    expect(built).toEqual({ positive: '(smiling:1.05) woman', negative: 'lowres, blurry' });
   });
 });

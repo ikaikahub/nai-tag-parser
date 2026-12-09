@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 // the stores live in memory, so nothing touches the app's saved data
 vi.mock('$lib/state/persisted.svelte', () => ({ persisted: async (_file: string, defaults: object) => structuredClone(defaults) }));
-vi.mock('$lib/state/favourites.svelte', () => ({ favourites: { chunks: [] } }));
 
 const {
   addOverlay,

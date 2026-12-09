@@ -8,10 +8,11 @@
 
   let { open = $bindable() }: { open: boolean } = $props();
 
-  // an Anima prompt is ordered by Danbooru's categories, the same lookup a generation does first
+  // an Anima prompt is ordered by Danbooru's categories, the same lookup a generation does first. one sent as typed isn't
   let categories = $state<ReadonlyMap<string, TagCategory> | undefined>();
   $effect(() => {
-    if (!open || !comfyModel(generationSettings.model)) return;
+    const comfy = comfyModel(generationSettings.model);
+    if (!open || !comfy || comfy.asTyped) return;
     const text = prompt.text;
     let current = true;
     tagCategories(animaLookupTags(text)).then((found) => current && (categories = found));

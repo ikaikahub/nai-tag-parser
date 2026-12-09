@@ -23,7 +23,7 @@ import {
 import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup, withDropdownLoras } from '$lib/state/comfy.svelte';
 import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
-import { animaLookupTags, buildAnimaPrompt, buildPrompt } from '$lib/prompt';
+import { animaLookupTags, buildAnimaPrompt, buildPrompt, buildTypedPrompt } from '$lib/prompt';
 import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags } from '$lib/tags';
 import {
@@ -228,7 +228,8 @@ export function buildGeneration({
 
   const comfy = comfyModel(baseModel);
   if (comfy) {
-    const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '', categories);
+    const build = comfy.asTyped ? buildTypedPrompt : buildAnimaPrompt;
+    const text = build(promptText, quality, ucPreset?.tags ?? '', categories);
     const { workflow: baseWorkflow, nodes } = WORKFLOWS[comfy.architecture];
     const comfySettings = {
       model: modelFile(baseModel, comfyOptions) ?? baseModel,
@@ -408,7 +409,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const setup = options.setup ?? setupFor(generationSettings.model);
   const isComfy = options.record ? isComfyRecord(options.record) : !!comfyModel(setup.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
-  const categories = !options.record && isComfy ? await tagCategories(animaLookupTags(promptText)) : undefined;
+  const reordered = !options.record && isComfy && !comfyModel(setup.model)?.asTyped;
+  const categories = reordered ? await tagCategories(animaLookupTags(promptText)) : undefined;
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 

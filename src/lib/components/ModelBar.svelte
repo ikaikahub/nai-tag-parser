@@ -7,7 +7,9 @@
   import Dialog from './Dialog.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import { cn } from '$lib/utils.js';
-  import { animaChoices, comfyModel, fileBaseName, loraName } from '$lib/comfy';
+  import { openUrl } from '@tauri-apps/plugin-opener';
+  import InfoIcon from '@lucide/svelte/icons/info';
+  import { animaChoices, comfyModel, fileBaseName, loraName, type ModelGuide } from '$lib/comfy';
   import { MODELS, MODES } from '$lib/napi';
   import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import { loraAliases, loraStrengths, type LoraChoice } from '$lib/state/generate.svelte';
@@ -39,9 +41,31 @@
     if (picked && !choices.some((choice) => choice.value === model)) choices.unshift({ value: model, label: picked.label });
     return [
       ...MODELS.map((m) => ({ value: m.id as string, label: m.label as string })),
-      ...choices.map((choice) => ({ value: choice.value, label: `${choice.label} (ComfyUI)` })),
+      ...choices.map((choice) => {
+        const guide = comfyModel(choice.value)?.guide;
+        return {
+          value: choice.value,
+          label: `${choice.label} (ComfyUI)`,
+          oninfo: guide && (() => showGuide(choice.label, guide)),
+        };
+      }),
     ];
   });
+
+  // the picked model's notes, for the ⓘ next to the picker
+  const pickedGuide = $derived.by(() => {
+    const picked = comfyModel(model);
+    return picked?.guide ? { label: picked.label, guide: picked.guide } : null;
+  });
+
+  // the notes of the model whose ⓘ was pressed, kept while the dialog fades out
+  let guideShown = $state<{ label: string; guide: ModelGuide } | null>(null);
+  let guideOpen = $state(false);
+
+  function showGuide(label: string, guide: ModelGuide) {
+    guideShown = { label, guide };
+    guideOpen = true;
+  }
 
   const loraAlias = (file: string): string | undefined => loraAliases[fileBaseName(file)] || undefined;
   const loraLabel = (file: string) => loraAlias(file) ?? loraName(fileBaseName(file));
@@ -172,6 +196,12 @@
 
 <div class="flex items-center gap-1">
   <SelectMenu value={model} options={modelOptions} class="flex-1" onchange={onmodelchange} onopen={refreshComfyOptions} />
+  {#if pickedGuide}
+    {@const guide = pickedGuide}
+    <Button variant="outline" size="icon-sm" title="About {guide.label}" onclick={() => showGuide(guide.label, guide.guide)}>
+      <InfoIcon class="size-4" />
+    </Button>
+  {/if}
   {#if comfy}
     <Popover.Root bind:open={() => loraPopoverOpen, setLorasOpen}>
       <Popover.Trigger
@@ -204,6 +234,22 @@
     </Button>
   {/if}
 </div>
+
+<Dialog bind:open={guideOpen} title="ⓘ {guideShown?.label ?? 'Model'}" focusesField={false}>
+  {#if guideShown}
+    <div class="flex max-h-[60dvh] flex-col gap-2 overflow-y-auto text-sm">
+      <span class="font-medium">Prompting</span>
+      <ul class="list-disc pl-5 opacity-80">
+        {#each guideShown.guide.tips as tip (tip)}<li>{tip}</li>{/each}
+      </ul>
+      <span class="font-medium">Settings</span>
+      <ul class="list-disc pl-5 opacity-80">
+        {#each guideShown.guide.settings as setting (setting)}<li>{setting}</li>{/each}
+      </ul>
+    </div>
+    <Button variant="outline" onclick={() => openUrl(guideShown!.guide.link)}>🔗 Model card</Button>
+  {/if}
+</Dialog>
 
 <Dialog bind:open={aliasOpen} title="✏️ Alias for {aliasFile ? loraName(fileBaseName(aliasFile)) : 'LoRA'}">
   <form class="flex flex-col gap-3" onsubmit={saveAlias}>

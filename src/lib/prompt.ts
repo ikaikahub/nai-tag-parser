@@ -637,6 +637,20 @@ export function buildAnimaPrompt(text: string, quality: string, ucPresetTags: st
   return { positive, negative };
 }
 
+// for a model trained on sentences, the prompt goes as written with each block in its place and the quality tags last.
+// only the weights, disabled lines, LoRA tags and undesired content are worked out like for Anima
+export function buildTypedPrompt(text: string, quality: string, ucPresetTags: string) {
+  const { blocks } = parsePrompt(text);
+  const built = buildPromptFromBlocks(blocks);
+  const typed = blocks
+    .map((block) => block.positive.trim())
+    .filter(Boolean)
+    .join('\n\n');
+  const positive = toAnimaText([typed, quality].filter(Boolean).join(', '));
+  const negative = toAnimaText(joinTags(ucPresetTags, built.undesired, ...built.characters.map((character) => character.undesired)));
+  return { positive, negative };
+}
+
 export type Gender = 'female' | 'male' | 'other';
 
 // the word a character block starts with

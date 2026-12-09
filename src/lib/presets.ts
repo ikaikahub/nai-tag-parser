@@ -3,12 +3,7 @@ import { settings } from '$lib/state/settings.svelte';
 
 const NOVELAI_QUALITY_TAGS = 'very aesthetic, amazing quality, no text';
 
-// Anima's model card recommends score tags, except for Aesthetic which was tuned without them
-export function qualityTags(model: string) {
-    const comfy = comfyModel(model);
-    if (!comfy) return NOVELAI_QUALITY_TAGS;
-    return comfy.scoreTags ? 'masterpiece, best quality, score_7' : 'masterpiece, best quality';
-}
+export const qualityTags = (model: string) => comfyModel(model)?.quality ?? NOVELAI_QUALITY_TAGS;
 
 export type UcPreset = { id: string; label: string; tags: string };
 
@@ -63,24 +58,6 @@ const V45_CURATED: UcPreset[] = [
     { id: 'none', label: 'None', tags: '' },
 ];
 
-const ANIMA: UcPreset[] = [
-    {
-        id: 'recommended',
-        label: 'Recommended',
-        tags: 'worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration',
-    },
-    { id: 'none', label: 'None', tags: '' },
-];
-
-const ANIMA_AESTHETIC: UcPreset[] = [
-    {
-        id: 'recommended',
-        label: 'Recommended',
-        tags: 'worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration',
-    },
-    { id: 'none', label: 'None', tags: '' },
-];
-
 export const UC_PRESETS: Record<string, UcPreset[]> = {
     'nai-diffusion-5-full': V5,
     'nai-diffusion-5-curated': V5,
@@ -92,15 +69,20 @@ export const UC_PRESETS: Record<string, UcPreset[]> = {
 const customPresets = (model: string, kind: 'quality' | 'uc'): UcPreset[] =>
     settings.customPresets[comfyModel(model) ? 'comfyui' : 'novelai'][kind].map((tags) => ({ id: `custom:${tags}`, label: tags, tags }));
 
-export const qualityPresets = (model: string): UcPreset[] => [
-    { id: 'standard', label: 'Standard', tags: qualityTags(model) },
-    { id: 'none', label: 'None', tags: '' },
-    ...customPresets(model, 'quality'),
-];
+// a model whose card has no quality tags has no Standard, so a setup that had it picked falls back to None
+export const qualityPresets = (model: string): UcPreset[] => {
+    const tags = qualityTags(model);
+    return [...(tags ? [{ id: 'standard', label: 'Standard', tags }] : []), { id: 'none', label: 'None', tags: '' }, ...customPresets(model, 'quality')];
+};
 
 export const ucPresets = (model: string): UcPreset[] => {
     const comfy = comfyModel(model);
-    const builtIn = comfy ? (comfy.family === 'anima-aesthetic' ? ANIMA_AESTHETIC : ANIMA) : (UC_PRESETS[model] ?? []);
+    const builtIn = comfy
+        ? [
+              { id: 'recommended', label: 'Recommended', tags: comfy.negative },
+              { id: 'none', label: 'None', tags: '' },
+          ]
+        : (UC_PRESETS[model] ?? []);
     return [...builtIn, ...customPresets(model, 'uc')];
 };
 
