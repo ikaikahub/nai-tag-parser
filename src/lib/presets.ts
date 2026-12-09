@@ -1,13 +1,13 @@
-import { animaModel } from '$lib/comfy';
+import { comfyModel } from '$lib/comfy';
 import { settings } from '$lib/state/settings.svelte';
 
 const NOVELAI_QUALITY_TAGS = 'very aesthetic, amazing quality, no text';
 
 // Anima's model card recommends score tags, except for Aesthetic which was tuned without them
 export function qualityTags(model: string) {
-    const anima = animaModel(model);
-    if (!anima) return NOVELAI_QUALITY_TAGS;
-    return anima.scoreTags ? 'masterpiece, best quality, score_7' : 'masterpiece, best quality';
+    const comfy = comfyModel(model);
+    if (!comfy) return NOVELAI_QUALITY_TAGS;
+    return comfy.scoreTags ? 'masterpiece, best quality, score_7' : 'masterpiece, best quality';
 }
 
 export type UcPreset = { id: string; label: string; tags: string };
@@ -90,7 +90,7 @@ export const UC_PRESETS: Record<string, UcPreset[]> = {
 
 // a custom preset's id is its tags, so it stays picked as long as the same text is in the list
 const customPresets = (model: string, kind: 'quality' | 'uc'): UcPreset[] =>
-    settings.customPresets[animaModel(model) ? 'comfyui' : 'novelai'][kind].map((tags) => ({ id: `custom:${tags}`, label: tags, tags }));
+    settings.customPresets[comfyModel(model) ? 'comfyui' : 'novelai'][kind].map((tags) => ({ id: `custom:${tags}`, label: tags, tags }));
 
 export const qualityPresets = (model: string): UcPreset[] => [
     { id: 'standard', label: 'Standard', tags: qualityTags(model) },
@@ -99,8 +99,8 @@ export const qualityPresets = (model: string): UcPreset[] => [
 ];
 
 export const ucPresets = (model: string): UcPreset[] => {
-    const anima = animaModel(model);
-    const builtIn = anima ? (anima.family === 'anima-aesthetic' ? ANIMA_AESTHETIC : ANIMA) : (UC_PRESETS[model] ?? []);
+    const comfy = comfyModel(model);
+    const builtIn = comfy ? (comfy.family === 'anima-aesthetic' ? ANIMA_AESTHETIC : ANIMA) : (UC_PRESETS[model] ?? []);
     return [...builtIn, ...customPresets(model, 'uc')];
 };
 

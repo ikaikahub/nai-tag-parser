@@ -28,7 +28,7 @@
   import { maxSamples, type Resolution } from '$lib/presets';
   import { generationSettings, isTurboModel, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { comfyModel } from '$lib/comfy';
   import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
@@ -51,7 +51,7 @@
   );
 
   // Anima models run on the user's own ComfyUI server, so there's no key or Anlas involved
-  const comfy = $derived(!!animaModel(generationSettings.model));
+  const comfy = $derived(!!comfyModel(generationSettings.model));
   const canGenerate = $derived(comfy ? comfyAddresses().length > 0 : cost !== null && !!settings.apiKey);
 
   $effect(() => {
@@ -437,7 +437,7 @@
     <GenerationSettings
       bind:params={generationSettings.params}
       {medium}
-      {comfy}
+      model={generationSettings.model}
       lastSeed={history.items[0]?.images[0]?.seed}
       onreset={resetModelSettings}
     />

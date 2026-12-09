@@ -80,7 +80,21 @@ export const ANIMA_FAMILIES = [
 
 type AnimaFamily = (typeof ANIMA_FAMILIES)[number]['id'];
 
-export type AnimaModel = { id: string; family: AnimaFamily; label: string; steps: number; cfg: number; scoreTags: boolean };
+export type AnimaModel = {
+  id: string;
+  architecture: 'anima';
+  family: AnimaFamily;
+  label: string;
+  steps: number;
+  cfg: number;
+  scoreTags: boolean;
+};
+
+// every kind of model that runs on ComfyUI, each telling itself apart by its architecture
+export type ComfyModel = AnimaModel;
+
+// any model that runs on ComfyUI rather than NovelAI
+export const comfyModel = (id: string): ComfyModel | undefined => animaModel(id);
 
 const MODEL_FILE = /\.(safetensors|ckpt|pt|bin|gguf)$/i;
 const OFFICIAL_FILE = /^(anima-(?:turbo|aesthetic|base))-v([\d.]+)\.safetensors$/;
@@ -106,11 +120,11 @@ export function normalizeServerAddress(raw: string) {
 // any other Anima model's id is its file, with the defaults of the family its name mentions, Base otherwise
 export function animaModel(id: string): AnimaModel | undefined {
   const named = ANIMA_FAMILIES.find((family) => family.id === id);
-  if (named) return { ...named, family: named.id };
+  if (named) return { ...named, architecture: 'anima', family: named.id };
   if (!MODEL_FILE.test(id)) return undefined;
   const [turbo, aesthetic, base] = ANIMA_FAMILIES;
   const family = /turbo/i.test(id) ? turbo : /aesthetic/i.test(id) ? aesthetic : base;
-  return { ...family, id, family: family.id, label: loraName(id) };
+  return { ...family, id, architecture: 'anima', family: family.id, label: loraName(id) };
 }
 
 const newestOfficial = (family: string, installed: readonly string[]) =>
@@ -119,29 +133,27 @@ const newestOfficial = (family: string, installed: readonly string[]) =>
     .toSorted((first, second) => officialMatch(first)![2].localeCompare(officialMatch(second)![2], undefined, { numeric: true }))
     .at(-1);
 
-// the file ComfyUI loads for a model, undefined when it doesn't have it
-export function modelFile(id: string, installed: readonly string[]) {
+const samePath = (file: string, installed: readonly string[]) =>
+  installed.includes(file) ? file : installed.find((each) => normalizePath(each) === normalizePath(file));
+const sameName = (file: string, installed: readonly string[]) =>
+  installed.find((each) => fileBaseName(each).toLowerCase() === fileBaseName(file).toLowerCase());
+
+// the file ComfyUI loads for a model, undefined when it doesn't have it. a file in another subfolder still counts
+export function modelFile(id: string, options: Pick<ComfyOptions, 'models'>) {
+  const installed = options.models;
   if (ANIMA_FAMILIES.some((family) => family.id === id)) return newestOfficial(id, installed);
-  if (installed.includes(id)) return id;
-  const normalized = normalizePath(id);
-  const pathMatch = installed.find((file) => normalizePath(file) === normalized);
+  const pathMatch = samePath(id, installed);
   if (pathMatch) return pathMatch;
   const family = officialMatch(id)?.[1];
   if (family) return newestOfficial(family, installed);
-  const base = fileBaseName(id).toLowerCase();
-  return installed.find((file) => fileBaseName(file).toLowerCase() === base);
+  return sameName(id, installed);
 }
 
 // resolves a saved LoRA name across path separator or subfolder differences, undefined when missing
 export function matchLora(lora: string, installed: readonly string[]): string | undefined {
   if (!lora) return '';
-  if (installed.includes(lora)) return lora;
-  const normalized = normalizePath(lora);
-  const pathMatch = installed.find((file) => normalizePath(file) === normalized);
-  if (pathMatch) return pathMatch;
-  const base = fileBaseName(lora).toLowerCase();
-  const baseMatch = installed.find((file) => fileBaseName(file).toLowerCase() === base);
-  if (baseMatch) return baseMatch;
+  const fileMatch = samePath(lora, installed) ?? sameName(lora, installed);
+  if (fileMatch) return fileMatch;
   const stem = loraName(fileBaseName(lora)).toLowerCase();
   return installed.find((file) => loraName(fileBaseName(file)).toLowerCase() === stem);
 }
@@ -162,6 +174,14 @@ export function animaChoices(installed: readonly string[]) {
     const family = ANIMA_FAMILIES.find((each) => each.id === id);
     return { value: id, label: family ? `${family.label} v${officialMatch(file)![2]}` : loraName(file) };
   });
+}
+
+// the model a saved workflow ran on, null when it has no loader this app knows
+export function workflowModel(workflow: ComfyWorkflow, installed: readonly string[]) {
+  const nodes = findNodes(workflow);
+  const file = workflow[nodes.loader].inputs[nodes.modelInput];
+  if (typeof file !== 'string') return null;
+  return modelIdOfFile(file, installed);
 }
 
 // how a ComfyUI dropdown lists its choices: the ones that add noise, then the deterministic ones, each fastest

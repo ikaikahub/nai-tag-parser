@@ -6,7 +6,7 @@
   import SeedField from './SeedField.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import SliderField from './SliderField.svelte';
-  import { ANIMA_SAMPLERS, ANIMA_SCHEDULERS } from '$lib/comfy';
+  import { ANIMA_SAMPLERS, ANIMA_SCHEDULERS, comfyModel, type ChoiceGuide } from '$lib/comfy';
   import { SAMPLERS } from '$lib/napi';
   import { comfyChoices, comfyOptions } from '$lib/state/comfy.svelte';
   import type { GenerationParams } from '$lib/state/generate.svelte';
@@ -14,12 +14,21 @@
   let {
     params = $bindable(),
     medium,
-    comfy,
+    model,
     lastSeed,
     onreset,
-  }: { params: GenerationParams; medium: boolean; comfy: boolean; lastSeed: number | undefined; onreset: () => void } = $props();
+  }: { params: GenerationParams; medium: boolean; model: string; lastSeed: number | undefined; onreset: () => void } = $props();
 
   const isDesktop = new MediaQuery('min-width: 768px');
+
+  // the labels and hidden choices come from sweeps of Anima, any other model lists ComfyUI's choices as they are
+  const PLAIN_GUIDE: ChoiceGuide = { labels: {} };
+  const comfy = $derived(comfyModel(model));
+  const guides = $derived(
+    comfy?.architecture === 'anima'
+      ? { samplers: ANIMA_SAMPLERS, schedulers: ANIMA_SCHEDULERS }
+      : { samplers: PLAIN_GUIDE, schedulers: PLAIN_GUIDE },
+  );
 </script>
 
 <!-- the reset sits in the first heading's row, which is Steps or CFG when NovelAI's medium effort hides Steps -->
@@ -42,7 +51,7 @@
         <span class="text-sm font-semibold">Sampler</span>
         <SelectMenu
           bind:value={params.sampler}
-          options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler, ANIMA_SAMPLERS) : SAMPLERS}
+          options={comfy ? comfyChoices(comfyOptions.samplers, params.sampler, guides.samplers) : SAMPLERS}
           side={isDesktop.current ? 'right' : 'bottom'}
           class="w-full"
         />
@@ -54,7 +63,7 @@
       <span class="text-sm font-semibold">Scheduler</span>
       <SelectMenu
         bind:value={params.scheduler}
-        options={comfyChoices(comfyOptions.schedulers, params.scheduler, ANIMA_SCHEDULERS)}
+        options={comfyChoices(comfyOptions.schedulers, params.scheduler, guides.schedulers)}
         class="w-full"      />
     </div>
     {#if comfyOptions.error}<span class="text-xs text-destructive">⚠️ {comfyOptions.error}</span>{/if}

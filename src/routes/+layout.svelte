@@ -18,7 +18,7 @@
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { comfyAddresses, settings } from '$lib/state/settings.svelte';
   import { generationSettings } from '$lib/state/generate.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { comfyModel } from '$lib/comfy';
   import { comfyUnavailable } from '$lib/state/comfy.svelte';
   import { moveFavouritePrompts } from '$lib/state/favourites.svelte';
   import { startSync } from '$lib/state/sync.svelte';
@@ -89,7 +89,7 @@ more base tags
 
   // without a key nothing can generate, so a visit starts by asking for one
   // Anima models run on ComfyUI and need no NovelAI key
-  let keyPromptOpen = $state(!settings.apiKey && !animaModel(generationSettings.model));
+  let keyPromptOpen = $state(!settings.apiKey && !comfyModel(generationSettings.model));
   let keyInput = $state('');
 
   function saveKey(e: SubmitEvent) {

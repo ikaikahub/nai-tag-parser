@@ -5,8 +5,8 @@ import {
   addEasyCache,
   addLoras,
   ANIMA_WORKFLOW,
-  animaModel,
   applySettings,
+  comfyModel,
   ComfyUnreachableError,
   fileBaseName,
   findNodes,
@@ -14,8 +14,8 @@ import {
   loraName,
   matchLora,
   modelFile,
-  modelIdOfFile,
   serverLabel,
+  workflowModel,
   type ComfyListeners,
   type ComfyOptions,
   type ComfyWorkflow,
@@ -39,11 +39,13 @@ import { settings } from '$lib/state/settings.svelte';
 import { expandOverlays } from '$lib/state/overlays.svelte';
 import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } from '$lib/state/generationTimes.svelte';
 
-const ANIMA_NODES = findNodes(ANIMA_WORKFLOW);
+const WORKFLOWS = {
+  anima: { workflow: ANIMA_WORKFLOW, nodes: findNodes(ANIMA_WORKFLOW) },
+};
 
 // times are kept per server and model as it actually ran, so NovelAI's medium effort and different GPUs are learned apart
 export const timingModel = (model: string, effort: 'high' | 'medium', server?: string | null) => {
-  if (!animaModel(model)) return resolveModel(model, effort);
+  if (!comfyModel(model)) return resolveModel(model, effort);
   return server ? `${serverLabel(server)}|${model}` : model;
 };
 
@@ -53,24 +55,25 @@ export const comfyPasses = (cfg: number) => (cfg === 1 ? 1 : 2);
 // how long a generation with this setup should take, null until its model has been timed. medium effort always runs
 // with its own steps
 export function estimateSetupSeconds(setup: GenerationSetup, size: Resolution, samples: number, server = comfyOptions.server) {
-  const anima = !!animaModel(setup.model);
-  const medium = !anima && resolveModel(setup.model, setup.effort) !== setup.model;
+  const comfy = !!comfyModel(setup.model);
+  const medium = !comfy && resolveModel(setup.model, setup.effort) !== setup.model;
   return estimateGenerationSeconds(
     timingModel(setup.model, setup.effort, server),
     {
       steps: medium ? MEDIUM_PARAMS.steps : setup.params.steps,
       ...size,
       samples,
-      passes: anima ? comfyPasses(setup.params.scale) : 1,
+      passes: comfy ? comfyPasses(setup.params.scale) : 1,
     },
-    anima ? setup.model : undefined,
+    comfy ? setup.model : undefined,
   );
 }
 
 export function workOf(record: GenerationRecord): GenerationWork {
   if (isComfyRecord(record)) {
-    const sampler = record.workflow[ANIMA_NODES.sampler].inputs;
-    const latent = record.workflow[ANIMA_NODES.latent].inputs;
+    const nodes = findNodes(record.workflow);
+    const sampler = record.workflow[nodes.sampler].inputs;
+    const latent = record.workflow[nodes.latent].inputs;
     return {
       steps: sampler.steps as number,
       width: latent.width as number,
@@ -101,8 +104,8 @@ export function recordSettings(record: GenerationRecord, seed: number) {
     const nodes = findNodes(workflow);
     const sampler = workflow[nodes.sampler].inputs;
     const latent = workflow[nodes.latent].inputs;
-    const file = Object.values(workflow).find((node) => node.inputs.unet_name)?.inputs.unet_name;
-    const model = file ? animaModel(modelIdOfFile(String(file), comfyOptions.models))!.label : 'ComfyUI';
+    const id = workflowModel(workflow, comfyOptions.models);
+    const model = (id && comfyModel(id)?.label) ?? 'ComfyUI';
     const size = { width: latent.width as number, height: latent.height as number };
     return formatSettings(model, size, sampler.steps as number, sampler.cfg as number, sampler.sampler_name as string, seed);
   }
@@ -113,9 +116,9 @@ export function recordSettings(record: GenerationRecord, seed: number) {
 
 // medium effort runs with its own steps and sampler, whatever the setup has
 export function setupSettings(setup: GenerationSetup, size: Resolution, seed: number | null) {
-  const anima = animaModel(setup.model);
-  const model = anima ? anima.label : novelAiLabel(resolveModel(setup.model, setup.effort));
-  const medium = !anima && resolveModel(setup.model, setup.effort) !== setup.model;
+  const comfy = comfyModel(setup.model);
+  const model = comfy ? comfy.label : novelAiLabel(resolveModel(setup.model, setup.effort));
+  const medium = !comfy && resolveModel(setup.model, setup.effort) !== setup.model;
   const { steps, sampler } = medium ? MEDIUM_PARAMS : setup.params;
   return formatSettings(model, size, steps, setup.params.scale, sampler, seed);
 }
@@ -151,9 +154,7 @@ export function withSeed(record: GenerationRecord, seed: number): GenerationReco
 
 // the model a saved request ran on, as the timings and the model picker know it
 function recordModel(record: GenerationRecord) {
-  if (!isComfyRecord(record)) return record.model;
-  const file = Object.values(record.workflow).find((node) => node.inputs.unet_name)?.inputs.unet_name;
-  return file ? modelIdOfFile(String(file), comfyOptions.models) : null;
+  return isComfyRecord(record) ? workflowModel(record.workflow, comfyOptions.models) : record.model;
 }
 
 export function estimateRecordSeconds(record: GenerationRecord, server = comfyOptions.server) {
@@ -225,11 +226,12 @@ export function buildGeneration({
   const quality = findPreset(qualityPresets(baseModel), setup.quality)?.tags ?? '';
   const seed = params.seed ?? Math.floor(Math.random() * 2 ** 32);
 
-  const anima = animaModel(baseModel);
-  if (anima) {
+  const comfy = comfyModel(baseModel);
+  if (comfy) {
     const text = buildAnimaPrompt(promptText, quality, ucPreset?.tags ?? '', categories);
+    const { workflow: baseWorkflow, nodes } = WORKFLOWS[comfy.architecture];
     const comfySettings = {
-      model: modelFile(baseModel, comfyOptions.models) ?? baseModel,
+      model: modelFile(baseModel, comfyOptions) ?? baseModel,
       seed,
       seedControl: 'fixed' as const,
       steps: params.steps,
@@ -240,12 +242,12 @@ export function buildGeneration({
       size,
       batchSize: samples,
     };
-    const workflow = addLoras(applySettings(ANIMA_WORKFLOW, ANIMA_NODES, comfySettings, text), ANIMA_NODES, loras);
+    const workflow = addLoras(applySettings(baseWorkflow, nodes, comfySettings, text), nodes, loras);
     return {
       backend: 'comfyui',
       prompt: text.positive,
       negative: text.negative,
-      workflow: params.easyCache.enabled ? addEasyCache(workflow, ANIMA_NODES, params.easyCache) : workflow,
+      workflow: params.easyCache.enabled ? addEasyCache(workflow, nodes, params.easyCache) : workflow,
     };
   }
 
@@ -362,7 +364,7 @@ function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server
   const nodes = findNodes(copy.workflow);
   const loaderInputs = copy.workflow[nodes.loader].inputs;
   const named = String(loaderInputs[nodes.modelInput]);
-  const file = options.models.length ? modelFile(named, options.models) : undefined;
+  const file = options.models.length ? modelFile(named, options) : undefined;
   if (file) loaderInputs[nodes.modelInput] = file;
 
   for (const [id, node] of Object.entries(copy.workflow)) {
@@ -404,7 +406,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   // the history keeps the prompt as it was sent, with its characters' tags written out
   const promptText = expandOverlays(options.promptText ?? prompt.text);
   const setup = options.setup ?? setupFor(generationSettings.model);
-  const isComfy = options.record ? isComfyRecord(options.record) : !!animaModel(setup.model);
+  const isComfy = options.record ? isComfyRecord(options.record) : !!comfyModel(setup.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
   const categories = !options.record && isComfy ? await tagCategories(animaLookupTags(promptText)) : undefined;
   const size = { ...(options.size ?? generationSettings.size) };
@@ -455,7 +457,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
       lastStep = 0;
 
       // a ComfyUI batch shares one seed, each image gets its own noise from its place in the batch
-      const seed = candidateRecord.workflow[ANIMA_NODES.sampler].inputs.seed as number;
+      const seed = candidateRecord.workflow[findNodes(candidateRecord.workflow).sampler].inputs.seed as number;
       const onstage = (stage: string) => {
         const now = performance.now();
         if (stage !== 'Waiting in queue') runningSince ??= now;

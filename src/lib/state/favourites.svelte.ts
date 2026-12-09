@@ -12,9 +12,8 @@ export type FavouritePrompt = { text: string; backend: 'novelai'; settings: Nove
 
 export type RestoreMode = 'text' | 'settings' | 'seed';
 
-// what the old ⭐ and ♥️ buttons saved. the chunks move to overlays and the prompts to the gallery
+// what the old ♥️ button saved, the prompts move to the gallery
 export const favourites = await persisted('favourites.json', {
-  chunks: [] as string[],
   prompts: [] as FavouritePrompt[],
 });
 

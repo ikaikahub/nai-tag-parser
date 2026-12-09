@@ -3,7 +3,7 @@ import { toast } from 'svelte-sonner';
 import {
   ANIMA_WORKFLOW,
   animaChoices,
-  animaModel,
+  comfyModel,
   ComfyUnreachableError,
   comfyReachable,
   fileBaseName,
@@ -91,17 +91,18 @@ export function reconcileComfySetup(
   // keepLoras: the Generate page's prompt picks its LoRAs, so they're left as written there
   actions: { setModel?: (model: string) => void; setLoras?: (loras: LoraChoice[]) => void; keepLoras?: boolean; notify?: boolean } = {},
 ) {
-  if (!animaModel(setup.model)) return;
+  const comfy = comfyModel(setup.model);
+  if (!comfy) return;
 
   if (options.models.length > 0) {
-    const installedAnima = animaChoices(options.models).filter((choice) => modelFile(choice.value, options.models) !== undefined);
-    const resolved = modelFile(setup.model, options.models);
+    const installed = animaChoices(options.models).filter((choice) => modelFile(choice.value, options) !== undefined);
+    const resolved = modelFile(setup.model, options);
     if (resolved) {
       const targetId = modelIdOfFile(resolved, options.models);
       if (targetId !== setup.model) setup.model = targetId;
-    } else if (installedAnima.length > 0) {
-      const previousLabel = animaModel(setup.model)?.label ?? setup.model;
-      const fallback = installedAnima[0];
+    } else if (installed.length > 0) {
+      const previousLabel = comfy.label;
+      const fallback = installed[0];
       if (actions.setModel) actions.setModel(fallback.value);
       else setup.model = fallback.value;
       if (actions.notify) toast.warning(`Model "${previousLabel}" isn't on ${serverLabel(server)}, switched to ${fallback.label}`);
@@ -276,7 +277,7 @@ export function withoutTurboLora(text: string) {
 }
 
 // the Generate page's LoRAs were only in the dropdown before the prompt could name them
-if (animaModel(generationSettings.model) && generationSettings.loras.length && !promptLoras(prompt.text).length) {
+if (comfyModel(generationSettings.model) && generationSettings.loras.length && !promptLoras(prompt.text).length) {
   prompt.text = withDropdownLoras(prompt.text, generationSettings.loras);
 }
 
@@ -284,7 +285,7 @@ if (animaModel(generationSettings.model) && generationSettings.loras.length && !
 // name ComfyUI doesn't have stays as written, and is left out with a warning when generating
 $effect.root(() => {
   $effect(() => {
-    if (!animaModel(generationSettings.model)) return;
+    if (!comfyModel(generationSettings.model)) return;
     const written = promptLoras(prompt.text);
     const installed = [...comfyOptions.loras];
     untrack(() => {

@@ -16,7 +16,7 @@
   import SelectMenu from './SelectMenu.svelte';
   import BaseSidebar from './BaseSidebar.svelte';
   import ToggleButton from './ToggleButton.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { comfyModel } from '$lib/comfy';
   import { isComfyRecord, saveGeneration, type GenerationRecord } from '$lib/db/generations';
   import { deleteImageRows, selectedEntries, type SelectedEntry } from '$lib/db/images';
   import { clearSelection, currentSelection, selectedCount } from '$lib/state/gallerySelection.svelte';
@@ -200,7 +200,7 @@
   let previewSetup = $state<GenerationSetup>(
     promptPage.previewSetup ? withLoraList($state.snapshot(promptPage.previewSetup)) : setupFor(generationSettings.model),
   );
-  const previewComfy = $derived(!!animaModel(previewSetup.model));
+  const previewComfy = $derived(!!comfyModel(previewSetup.model));
   const previewMedium = $derived(resolveModel(previewSetup.model, previewSetup.effort) !== previewSetup.model);
   let previewSettingsOpen = $state(false);
 
@@ -608,7 +608,7 @@
       : new GenerationProgress(estimateSetupSeconds(preview.setup, preview.size, 1), preview.setup.params.steps);
 
   // ComfyUI's previews are all sent at once, NovelAI's one at a time
-  const runsOnComfy = (preview: Preview) => (preview.record ? isComfyRecord(preview.record) : !!animaModel(preview.setup.model));
+  const runsOnComfy = (preview: Preview) => (preview.record ? isComfyRecord(preview.record) : !!comfyModel(preview.setup.model));
 
   // the reactive candidates, so previews show up as they finish
   function queuePreviews(batch: Candidate[]) {
@@ -890,7 +890,7 @@
         <GenerationSettings
           bind:params={previewSetup.params}
           medium={previewMedium}
-          comfy={previewComfy}
+          model={previewSetup.model}
           lastSeed={history.items[0]?.images[0]?.seed}
           onreset={resetPreviewSetup}
         />

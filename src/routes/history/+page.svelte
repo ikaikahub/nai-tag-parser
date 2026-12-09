@@ -31,7 +31,7 @@
   import { candidateActions, previewProgress, promptPage, type CandidateTag } from '$lib/state/promptGenerator.svelte';
   import { GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { generationSettings, setupFor } from '$lib/state/generate.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { comfyModel } from '$lib/comfy';
   import { anyComfyServerReachable, comfyUnavailable, handleUnreachable } from '$lib/state/comfy.svelte';
   import { settings } from '$lib/state/settings.svelte';
 
@@ -106,7 +106,7 @@
     if (localPreviewProgress.has(image.id)) return;
     const setup = promptPage.previewSetup ?? setupFor(generationSettings.model);
     const size = promptPage.previewSize ?? { ...generationSettings.size };
-    if (animaModel(setup.model) && !(await anyComfyServerReachable())) {
+    if (comfyModel(setup.model) && !(await anyComfyServerReachable())) {
       comfyUnavailable.open = true;
       return;
     }

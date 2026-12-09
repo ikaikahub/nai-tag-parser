@@ -30,7 +30,6 @@ import {
 import { fromOldSyntax, fromPlaceholderTemplate, hasOldPlaceholder } from '$lib/oldPromptSyntax';
 import { CHARACTER, CHARACTER_OVERLAY, CONTINUES_CHARACTER, CONTINUES_CHARACTER_OVERLAY, EXTRAS, TEMPLATE, UNDESIRED } from '$lib/promptMarkers';
 import { joinTags, parseTags } from '$lib/tags';
-import { favourites } from './favourites.svelte';
 import { persisted } from './persisted.svelte';
 
 // a character's tags show in the prompt without being written out, a template is the prompt's base with a /x where
@@ -105,12 +104,6 @@ export function addChunkOverlays(chunks: readonly string[]) {
     if (!text || overlayStore.overlays.some((overlay) => overlay.text === text)) continue;
     addOverlay('Unnamed', text, 'tags');
   }
-}
-
-// the saved chunks from before overlays become overlays once
-if (favourites.chunks.length) {
-  addChunkOverlays(favourites.chunks.map(fromOldSyntax));
-  favourites.chunks = [];
 }
 
 // gives an overlay new content, and carries the change into the overlays that hold a copy of it

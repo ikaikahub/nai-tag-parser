@@ -134,7 +134,7 @@ if (savedModelSettings.comfy) savedModelSettings.comfy = withLoraList(savedModel
 export const loraStrengths = savedModelSettings.loraStrengths;
 export const loraAliases = savedModelSettings.loraAliases;
 
-function savedNovelAiSettings(model: string): ModelSettings {
+function savedPerModelSettings(model: string): ModelSettings {
     const defaults = modelDefaults(model);
     const saved = savedModelSettings.byModel[model];
     if (!saved) return defaults;
@@ -200,7 +200,7 @@ export function switchModel(model: string) {
         Object.assign(generationSettings, { model, ...next });
         return;
     }
-    Object.assign(generationSettings, { model, loras: [], ...savedNovelAiSettings(model) });
+    Object.assign(generationSettings, { model, loras: [], ...savedPerModelSettings(model) });
 }
 
 // picking or dropping a Turbo LoRA swaps the step count, like switching to or from a Turbo model
@@ -235,7 +235,7 @@ export function setupFor(model: string, loras?: readonly LoraChoice[], current?:
         }
         return { model, effort, mode, ...comfyStateFor(model, savedComfyState(model), loras) };
     }
-    return { model, effort, mode, ...savedNovelAiSettings(model), loras: [] };
+    return { model, effort, mode, ...savedPerModelSettings(model), loras: [] };
 }
 
 // puts a whole setup into the sidebar, like the one a prompt generator preview ran with

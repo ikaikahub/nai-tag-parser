@@ -7,7 +7,7 @@
   import Dialog from './Dialog.svelte';
   import SelectMenu from './SelectMenu.svelte';
   import { cn } from '$lib/utils.js';
-  import { animaChoices, animaModel, fileBaseName, loraName } from '$lib/comfy';
+  import { animaChoices, comfyModel, fileBaseName, loraName } from '$lib/comfy';
   import { MODELS, MODES } from '$lib/napi';
   import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import { loraAliases, loraStrengths, type LoraChoice } from '$lib/state/generate.svelte';
@@ -23,7 +23,7 @@
     model: string;
     effort: 'high' | 'medium';
     mode: 'anime' | 'furry';
-    // the LoRAs for Anima models, chained in the order they were picked
+    // the LoRAs for ComfyUI models, chained in the order they were picked
     loras: LoraChoice[];
     onmodelchange: (model: string) => void;
     // a LoRA was picked or dropped, or its strength changed
@@ -31,11 +31,11 @@
   } = $props();
 
   const hasEffort = $derived(MODELS.some((m) => m.id === model && m.mediumId));
-  const anima = $derived(!!animaModel(model));
+  const comfy = $derived(!!comfyModel(model));
   // like the LoRAs, the picked model stays listed when ComfyUI doesn't have it
   const modelOptions = $derived.by(() => {
     const choices = animaChoices(comfyOptions.models);
-    const picked = animaModel(model);
+    const picked = comfyModel(model);
     if (picked && !choices.some((choice) => choice.value === model)) choices.unshift({ value: model, label: picked.label });
     return [
       ...MODELS.map((m) => ({ value: m.id as string, label: m.label as string })),
@@ -172,7 +172,7 @@
 
 <div class="flex items-center gap-1">
   <SelectMenu value={model} options={modelOptions} class="flex-1" onchange={onmodelchange} onopen={refreshComfyOptions} />
-  {#if anima}
+  {#if comfy}
     <Popover.Root bind:open={() => loraPopoverOpen, setLorasOpen}>
       <Popover.Trigger
         class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-w-0 flex-1 justify-between')}
@@ -197,8 +197,8 @@
       {effort === 'high' ? '🔥 High' : '🌙 Medium'}
     </Button>
   {/if}
-  <!-- the furry mode is a NovelAI prompt prefix, Anima has no such thing -->
-  {#if !anima}
+  <!-- the furry mode is a NovelAI prompt prefix, ComfyUI models have no such thing -->
+  {#if !comfy}
     <Button variant="outline" size="sm" title="Mode" onclick={() => (mode = mode === 'anime' ? 'furry' : 'anime')}>
       {MODES[mode].label}
     </Button>

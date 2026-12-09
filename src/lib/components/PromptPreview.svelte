@@ -1,6 +1,6 @@
 <script lang="ts">
   import Dialog from './Dialog.svelte';
-  import { animaModel } from '$lib/comfy';
+  import { comfyModel } from '$lib/comfy';
   import { buildGeneration, recordTexts } from '$lib/generation';
   import { animaLookupTags } from '$lib/prompt';
   import { generationSettings, prompt } from '$lib/state/generate.svelte';
@@ -11,7 +11,7 @@
   // an Anima prompt is ordered by Danbooru's categories, the same lookup a generation does first
   let categories = $state<ReadonlyMap<string, TagCategory> | undefined>();
   $effect(() => {
-    if (!open || !animaModel(generationSettings.model)) return;
+    if (!open || !comfyModel(generationSettings.model)) return;
     const text = prompt.text;
     let current = true;
     tagCategories(animaLookupTags(text)).then((found) => current && (categories = found));
