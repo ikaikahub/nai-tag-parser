@@ -98,6 +98,8 @@ export const generationSettings = await persisted('generation.json', {
     samples: 1,
     params: modelDefaults('nai-diffusion-5-full').params,
     loras: [] as LoraChoice[],
+    // each generation from the Generate page sends the general tags in a new order
+    shuffleTags: false,
 });
 
 // the one LoRA saved before there could be several becomes the list. the store keeps the emptied old key

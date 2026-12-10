@@ -281,6 +281,7 @@
         samples: generationSettings.samples,
         setup: setupFor(generationSettings.model),
         references: comfy ? $state.snapshot(referenceImages) : undefined,
+        shuffle: generationSettings.shuffleTags,
       },
       comfy,
       size,
@@ -288,10 +289,15 @@
       progress: new GenerationProgress(estimatedSeconds, generationSettings.params.steps),
       previews: Array.from({ length: generationSettings.samples }, (_, id) => ({ id, src: null })),
     };
+    // the job's card goes in front of what's on screen, which stays put until the job is done
+    const edge = feedAxis.edge;
+    const feedStart = feed?.getBoundingClientRect()[edge] ?? 0;
+    const shown = feed && [...feed.children].find((item) => item.getBoundingClientRect()[edge] >= feedStart - 1);
+    const shownAt = shown?.getBoundingClientRect()[edge] ?? 0;
     jobs.push(job);
     // the reactive copy, so progress shows up as it comes in
     const queued = jobs[jobs.length - 1];
-    tick().then(() => scrollFeedTo(0));
+    if (shown) tick().then(() => feed && (feed[feedAxis.start] += shown.getBoundingClientRect()[edge] - shownAt));
     if (queued.comfy) runJob(queued);
     else novelAiQueue = novelAiQueue.then(() => runJob(queued));
   }
@@ -306,6 +312,7 @@
       return removeJob(job);
     }
     job.progress.start((now = performance.now()));
+    let finishedId: number | undefined;
     try {
       await runGeneration(
         {
@@ -326,12 +333,15 @@
       );
       refreshAccount();
       await addNewestHistory();
+      finishedId = history.items[0]?.id;
     } catch (e) {
       // a cancelled job fails as interrupted, which is what was asked for
       if (!signal.aborted && !handleUnreachable(e)) error = e instanceof Error ? e.message : String(e);
     } finally {
       removeJob(job);
     }
+    // the feed only moves to a generation once its image is in
+    if (finishedId !== undefined) tick().then(() => scrollToEntry(finishedId));
   }
 
   // undoable on a computer, a phone would pop up its keyboard for the focus that takes
@@ -455,6 +465,15 @@
     {/if}
     {#snippet footer()}
       <div class="flex gap-2">
+        <Button
+          variant={generationSettings.shuffleTags ? 'default' : 'outline'}
+          size="icon"
+          title="Shuffle the order of the general tags in each line for every generation. The prompt box isn't changed, the order that was sent is in the image's Text"
+          aria-pressed={generationSettings.shuffleTags}
+          onclick={() => (generationSettings.shuffleTags = !generationSettings.shuffleTags)}
+        >
+          🔀
+        </Button>
         <!-- while jobs run it shows the oldest one, and pressing it queues another with what's set now -->
         <Button class="relative min-w-0 flex-1 overflow-hidden"
          

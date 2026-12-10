@@ -27,7 +27,7 @@ import {
 import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup, withDropdownLoras } from '$lib/state/comfy.svelte';
 import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
-import { animaLookupTags, buildAnimaPrompt, buildPrompt, buildTypedPrompt } from '$lib/prompt';
+import { animaLookupTags, buildAnimaPrompt, buildPrompt, buildTypedPrompt, shuffleLookupTags, shuffleTags } from '$lib/prompt';
 import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags } from '$lib/tags';
 import {
@@ -142,6 +142,8 @@ export type GenerationOptions = {
   readonly record?: GenerationRecord;
   // the Generate page's images to start from or keep a character from, on ComfyUI
   readonly references?: ReferenceImages;
+  // the general tags go in a random order, which is what gets sent and saved while the prompt box keeps its own
+  readonly shuffle?: boolean;
   // the names ComfyUI has those images under once they're uploaded
   readonly uploadedReferences?: { readonly base?: string; readonly character?: string; readonly ipAdapter?: string };
 };
@@ -453,7 +455,9 @@ export type GenerationListeners = ComfyListeners;
 
 export async function runGeneration(listeners: GenerationListeners = {}, options: GenerationOptions = {}) {
   // the history keeps the prompt as it was sent, with its characters' tags written out
-  const promptText = expandOverlays(options.promptText ?? prompt.text);
+  const typedText = expandOverlays(options.promptText ?? prompt.text);
+  const promptText =
+    options.shuffle && !options.record ? shuffleTags(typedText, await tagCategories(shuffleLookupTags(typedText))) : typedText;
   const setup = options.setup ?? setupFor(generationSettings.model);
   const isComfy = options.record ? isComfyRecord(options.record) : !!comfyModel(setup.model);
   // cached for a month, so a prompt's tags are usually only looked up the first time
@@ -508,7 +512,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
           tried.add(server);
           continue;
         }
-        candidateRecord = buildGeneration({ ...options, setup: serverSetup, categories, uploadedReferences }) as ComfyRecord;
+        candidateRecord = buildGeneration({ ...options, promptText, setup: serverSetup, categories, uploadedReferences }) as ComfyRecord;
       }
 
       runningSince = null;
@@ -552,7 +556,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     }
   } else {
     if (!settings.apiKey) throw new Error('Add your API key in ⚙️ Settings');
-    const novelAiRecord = (options.record ?? buildGeneration({ ...options, setup })) as GenerateRequest;
+    const novelAiRecord = (options.record ?? buildGeneration({ ...options, promptText, setup })) as GenerateRequest;
     record = novelAiRecord;
     images = (await generateImages(settings.apiKey, novelAiRecord, listeners.onpreview, listeners.onprogress)).map((image) => {
       const bytes = decodeBase64(image.image);

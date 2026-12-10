@@ -768,3 +768,56 @@ export function withCountTags(text: string, count: string) {
   }
   return lines.join('\n');
 }
+
+// a piece that's only a tag, without weight syntax, a marker, a LoRA or disabled text
+const isPlainPiece = (piece: string) => !!piece.trim() && !EMPHASIS.test(piece) && !/[/<>]/.test(piece);
+
+// the tags shuffleTags needs Danbooru's categories for
+export const shuffleLookupTags = (text: string) => [...new Set(text.split(/[,\n]/).filter(isPlainPiece).map((piece) => piece.trim()))];
+
+// each line's general Danbooru tags in a random order. one only swaps places with others of the same weight and
+// between the same markers, so nothing changes weight or moves into another part. the rest stay where they are:
+// count tags, gender words, characters, artists, ratings and words Danbooru doesn't know, like a sentence
+export function shuffleTags(text: string, categories: ReadonlyMap<string, TagCategory>, random = Math.random) {
+  // weights carry on across lines, like they do when the prompt is read
+  let numericWeight = 1;
+  let bracketWeight = 1;
+  const movable = (piece: string) => isPlainPiece(piece) && categories.get(tagKey(piece)) === 'tag' && !isCountTag(piece) && !isGenderWord(piece);
+
+  return text
+    .split('\n')
+    .map((line) => {
+      const pieces = line.split(',');
+      const groups = new Map<string, number[]>();
+      let part = 0;
+      let disabled = false;
+      for (const [index, piece] of pieces.entries()) {
+        if (piece.includes(DISABLED)) disabled = true;
+        if (/\//.test(piece)) part++;
+        const weight = numericWeight * bracketWeight;
+        for (const emphasis of piece.match(new RegExp(EMPHASIS, 'g')) ?? []) {
+          if (emphasis === '{' || emphasis === ']') bracketWeight *= BRACKET_STEP;
+          else if (emphasis === '}' || emphasis === '[') bracketWeight /= BRACKET_STEP;
+          else {
+            numericWeight = emphasis === '::' ? 1 : Number(emphasis.slice(0, -2));
+            bracketWeight = 1;
+          }
+        }
+        if (disabled || !movable(piece)) continue;
+        const key = `${part} ${weight}`;
+        groups.set(key, [...(groups.get(key) ?? []), index]);
+      }
+
+      // Fisher-Yates over each group's tags, each keeping the spaces of the place it lands in
+      for (const indexes of groups.values()) {
+        const tags = indexes.map((index) => pieces[index].trim());
+        for (let last = tags.length - 1; last > 0; last--) {
+          const swap = Math.floor(random() * (last + 1));
+          [tags[last], tags[swap]] = [tags[swap], tags[last]];
+        }
+        indexes.forEach((index, order) => (pieces[index] = pieces[index].replace(pieces[index].trim(), tags[order])));
+      }
+      return pieces.join(',');
+    })
+    .join('\n');
+}
