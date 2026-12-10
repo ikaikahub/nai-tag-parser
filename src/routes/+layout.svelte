@@ -271,6 +271,10 @@ more base tags
       <span class="text-sm">🌫️ Blur streamed previews</span>
       <Switch bind:checked={settings.blurStreamed} aria-label="Blur streamed previews" />
     </div>
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-sm">⏳ Show new generations once finished</span>
+      <Switch bind:checked={settings.scrollWhenFinished} aria-label="Show new generations once finished" />
+    </div>
 
     <ComfyServerList open={settingsOpen} />
 

@@ -297,7 +297,8 @@
     jobs.push(job);
     // the reactive copy, so progress shows up as it comes in
     const queued = jobs[jobs.length - 1];
-    if (shown) tick().then(() => feed && (feed[feedAxis.start] += shown.getBoundingClientRect()[edge] - shownAt));
+    if (!settings.scrollWhenFinished) tick().then(() => scrollFeedTo(0));
+    else if (shown) tick().then(() => feed && (feed[feedAxis.start] += shown.getBoundingClientRect()[edge] - shownAt));
     if (queued.comfy) runJob(queued);
     else novelAiQueue = novelAiQueue.then(() => runJob(queued));
   }
@@ -341,7 +342,7 @@
       removeJob(job);
     }
     // the feed only moves to a generation once its image is in
-    if (finishedId !== undefined) tick().then(() => scrollToEntry(finishedId));
+    if (settings.scrollWhenFinished && finishedId !== undefined) tick().then(() => scrollToEntry(finishedId));
   }
 
   // undoable on a computer, a phone would pop up its keyboard for the focus that takes

@@ -33,6 +33,8 @@ export const settings = await persisted('settings.json', {
   overlayListHeight: 192,
   streamGeneration: true,
   blurStreamed: true,
+  // off jumps to a new generation as soon as it's queued
+  scrollWhenFinished: true,
   relatedTagSort: 'balance' as RelatedTagSort,
   comfyAddress: 'http://127.0.0.1:8188',
   comfyAddresses: null as string[] | null,
