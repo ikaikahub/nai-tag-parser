@@ -47,6 +47,35 @@ describe('character overlays', () => {
     expect(tick('indoors\n/x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting');
   });
 
+  test('it fills a standalone empty /c slot in-place', () => {
+    addMiku();
+    expect(tick('indoors\n/c', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair');
+  });
+
+  test('it fills an empty /c slot with /x extras in-place and preserves the extras', () => {
+    addMiku();
+    expect(tick('indoors\n/c\n/x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting');
+    expect(tick('indoors\n/c /x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting');
+  });
+
+  test('it fills an empty /c at the end of a base line cleanly', () => {
+    addMiku();
+    expect(tick('indoors, /c', ['Miku', true])).toBe('indoors,\n/co Miku\n/c hatsune miku, long hair');
+  });
+
+  test('multiple empty /c slots are filled in order, skipping non-empty /c blocks', () => {
+    addMiku();
+    addLen();
+    expect(tick('/c boy, short hair\n/c\n/c', ['Miku', true], ['Len', true])).toBe(
+      '/c boy, short hair\n/co Miku\n/c hatsune miku, long hair\n/co Len\n/c kagamine len',
+    );
+  });
+
+  test('an empty /c slot takes priority over a later free /x slot', () => {
+    addMiku();
+    expect(tick('indoors\n/c\n\n/x sitting', ['Miku', true])).toBe('indoors\n/co Miku\n/c hatsune miku, long hair\n\n/x sitting');
+  });
+
   test('the count tags written in the prompt go, the count is worked out instead', () => {
     addMiku();
     expect(tick('2girls, indoors', ['Miku', true])).toBe('indoors\n\n/co Miku\n/c hatsune miku, long hair\n/x ');

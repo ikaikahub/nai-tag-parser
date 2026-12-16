@@ -110,6 +110,41 @@ describe('characters', () => {
   test("a word starting with /c isn't a marker", () => {
     expect(parsePrompt('/cat ears').blocks.map((block) => [block.character, trimmed(block.positive)])).toEqual([[false, '/cat ears']]);
   });
+
+  test('an empty /c is kept as an empty character slot and sends nothing', () => {
+    const blocks = parsePrompt('indoors\n/c').blocks;
+    expect(blocks.map((block) => [block.character, block.emptyCharacterSlot])).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+    expect(buildPrompt('indoors\n/c').characters).toEqual([]);
+    expect(buildAnimaPrompt('indoors\n/c', '', '').positive).toBe('indoors');
+  });
+
+  test('/c /c on one line produces two empty character slots', () => {
+    const blocks = parsePrompt('/c /c').blocks;
+    expect(blocks.map((block) => [block.character, block.emptyCharacterSlot])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+  });
+
+  test('an empty /c with /x keeps extras and stays an empty character slot', () => {
+    const [nextLine] = characterBlocks('/c\n/x sitting');
+    expect(nextLine.emptyCharacterSlot).toBe(true);
+    expect(trimmed(nextLine.extrasPositive)).toBe('sitting');
+
+    const [sameLine] = characterBlocks('/c /x sitting');
+    expect(sameLine.emptyCharacterSlot).toBe(true);
+    expect(trimmed(sameLine.extrasPositive)).toBe('sitting');
+  });
+
+  test('a /co with a /c line under it stays one non-empty character block', () => {
+    const blocks = characterBlocks('/co Miku\n/c smiling');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].emptyCharacterSlot).toBe(false);
+    expect(blocks[0].characterOverlay).toBe('Miku');
+  });
 });
 
 describe('character extras', () => {

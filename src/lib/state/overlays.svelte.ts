@@ -195,13 +195,29 @@ const inTemplate = (text: string, offset: number) =>
 
 const savedCharacterText = (name: string) => fromStored(characterNamed(name)?.text ?? '');
 
-// a character goes above the first /x with no character, so that /x becomes its extras, or at the end with a /x of its
-// own. its /c line has its saved tags unless it's moving with what was on it. the count tags written in the prompt go,
-// the count is worked out from the characters
+// a character fills the first empty /c block in-place if one exists, else goes above the first free /x slot, else
+// at the end with a /x of its own. its /c line has its saved tags unless it's moving with what was on it. the count
+// tags written in the prompt go, the count is worked out from the characters
 function withCharacter(text: string, name: string, tags = savedCharacterText(name)) {
   const counted = withCountTags(text, '');
   const own = [`${CHARACTER_OVERLAY} ${name}`, [CHARACTER, tags].filter(Boolean).join(' ')];
-  const slot = parsePrompt(counted).blocks.find((block) => block.freeSlot);
+  const blocks = parsePrompt(counted).blocks;
+
+  const emptySlot = blocks.find((block) => block.emptyCharacterSlot);
+  if (emptySlot) {
+    const lines = counted.split('\n');
+    const line = lines[emptySlot.startLine];
+    const match = line.match(new RegExp(`${CHARACTER}(?=[\\s,]|$)`));
+    if (match && match.index !== undefined) {
+      const beforeMarker = line.slice(0, match.index).trimEnd();
+      const afterMarker = line.slice(match.index + match[0].length).trimStart();
+      const replacement = [...(beforeMarker ? [beforeMarker] : []), ...own, ...(afterMarker ? [afterMarker] : [])];
+      lines.splice(emptySlot.startLine, 1, ...replacement);
+      return lines.join('\n');
+    }
+  }
+
+  const slot = blocks.find((block) => block.freeSlot);
   if (!slot) return [withoutBlankEnd(counted), [...own, `${EXTRAS} `].join('\n')].filter((part) => part.trim()).join('\n\n');
   const lines = counted.split('\n');
   lines.splice(slot.startLine, 0, ...own);
@@ -255,7 +271,7 @@ export function pickTemplate(text: string, template: Overlay | null) {
     return !inTemplate(next, header.start) && !lines.slice(partsEnd, end).some(hasTags);
   });
   for (const { name } of movable) {
-    if (!parsePrompt(next).blocks.some((block) => block.freeSlot)) break;
+    if (!parsePrompt(next).blocks.some((block) => block.freeSlot || block.emptyCharacterSlot)) break;
     const header = characterHeaders(next).find((each) => each.name === name)!;
     const { typed } = characterLines(next.split('\n'), header.line);
     next = withCharacter(withoutCharacter(next, name), name, typed);
@@ -486,7 +502,7 @@ export function overlaySuggestions(source: string, categories: ReadonlyMap<strin
   const savedTexts = new Set(overlayStore.overlays.map((overlay) => overlay.text));
   const savedNames = new Set(overlayStore.overlays.map((overlay) => overlay.name));
   const savedCharacters = new Set(overlayStore.overlays.filter((overlay) => overlay.kind === 'character').flatMap(overlayTags));
-  const typed = blocks.filter((block) => block.character && block.characterOverlay === null && !block.freeSlot);
+  const typed = blocks.filter((block) => block.character && block.characterOverlay === null && !block.freeSlot && !block.emptyCharacterSlot);
   const tagsOf = (block: Block) => parseTags(block.positive).map(bareTag);
   const genderFor = (tags: readonly string[]) => genderOf(tags) ?? baseGender(blocks) ?? 'female';
   const list: OverlaySuggestion[] = [];

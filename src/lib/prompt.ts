@@ -52,6 +52,8 @@ export type Block = {
   readonly characterOverlay: string | null;
   // a character started by a /x with no character before it, which a character overlay can take
   readonly freeSlot: boolean;
+  // an empty /c slot waiting to be filled by a character overlay
+  readonly emptyCharacterSlot: boolean;
   // the lines it starts and ends on, and whether nothing from another block comes before it on its first line
   readonly startLine: number;
   readonly endLine: number;
@@ -83,6 +85,7 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     overlay: null as string | null,
     characterOverlay: null as string | null,
     freeSlot: false,
+    emptyCharacterSlot: false,
     startLine: -1,
     endLine: -1,
     startsAtLineStart: false,
@@ -98,8 +101,14 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
   let characterCount = 0;
 
   const finishBlock = () => {
-    // a character overlay's or a free /x's block stays even with nothing typed, it's where a character is
-    if (block.positive.trim() || block.undesired.trim() || block.characterOverlay !== null || block.freeSlot) blocks.push(block);
+    block.emptyCharacterSlot =
+      block.character &&
+      block.characterOverlay === null &&
+      !block.freeSlot &&
+      !block.ownPositive.trim() &&
+      !block.ownUndesired.trim();
+    // keep character blocks even with nothing typed yet so empty /c slots and free /x slots can be filled
+    if (block.positive.trim() || block.undesired.trim() || block.character) blocks.push(block);
     block = emptyBlock();
     inUndesired = inExtras = disabled = false;
     numericWeight = bracketWeight = 1;
@@ -220,8 +229,8 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
         }
         for (const marker of run.match(MARKER)!) {
           if (marker === CHARACTER && !disabled) {
-            // the block before it ends, whether it's the base prompt or a character with tags already
-            if (block.positive.trim() || block.undesired.trim()) finishBlock();
+            // the block before it ends, whether it's the base prompt, an un-overlaid character, or a character with tags already
+            if (block.positive.trim() || block.undesired.trim() || (block.character && block.characterOverlay === null)) finishBlock();
             if (!block.character) {
               block.character = true;
               characterCount++;
