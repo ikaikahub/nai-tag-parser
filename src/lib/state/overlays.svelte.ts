@@ -32,9 +32,10 @@ import {
 } from '$lib/overlayText';
 import { fromOldSyntax, fromPlaceholderTemplate, hasOldPlaceholder } from '$lib/oldPromptSyntax';
 import { CHARACTER, CHARACTER_OVERLAY, CONTINUES_CHARACTER, CONTINUES_CHARACTER_OVERLAY, EXTRAS, TEMPLATE } from '$lib/promptMarkers';
+import { matchLora } from '$lib/comfy';
 import type { TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags, tagKey } from '$lib/tags';
-import { prompt } from './generate.svelte';
+import { prompt, type LoraChoice } from './generate.svelte';
 import { persisted } from './persisted.svelte';
 
 // a character's tags are written on the /c line under its /co, a template is the prompt's base with a /x where each
@@ -51,6 +52,8 @@ export type Overlay = {
   // only a character has one
   gender: Gender | null;
   lastUsed: number;
+  // optional ComfyUI LoRA toggled alongside this overlay
+  lora?: LoraChoice | null;
 };
 
 // removedIds: the ones deleted here, which importing other devices' additions automatically doesn't bring back
@@ -96,8 +99,17 @@ function uniqueName(name: string) {
   return unique;
 }
 
-export function addOverlay(name: string, text: string, kind: OverlayKind, gender: Gender | null = null) {
-  const overlay = { id: crypto.randomUUID(), name: uniqueName(name), text, kind, gender: kind === 'character' ? gender : null, lastUsed: Date.now() };
+export function addOverlay(name: string, text: string, kind: OverlayKind, gender: Gender | null = null, lora: LoraChoice | null = null) {
+  const normalizedLora = lora?.file ? { file: lora.file, strength: lora.strength } : null;
+  const overlay: Overlay = {
+    id: crypto.randomUUID(),
+    name: uniqueName(name),
+    text,
+    kind,
+    gender: kind === 'character' ? gender : null,
+    lastUsed: Date.now(),
+    ...(normalizedLora ? { lora: normalizedLora } : {}),
+  };
   overlayStore.overlays.push(overlay);
   return overlay;
 }
@@ -422,13 +434,20 @@ export function overlayAdditions(incoming: readonly Overlay[], skippedIds: Reado
   );
 }
 
+const sameLora = (first: LoraChoice | null | undefined, second: LoraChoice | null | undefined) =>
+  (first?.file ?? '') === (second?.file ?? '') && (first?.strength ?? 1) === (second?.strength ?? 1);
+
 // another device's copies of overlays saved here, where it has changed them
 export function changedOverlays(incoming: readonly Overlay[]) {
   return incoming.filter((overlay) => {
     const saved = overlayStore.overlays.find((each) => each.id === overlay.id);
     return (
       saved &&
-      (saved.text !== overlay.text || saved.name !== overlay.name || saved.kind !== overlay.kind || (saved.gender ?? null) !== (overlay.gender ?? null))
+      (saved.text !== overlay.text ||
+        saved.name !== overlay.name ||
+        saved.kind !== overlay.kind ||
+        (saved.gender ?? null) !== (overlay.gender ?? null) ||
+        !sameLora(saved.lora, overlay.lora))
     );
   });
 }
@@ -441,6 +460,7 @@ export function takeOverlayVersion(version: Overlay) {
   if (saved.text !== version.text) setOverlayText(saved, version.text);
   saved.kind = version.kind;
   saved.gender = version.gender ?? null;
+  saved.lora = version.lora?.file ? { file: version.lora.file, strength: version.lora.strength } : null;
   const oldName = saved.name;
   if (version.name !== oldName) {
     const taken = overlayStore.overlays.some((overlay) => overlay !== saved && overlay.name === version.name);
@@ -555,10 +575,56 @@ export function overlaySuggestions(source: string, categories: ReadonlyMap<strin
 }
 
 // a character keeps only its own tags, without a gender word or extras
-export function saveOverlay(name: string, tags: string, type: OverlayType) {
+export function saveOverlay(name: string, tags: string, type: OverlayType, lora: LoraChoice | null = null) {
   return isCharacterType(type)
-    ? addOverlay(name, toStored(characterTags(tags)), 'character', type)
-    : addOverlay(name, toStored(tags.trim()), type);
+    ? addOverlay(name, toStored(characterTags(tags)), 'character', type, lora)
+    : addOverlay(name, toStored(tags.trim()), type, null, lora);
+}
+
+// updates an existing overlay's name, type/gender, tags, and LoRA binding
+export function editOverlay(
+  overlay: Overlay,
+  updates: { name: string; text: string; type: OverlayType; lora: LoraChoice | null },
+): { oldName: string; newName: string } {
+  const oldName = overlay.name;
+  const trimmedName = updates.name.trim();
+  if (trimmedName && trimmedName !== oldName) {
+    const taken = overlayStore.overlays.some((each) => each !== overlay && each.name === trimmedName);
+    overlay.name = taken ? uniqueName(trimmedName) : trimmedName;
+  }
+  overlay.kind = isCharacterType(updates.type) ? 'character' : updates.type;
+  overlay.gender = isCharacterType(updates.type) ? updates.type : null;
+  overlay.lora = updates.lora?.file ? { file: updates.lora.file, strength: updates.lora.strength } : null;
+  const body = isCharacterType(updates.type) ? characterTags(updates.text) : updates.text.trim();
+  setOverlayText(overlay, toStored(body));
+  return { oldName, newName: overlay.name };
+}
+
+const matchesLoraFile = (file: string, target: string) => file === target || matchLora(target, [file]) !== undefined;
+
+export function applyOverlayLora(
+  currentLoras: readonly LoraChoice[],
+  overlay: Overlay,
+  on: boolean,
+  activeOverlays: readonly Overlay[],
+): LoraChoice[] {
+  const target = overlay.lora;
+  if (!target?.file) return [...currentLoras];
+  if (on) {
+    const existingIndex = currentLoras.findIndex((lora) => matchesLoraFile(lora.file, target.file));
+    if (existingIndex === -1) return [...currentLoras, { file: target.file, strength: target.strength }];
+    return currentLoras.map((lora, index) => (index === existingIndex ? { ...lora, strength: target.strength } : lora));
+  }
+  const keptByOther = activeOverlays.some(
+    (other) => other !== overlay && !!other.lora?.file && matchesLoraFile(other.lora.file, target.file),
+  );
+  if (keptByOther) return [...currentLoras];
+  return currentLoras.filter((lora) => !matchesLoraFile(lora.file, target.file));
+}
+
+export function activeOverlaysIn(text: string): Overlay[] {
+  const active = overlayNames(text);
+  return overlayStore.overlays.filter((overlay) => active.has(overlay.name));
 }
 
 // saves a suggestion as it is, and the prompt uses the overlay in place of what it came from

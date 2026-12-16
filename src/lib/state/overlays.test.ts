@@ -5,7 +5,9 @@ vi.mock('$lib/state/persisted.svelte', () => ({ persisted: async (_file: string,
 
 const {
   addOverlay,
+  applyOverlayLora,
   characterCount,
+  editOverlay,
   expandOverlays,
   isOverlayOn,
   overlayLinesAt,
@@ -271,5 +273,47 @@ describe('suggestions', () => {
   test('saving the whole prompt puts it between /o lines', () => {
     const prompt = overlaySuggestions('indoors, smile', new Map()).find((suggestion) => suggestion.key === 'prompt')!;
     expect(saveSuggestion('indoors, smile', prompt)).toBe('/o Prompt\nindoors, smile /o');
+  });
+});
+
+describe('editing overlays and overlay LoRAs', () => {
+  test('editOverlay updates name, kind/gender, tags and LoRA binding', () => {
+    const pose = addOverlay('Pose', 'sitting', 'tags');
+    const renamed = editOverlay(pose, {
+      name: 'Miku',
+      text: 'girl, hatsune miku, smiling',
+      type: 'female',
+      lora: { file: 'miku-v1.safetensors', strength: 0.75 },
+    });
+    expect(renamed).toEqual({ oldName: 'Pose', newName: 'Miku' });
+    expect(pose.kind).toBe('character');
+    expect(pose.gender).toBe('female');
+    expect(pose.text).toBe('hatsune miku, smiling');
+    expect(pose.lora).toEqual({ file: 'miku-v1.safetensors', strength: 0.75 });
+  });
+
+  test('applyOverlayLora adds, updates strength, and removes only when no other active overlay uses the LoRA', () => {
+    const first = addOverlay('Miku', 'hatsune miku', 'character', 'female', {
+      file: 'shared-style.safetensors',
+      strength: 0.7,
+    });
+    const second = addOverlay('Style', 'painterly', 'tags', null, {
+      file: 'shared-style.safetensors',
+      strength: 0.9,
+    });
+
+    const afterFirstOn = applyOverlayLora([], first, true, [first]);
+    expect(afterFirstOn).toEqual([{ file: 'shared-style.safetensors', strength: 0.7 }]);
+
+    const afterSecondOn = applyOverlayLora(afterFirstOn, second, true, [first, second]);
+    expect(afterSecondOn).toEqual([{ file: 'shared-style.safetensors', strength: 0.9 }]);
+
+    // Turning off first keeps shared-style because second is still active
+    const afterFirstOff = applyOverlayLora(afterSecondOn, first, false, [second]);
+    expect(afterFirstOff).toEqual([{ file: 'shared-style.safetensors', strength: 0.9 }]);
+
+    // Turning off second removes it completely
+    const afterSecondOff = applyOverlayLora(afterFirstOff, second, false, []);
+    expect(afterSecondOff).toEqual([]);
   });
 });

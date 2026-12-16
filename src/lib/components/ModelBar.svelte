@@ -1,12 +1,9 @@
 <script lang="ts">
   import { Input } from '$lib/components/ui/input/index.js';
-  import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
-  import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import * as Popover from '$lib/components/ui/popover/index.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
   import Dialog from './Dialog.svelte';
   import SelectMenu from './SelectMenu.svelte';
-  import { cn } from '$lib/utils.js';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import InfoIcon from '@lucide/svelte/icons/info';
   import { animaChoices, comfyModel, fileBaseName, loraName, type ModelGuide } from '$lib/comfy';
@@ -70,40 +67,32 @@
   const loraAlias = (file: string): string | undefined => loraAliases[fileBaseName(file)] || undefined;
   const loraLabel = (file: string) => loraAlias(file) ?? loraName(fileBaseName(file));
 
-  let loraSearch = $state('');
-  // the picked ones first, then the most recently generated with, then the ones never used, newest on the server
-  // first. worked out when the dropdown opens so ticking one doesn't move it, ones that show up while it's open go last
-  let loraOrder = $state<readonly string[]>([]);
   const usedAt = (file: string) => loraLastUsed[fileBaseName(file)] ?? 0;
   const seenAt = (file: string) => loraFirstSeen[fileBaseName(file)] ?? 0;
-  const orderLoras = () => {
-    const recent = comfyOptions.loras.toSorted(
+  const orderedLoras = $derived(
+    comfyOptions.loras.toSorted(
       (first, second) => usedAt(second) - usedAt(first) || seenAt(second) - seenAt(first) || loraLabel(first).localeCompare(loraLabel(second)),
-    );
-    loraOrder = [...new Set([...loras.map((lora) => lora.file), ...recent])];
-  };
-  // the picked LoRAs stay listed before ComfyUI has answered, or after their files are gone. search finds a LoRA by
-  // its alias or its file name
-  const loraOptions = $derived.by(() => {
-    const search = loraSearch.trim().toLowerCase();
-    const listed = new Set([...loras.map((lora) => lora.file), ...comfyOptions.loras]);
-    return [...new Set([...loraOrder.filter((file) => listed.has(file)), ...listed])]
-      .map((file) => ({ file, name: loraName(fileBaseName(file)), label: loraLabel(file) }))
-      .filter((option) => option.name.toLowerCase().includes(search) || option.label.toLowerCase().includes(search));
-  });
-  // each picked LoRA by its alias, or else the first word of its name, like turbo, pixel
-  const loraSummary = $derived(
-    loras.map((lora) => loraAlias(lora.file) ?? loraName(fileBaseName(lora.file)).split(/[-_\s]+/).find(Boolean) ?? lora.file).join(', ') ||
-      'No LoRA',
+    ),
   );
+  const pickedFiles = $derived(new Set(loras.map((lora) => lora.file)));
+  const unselectedLoras = $derived(orderedLoras.filter((file) => !pickedFiles.has(file)));
 
-  // a touch screen gets the list in a dialog instead, which doesn't fight the page's scrolling
-  const touch = matchMedia('(pointer: coarse)').matches;
-  let loraPopoverOpen = $state(false);
-  let loraDialogOpen = $state(false);
+  const loraOption = (file: string) => {
+    const alias = loraAlias(file);
+    return { value: file, label: loraLabel(file), hint: alias ? loraName(fileBaseName(file)) : undefined };
+  };
+
+  const rowLoraOptions = (currentFile: string) => {
+    const available = orderedLoras.filter((file) => file === currentFile || !pickedFiles.has(file));
+    if (!available.includes(currentFile)) available.unshift(currentFile);
+    return [{ value: '', label: 'None' }, ...available.map(loraOption)];
+  };
+
+  const addLoraOptions = $derived([{ value: '', label: loras.length ? '+ Add LoRA' : 'No LoRA' }, ...unselectedLoras.map(loraOption)]);
+
   let askingComfy = $state(false);
 
-  // why ComfyUI's LoRAs are missing, shown under any picked ones
+  // why ComfyUI's LoRAs are missing, shown when none are available
   const loraListStatus = $derived(
     comfyOptions.loras.length
       ? null
@@ -116,14 +105,9 @@
             : 'No ComfyUI server is reachable',
   );
 
-  function setLorasOpen(open: boolean) {
-    if (open) {
-      orderLoras();
-      askingComfy = true;
-      void refreshComfyOptions().finally(() => (askingComfy = false));
-    }
-    if (!touch) loraPopoverOpen = open;
-    else if (open) loraDialogOpen = true;
+  function onLoraMenuOpen() {
+    askingComfy = true;
+    void refreshComfyOptions().finally(() => (askingComfy = false));
   }
 
   // the LoRA file the alias dialog is for
@@ -147,9 +131,22 @@
   }
 
   // a LoRA picked again comes back with the strength it last had
-  function toggleLora(file: string) {
-    const picked = loras.some((lora) => lora.file === file);
-    onloraschange(picked ? loras.filter((lora) => lora.file !== file) : [...loras, { file, strength: loraStrengths[file] ?? 1 }]);
+  function addLora(file: string) {
+    if (!file || loras.some((lora) => lora.file === file)) return;
+    onloraschange([...loras, { file, strength: loraStrengths[file] ?? 1 }]);
+  }
+
+  function replaceLora(target: LoraChoice, nextFile: string) {
+    if (!nextFile) {
+      onloraschange(loras.filter((lora) => lora !== target));
+      return;
+    }
+    if (nextFile === target.file) return;
+    onloraschange(loras.map((lora) => (lora === target ? { file: nextFile, strength: loraStrengths[nextFile] ?? 1 } : lora)));
+  }
+
+  function removeLora(target: LoraChoice) {
+    onloraschange(loras.filter((lora) => lora !== target));
   }
 
   function setStrength(lora: LoraChoice, strength: number | null) {
@@ -159,86 +156,77 @@
   }
 </script>
 
-<!-- the search and the LoRAs, in a dropdown or on a touch screen in a dialog -->
-{#snippet loraList(listClass: string)}
-  <Input class="h-8" name="loraSearch" autocomplete="off" placeholder="Search LoRAs" bind:value={loraSearch} />
-  <div class={['flex flex-col gap-1 overflow-y-auto', listClass]}>
-    {#each loraOptions as option (option.file)}
-      {@const picked = loras.find((lora) => lora.file === option.file)}
-      <!-- a right click or a long press offers the alias -->
-      <ContextMenu.Root>
-        <ContextMenu.Trigger>
-          {#snippet child({ props })}
-            <label
-              {...props}
-              class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm select-none [-webkit-touch-callout:none] hover:bg-muted"
-            >
-              <Checkbox checked={!!picked} onCheckedChange={() => toggleLora(option.file)} />
-              <span class="min-w-0 flex-1 truncate" title={option.name}>{option.label}</span>
-              {#if picked}
-                <Input
-                  class="h-7 w-16 shrink-0 px-1.5 text-center"
-                  type="number"
-                  name="loraStrength"
-                  aria-label="{option.label} strength"
-                  min="0"
-                  max="2"
-                  step="0.05"
-                  bind:value={() => picked.strength, (strength) => setStrength(picked, strength)}
-                />
-              {/if}
-            </label>
-          {/snippet}
-        </ContextMenu.Trigger>
-        <ContextMenu.Content class="min-w-44">
-          <ContextMenu.Item onSelect={() => startAlias(option.file)}>✏️ Set alias</ContextMenu.Item>
-        </ContextMenu.Content>
-      </ContextMenu.Root>
-    {/each}
-    {#if loraListStatus || !loraOptions.length}
-      <span class="px-2 py-1.5 text-sm opacity-60">{loraListStatus ?? 'No LoRA matches'}</span>
+<div class="flex flex-col gap-1.5">
+  <div class="flex items-center gap-1">
+    <SelectMenu value={model} options={modelOptions} class="flex-1" onchange={onmodelchange} onopen={refreshComfyOptions} />
+    {#if pickedGuide}
+      {@const guide = pickedGuide}
+      <Button variant="outline" size="icon-sm" title="About {guide.label}" onclick={() => showGuide(guide.label, guide.guide)}>
+        <InfoIcon class="size-4" />
+      </Button>
+    {/if}
+    {#if hasEffort}
+      <Button variant="outline" size="sm" title="Effort" onclick={() => (effort = effort === 'high' ? 'medium' : 'high')}>
+        {effort === 'high' ? '🔥 High' : '🌙 Medium'}
+      </Button>
+    {/if}
+    <!-- the furry mode is a NovelAI prompt prefix, ComfyUI models have no such thing -->
+    {#if !comfy}
+      <Button variant="outline" size="sm" title="Mode" onclick={() => (mode = mode === 'anime' ? 'furry' : 'anime')}>
+        {MODES[mode].label}
+      </Button>
     {/if}
   </div>
-{/snippet}
 
-<div class="flex items-center gap-1">
-  <SelectMenu value={model} options={modelOptions} class="flex-1" onchange={onmodelchange} onopen={refreshComfyOptions} />
-  {#if pickedGuide}
-    {@const guide = pickedGuide}
-    <Button variant="outline" size="icon-sm" title="About {guide.label}" onclick={() => showGuide(guide.label, guide.guide)}>
-      <InfoIcon class="size-4" />
-    </Button>
-  {/if}
   {#if comfy}
-    <Popover.Root bind:open={() => loraPopoverOpen, setLorasOpen}>
-      <Popover.Trigger
-        class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-w-0 flex-1 justify-between')}
-        title={loras.map((lora) => `${loraLabel(lora.file)} · ${lora.strength}`).join('\n') || 'LoRA'}
-      >
-        <span class="truncate">{loraSummary}</span> ▾
-      </Popover.Trigger>
-      <!-- ticking a LoRA rewrites the prompt, which briefly focuses its box so Ctrl+Z can undo it. a trapped focus
-           would be pulled straight back -->
-      <Popover.Content align="start" class="flex w-72 flex-col gap-1 p-2" trapFocus={false}>
-        {@render loraList('max-h-72')}
-      </Popover.Content>
-    </Popover.Root>
-    {#if touch}
-      <Dialog bind:open={loraDialogOpen} title="LoRAs" menu>
-        {@render loraList('max-h-[60dvh]')}
-      </Dialog>
-    {/if}
-  {/if}
-  {#if hasEffort}
-    <Button variant="outline" size="sm" title="Effort" onclick={() => (effort = effort === 'high' ? 'medium' : 'high')}>
-      {effort === 'high' ? '🔥 High' : '🌙 Medium'}
-    </Button>
-  {/if}
-  <!-- the furry mode is a NovelAI prompt prefix, ComfyUI models have no such thing -->
-  {#if !comfy}
-    <Button variant="outline" size="sm" title="Mode" onclick={() => (mode = mode === 'anime' ? 'furry' : 'anime')}>
-      {MODES[mode].label}
-    </Button>
+    <div class="flex flex-col gap-1">
+      {#each loras as lora (lora.file)}
+        <div class="flex items-center gap-1">
+          <!-- a right click or a long press offers the alias -->
+          <ContextMenu.Root>
+            <ContextMenu.Trigger>
+              {#snippet child({ props })}
+                <div {...props} class="min-w-0 flex-1 [-webkit-touch-callout:none]">
+                  <SelectMenu
+                    bind:value={() => lora.file, (file) => replaceLora(lora, file)}
+                    options={rowLoraOptions(lora.file)}
+                    class="w-full"
+                    title="LoRA · right-click to set alias"
+                    onopen={onLoraMenuOpen}
+                  />
+                </div>
+              {/snippet}
+            </ContextMenu.Trigger>
+            <ContextMenu.Content class="min-w-44">
+              <ContextMenu.Item onSelect={() => startAlias(lora.file)}>✏️ Set alias</ContextMenu.Item>
+            </ContextMenu.Content>
+          </ContextMenu.Root>
+          <Input
+            class="h-8 w-16 shrink-0 px-1.5 text-center"
+            type="number"
+            name="loraStrength"
+            aria-label="{loraLabel(lora.file)} strength"
+            min="-2"
+            max="2"
+            step="0.05"
+            bind:value={() => lora.strength, (strength) => setStrength(lora, strength)}
+          />
+          <Button variant="ghost" size="icon-sm" type="button" title="Remove LoRA" onclick={() => removeLora(lora)}>×</Button>
+        </div>
+      {/each}
+      {#if !loras.length || unselectedLoras.length}
+        <SelectMenu
+          bind:value={() => '', addLora}
+          options={addLoraOptions}
+          class="w-full"
+          title="Add LoRA"
+          onopen={onLoraMenuOpen}
+        />
+      {/if}
+      {#if loraListStatus && !loras.length}
+        <span class="px-1 text-xs opacity-60">{loraListStatus}</span>
+      {/if}
+    </div>
   {/if}
 </div>
 

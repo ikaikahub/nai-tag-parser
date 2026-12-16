@@ -24,7 +24,7 @@ import {
   type ComfyOptions,
   type ComfyWorkflow,
 } from '$lib/comfy';
-import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup, withDropdownLoras } from '$lib/state/comfy.svelte';
+import { comfyOptions, comfyServerStatus, ensureComfyServer, reconcileComfySetup } from '$lib/state/comfy.svelte';
 import { isComfyRecord, saveGeneration, type ComfyRecord, type GenerationRecord } from '$lib/db/generations';
 import { findPreset, qualityPresets, ucPresets, type Resolution } from '$lib/presets';
 import { animaLookupTags, buildAnimaPrompt, buildPrompt, buildTypedPrompt, shuffleLookupTags, shuffleTags } from '$lib/prompt';
@@ -283,11 +283,6 @@ export function buildGeneration({
     seed,
   });
 }
-
-// a past ComfyUI generation's prompt with the tags of the LoRAs it ran with, since the prompt is what picks them.
-// ones made before LoRAs could be written in the prompt don't have them yet
-export const withRecordLoras = (record: GenerationRecord, text: string) =>
-  isComfyRecord(record) ? withDropdownLoras(text, workflowLoras(record.workflow)) : text;
 
 // puts back the settings a past generation ran with, for using its prompt again. its quality tags, UC preset and
 // furry mode were merged into the prompt it sent, so those stay as they are now. a single image of a NovelAI

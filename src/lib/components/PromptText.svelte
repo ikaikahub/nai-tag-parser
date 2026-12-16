@@ -56,8 +56,6 @@
     marker: 'text-primary/70',
     emphasis: 'text-foreground/50',
     text: '',
-    // like <char>, a tint behind it says it's not a tag
-    lora: 'bg-orange-500/20 text-orange-300',
   };
 </script>
 

@@ -25,8 +25,6 @@ const ghosted = (text: string, saved: Record<string, string[]> = {}) =>
 const FILLED_TEMPLATE = [
   '1girl, explicit',
   '',
-  '<lora:anima-turbo-lora-v0.2:1>',
-  '',
   '/o t',
   'solo, looking at viewer, explicit,',
   'uncensored,',
@@ -74,14 +72,6 @@ describe('kinds', () => {
     expect(kinds).toContainEqual(['/x', 'marker']);
     expect(kinds).toContainEqual(['/c', 'marker']);
     expect(kinds).toContainEqual(['indoors', 'text']);
-  });
-
-  test('a LoRA tag is one piece of its own kind', () => {
-    expect(pieces('indoors, <lora:anima turbo:0.8>, smile').map((piece) => [piece.piece, piece.kind])).toEqual([
-      ['indoors', 'text'],
-      ['<lora:anima turbo:0.8>', 'lora'],
-      ['smile', 'text'],
-    ]);
   });
 
   test('an overlay opening is a marker with its name, a closing /o is a marker on its own', () => {

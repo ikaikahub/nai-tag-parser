@@ -16,18 +16,13 @@ import {
   UNDESIRED,
 } from '$lib/promptMarkers';
 
-// <lora:name:strength> picks an Anima LoRA by its file name, the strength can be left out. it isn't sent as a tag
-const LORA_TAG = /(<lora:[^<>\n]*>)/i;
-const LORA_TAGS = new RegExp(LORA_TAG.source, 'gi');
-const LORA_PARTS = /^<lora:(.+?)(?::\s*(-?\d*\.?\d+)\s*)?>$/i;
-
 // NovelAI emphasis: { ] multiply by 1.05, } [ divide, 1.5:: sets a weight and :: resets it
 const EMPHASIS = /(-?\d*\.?\d+::|::|[{}[\]])/;
 const BRACKET_STEP = 1.05;
 
 export type Segment = {
   readonly text: string;
-  readonly kind: 'marker' | 'emphasis' | 'text' | 'lora';
+  readonly kind: 'marker' | 'emphasis' | 'text';
   readonly disabled: boolean;
   readonly weight: number;
   // inside weight syntax, even one that works out to 1 like 1::tag::
@@ -116,14 +111,8 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     openBrackets = 0;
   };
 
-  // a LoRA tag isn't sent, so the comma that follows it isn't either
-  let afterLora = false;
   const addContent = (content: string) => {
     if (disabled) return;
-    if (afterLora && content.trim()) {
-      content = content.replace(/^\s*,/, '');
-      afterLora = false;
-    }
     if (inUndesired) block.undesired += content;
     else block.positive += content;
     if (inExtras && inUndesired) block.extrasUndesired += content;
@@ -161,7 +150,6 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
       if (
         last &&
         last.kind === kind &&
-        kind !== 'lora' &&
         last.disabled === disabled &&
         last.weight === weight &&
         last.emphasised === emphasised &&
@@ -192,16 +180,6 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
           bracketWeight = 1;
         }
         emit(part, 'emphasis');
-      }
-    };
-
-    // a LoRA tag is one piece even with spaces in its name, and stays out of the blocks
-    const readText = (part: string) => {
-      for (const piece of part.split(LORA_TAG)) {
-        if (LORA_TAG.test(piece)) {
-          emit(piece, 'lora');
-          afterLora = !disabled;
-        } else readWords(piece);
       }
     };
 
@@ -286,19 +264,13 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     const tokens = isHeader ? [] : overlayTokens(line);
     let read = 0;
     for (const token of tokens) {
-      readText(line.slice(read, token.start));
+      readWords(line.slice(read, token.start));
       segments.push({ text: line.slice(token.start, token.end), kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
       read = token.end;
       if (/[^\s,]$/.test(line.slice(0, token.start).trimEnd()) && /^\s*[^\s,]/.test(line.slice(read))) addContent(',');
     }
-    if (!isHeader) readText(line.slice(read));
-    // one that ends the line takes the comma before it instead
-    if (afterLora) {
-      if (inUndesired) block.undesired = block.undesired.replace(/,\s*$/, '');
-      else block.positive = block.positive.replace(/,\s*$/, '');
-      afterLora = false;
-    }
-    // disabled text ends with its line. a line with no tags sent, like one of only markers, LoRAs or disabled text,
+    if (!isHeader) readWords(line.slice(read));
+    // disabled text ends with its line. a line with no tags sent, like one of only markers or disabled text,
     // leaves no empty line behind
     const sendsTags = segments.some((segment) => (segment.kind === 'text' || segment.kind === 'emphasis') && !segment.disabled && segment.text.trim());
     disabled = false;
@@ -360,77 +332,6 @@ export function blockEnds(text: string, { lines, spans }: Pick<ReturnType<typeof
     ends[text.slice(0, span.end).split('\n').length - 1]?.push({ marker: span.marker, characterNumber: null });
   }
   return ends;
-}
-
-// a LoRA by its file name without the folder and extension, which is how <lora:> tags name it
-export type PromptLora = { name: string; strength: number };
-
-const loraTag = (lora: PromptLora) => `<lora:${lora.name}:${lora.strength}>`;
-
-export function parseLoraTag(tag: string): PromptLora | null {
-  const match = tag.match(LORA_PARTS);
-  const name = match?.[1].trim();
-  return name ? { name, strength: match![2] ? Number(match![2]) : 1 } : null;
-}
-
-// the LoRA tags that aren't disabled, where they are in the text. a name written twice counts once
-function loraTagsIn(text: string) {
-  const found: (PromptLora & { start: number; end: number })[] = [];
-  const textLines = text.split('\n');
-  let lineStart = 0;
-  // a line of only spaces has no segments, so each line starts where the text says
-  for (const [lineIndex, segments] of parsePrompt(text).lines.entries()) {
-    let offset = lineStart;
-    for (const segment of segments) {
-      const lora = segment.kind === 'lora' && !segment.disabled ? parseLoraTag(segment.text) : null;
-      if (lora) found.push({ ...lora, start: offset, end: offset + segment.text.length });
-      offset += segment.text.length;
-    }
-    lineStart += textLines[lineIndex].length + 1;
-  }
-  return found;
-}
-
-export function promptLoras(text: string): PromptLora[] {
-  const byName = new Map<string, PromptLora>();
-  for (const { name, strength } of loraTagsIn(text)) {
-    if (!byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), { name, strength });
-  }
-  return [...byName.values()];
-}
-
-// the text with these LoRAs' tags. ones already written keep their place and get the new strength, the others are
-// taken out, and new ones go on a line of their own at the end, or join a last line that only has LoRA tags
-export function withPromptLoras(text: string, loras: readonly PromptLora[]) {
-  const wanted = new Map(loras.map((lora) => [lora.name.toLowerCase(), lora]));
-  const written = new Set<string>();
-  const tags = loraTagsIn(text);
-  let result = text;
-  for (const tag of tags.toReversed()) {
-    const key = tag.name.toLowerCase();
-    const lora = wanted.get(key);
-    // the first time a name is written is the one that stays
-    const keeps = lora && !tags.some((other) => other.start < tag.start && other.name.toLowerCase() === key);
-    if (keeps) {
-      written.add(key);
-      result = result.slice(0, tag.start) + loraTag(lora) + result.slice(tag.end);
-      continue;
-    }
-    // the comma after it goes too, or the one before it when it ends the line
-    const rest = result.slice(tag.end);
-    const after = rest.match(/^[ \t]*,[ \t]*/)?.[0].length ?? 0;
-    const endsLine = !after && /^[ \t]*(\n|$)/.test(rest);
-    const before = endsLine ? (result.slice(0, tag.start).match(/,?[ \t]*$/)?.[0].length ?? 0) : 0;
-    result = result.slice(0, tag.start - before) + result.slice(tag.end + after);
-  }
-  const added = loras.filter((lora) => !written.has(lora.name.toLowerCase())).map(loraTag);
-  if (!added.length) return result;
-  const trimmed = result.trimEnd();
-  if (!trimmed) return added.join(', ');
-  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1);
-  const onlyLoras = !lastLine.replace(LORA_TAGS, '').replace(/[\s,]/g, '');
-  if (!onlyLoras) return `${trimmed}\n${added.join(', ')}`;
-  return trimmed + (trimmed.endsWith(',') ? ' ' : ', ') + added.join(', ');
 }
 
 function buildPromptFromBlocks(blocks: readonly Block[]): BuiltPrompt {
@@ -717,11 +618,11 @@ export const characterBlockText = (block: Block) => [CHARACTER, partText(block.o
 export const extrasLine = (block: Block) => `${EXTRAS} ${partText(block.extrasPositive, block.extrasUndesired)}`;
 
 // a character's tags the way a new overlay saves them, without the /c and gender word that go in when it's used, and
-// without any extras. its LoRA tags stay, since the blocks leave them out
+// without any extras
 export function characterTags(text: string) {
   const blocks = parsePrompt(text).blocks;
   const positive = blocks.flatMap((block) => parseTags(ownPositive(block))).filter((tag) => !isGenderWord(tag));
-  return partText(formatTags([...positive, ...promptLoras(text).map(loraTag)]), blocks.map(ownUndesired).join(','));
+  return partText(formatTags(positive), blocks.map(ownUndesired).join(','));
 }
 
 // a /co still waiting for its name
@@ -778,8 +679,8 @@ export function withCountTags(text: string, count: string) {
   return lines.join('\n');
 }
 
-// a piece that's only a tag, without weight syntax, a marker, a LoRA or disabled text
-const isPlainPiece = (piece: string) => !!piece.trim() && !EMPHASIS.test(piece) && !/[/<>]/.test(piece);
+// a piece that's only a tag, without weight syntax, a marker or disabled text
+const isPlainPiece = (piece: string) => !!piece.trim() && !EMPHASIS.test(piece) && !/\//.test(piece);
 
 // the tags shuffleTags needs Danbooru's categories for
 export const shuffleLookupTags = (text: string) => [...new Set(text.split(/[,\n]/).filter(isPlainPiece).map((piece) => piece.trim()))];

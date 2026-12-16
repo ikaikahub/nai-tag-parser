@@ -34,13 +34,13 @@
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { anyComfyServerReachable, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
+  import { anyComfyServerReachable, comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import {
     generationSettings,
-    isTurboModel,
     prompt,
     resetModelSettings,
     setupFor,
+    switchLoras,
     switchModel,
     type GenerationSetup,
   } from '$lib/state/generate.svelte';
@@ -214,12 +214,6 @@
   $effect(() => {
     if (visible && previewComfy) refreshComfyOptions();
   });
-
-  // the same as on the Generate page, whose prompt picks the LoRAs
-  function changeModel(model: string) {
-    switchModel(model);
-    if (isTurboModel(model)) prompt.text = withoutTurboLora(prompt.text);
-  }
 
   // saved as it changes, so the page comes back the same next launch
   $effect(() => {
@@ -870,8 +864,8 @@
       bind:effort={generationSettings.effort}
       bind:mode={generationSettings.mode}
       loras={generationSettings.loras}
-      onmodelchange={changeModel}
-      onloraschange={(loras) => (prompt.text = withDropdownLoras(prompt.text, loras))}
+      onmodelchange={switchModel}
+      onloraschange={switchLoras}
     />
     <Dialog bind:open={previewSettingsOpen} title="🖼️ Generation settings" focusesField={false}>
       <div class="flex flex-col gap-3">

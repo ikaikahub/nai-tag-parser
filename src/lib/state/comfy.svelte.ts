@@ -1,4 +1,3 @@
-import { untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import {
   ANIMA_WORKFLOW,
@@ -17,14 +16,9 @@ import {
   type ChoiceGuide,
   type ComfyOptions,
 } from '$lib/comfy';
-import { promptLoras, withPromptLoras, type PromptLora } from '$lib/prompt';
 import {
   generationSettings,
-  isTurboLora,
   loraFirstSeen,
-  prompt,
-  sameLoras,
-  switchLoras,
   switchModel,
   type GenerationSetup,
   type LoraChoice,
@@ -165,7 +159,7 @@ async function fetchActiveOptions(exclude?: ReadonlySet<string>): Promise<string
       Object.assign(comfyOptions, options, { server, error: '' });
       const seenAt = Date.now();
       for (const file of options.loras) loraFirstSeen[fileBaseName(file)] ??= seenAt;
-      reconcileComfySetup(generationSettings, options, server, { setModel: switchModel, keepLoras: true, notify: true });
+      reconcileComfySetup(generationSettings, options, server, { setModel: switchModel, notify: true });
       return server;
     } catch (e) {
       if (version !== refreshVersion) return comfyOptions.server;
@@ -266,40 +260,3 @@ export function comfyChoices(list: string[], current: string, guide: ChoiceGuide
       };
     });
 }
-
-// LoRAs as the prompt's <lora:> tags name them
-export const asPromptLoras = (loras: readonly LoraChoice[]): PromptLora[] =>
-  loras.map(({ file, strength }) => ({ name: loraName(fileBaseName(file)), strength }));
-
-// picking LoRAs in the Generate page's dropdown writes their tags at the end of its prompt
-export const withDropdownLoras = (text: string, loras: readonly LoraChoice[]) => withPromptLoras(text, asPromptLoras(loras));
-
-// a Turbo model has no use for the Turbo LoRA, so switching the Generate page onto one takes its tag out
-export function withoutTurboLora(text: string) {
-  const written = promptLoras(text);
-  return written.some((lora) => isTurboLora(lora.name)) ? withPromptLoras(text, written.filter((lora) => !isTurboLora(lora.name))) : text;
-}
-
-// the Generate page's LoRAs were only in the dropdown before the prompt could name them
-if (comfyModel(generationSettings.model) && generationSettings.loras.length && !promptLoras(prompt.text).length) {
-  prompt.text = withDropdownLoras(prompt.text, generationSettings.loras);
-}
-
-// the Generate page's prompt is what picks its LoRAs, matched to ComfyUI's files again whenever it lists them. a
-// name ComfyUI doesn't have stays as written, and is left out with a warning when generating
-$effect.root(() => {
-  $effect(() => {
-    if (!comfyModel(generationSettings.model)) return;
-    const written = promptLoras(prompt.text);
-    const installed = [...comfyOptions.loras];
-    untrack(() => {
-      // before ComfyUI has answered, a LoRA keeps the file it had
-      const pickedFiles = generationSettings.loras.map((lora) => lora.file);
-      const loras = written.map(({ name, strength }) => ({
-        file: matchLora(name, installed) || matchLora(name, pickedFiles) || name,
-        strength,
-      }));
-      if (!sameLoras(loras, generationSettings.loras)) switchLoras(loras);
-    });
-  });
-});

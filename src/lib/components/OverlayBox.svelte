@@ -1,29 +1,27 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { page } from '$app/state';
-  import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
   import { ScrollArea } from '$lib/components/ui/scroll-area/index.js';
-  import Dialog from './Dialog.svelte';
-  import PromptEditor from './PromptEditor.svelte';
-  import { openCreateOverlay } from './CreateOverlay.svelte';
-  import { characterTags, parsePrompt } from '$lib/prompt';
-  import { bareTag, renameSpans } from '$lib/overlayText';
+  import { openCreateOverlay, openEditOverlay } from './CreateOverlay.svelte';
+  import { fileBaseName, loraName } from '$lib/comfy';
+  import { parsePrompt } from '$lib/prompt';
+  import { bareTag } from '$lib/overlayText';
   import { parseTags } from '$lib/tags';
   import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
+  import { generationSettings, loraAliases, sameLoras, switchLoras } from '$lib/state/generate.svelte';
   import {
-    fromStored,
+    activeOverlaysIn,
+    applyOverlayLora,
     overlayStore,
     overlaySuggestions,
     pickTemplate,
     prepareOverlayItems,
     removeOverlay,
     saveSuggestion,
-    setOverlayText,
     toggleCharacter,
     toggleTags,
-    toStored,
     updateOverlay,
     type Overlay,
     type OverlayKind,
@@ -74,7 +72,7 @@
   const CHIP = 'flex min-w-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm';
   const CHIP_LABEL = [CHIP, 'cursor-pointer border-foreground/20 select-none [-webkit-touch-callout:none]'];
 
-  // the overlay the menu or an edit window is for
+  // the overlay the context menu is for
   let target = $state<Overlay | null>(null);
   let deleteArmed = $state(false);
 
@@ -85,26 +83,6 @@
     deleteArmed = false;
   }
 
-  let renameOpen = $state(false);
-  let nameInput = $state('');
-  const trimmedName = $derived(nameInput.trim());
-  const nameTaken = $derived(overlayStore.overlays.some((overlay) => overlay !== target && overlay.name === trimmedName));
-
-  let editOpen = $state(false);
-  let tagsInput = $state('');
-  let tagsSelection = $state({ start: 0, end: 0 });
-
-  function startRename() {
-    nameInput = target?.name ?? '';
-    renameOpen = true;
-  }
-
-  function startEdit() {
-    tagsInput = fromStored(target?.text ?? '');
-    tagsSelection = { start: tagsInput.length, end: tagsInput.length };
-    editOpen = true;
-  }
-
   // the first press only arms it and keeps the menu open
   function pressDelete(e: Event) {
     if (!deleteArmed) {
@@ -113,31 +91,6 @@
       return;
     }
     if (target) removeOverlay(target);
-  }
-
-  // the prompt's /o, /t or /co line follows the new name, so the box stays ticked
-  function saveName(e: SubmitEvent) {
-    e.preventDefault();
-    if (!target || !trimmedName || nameTaken) return;
-    const oldName = target.name;
-    target.name = trimmedName;
-    onedit(renameSpans(text, (name) => (name === oldName ? trimmedName : undefined)));
-    renameOpen = false;
-  }
-
-  // a character keeps only its own tags, without a gender word or extras
-  function saveTags() {
-    if (!target) return;
-    const tags = tagsInput.trim();
-    setOverlayText(target, toStored(target.kind === 'character' ? characterTags(tags) : tags));
-    editOpen = false;
-  }
-
-  // the editor stops Enter itself while it's picking a completion
-  function saveOnEnter(e: KeyboardEvent) {
-    if (e.key !== 'Enter' || e.shiftKey || e.defaultPrevented) return;
-    e.preventDefault();
-    saveTags();
   }
 
   const overlayItems = $derived(prepareOverlayItems(text, parsePrompt(text).spans));
@@ -162,10 +115,35 @@
   const anyTemplateOn = $derived(overlayItems.some((item) => item.overlay.kind === 'template' && item.on));
 
   function toggle(overlay: Overlay, on: boolean) {
-    if (overlay.kind === 'character') onedit(toggleCharacter(text, overlay, on));
-    else if (overlay.kind === 'template') onedit(pickTemplate(text, on ? overlay : null));
-    else onedit(toggleTags(text, overlay, on));
+    const previousTemplate =
+      overlay.kind === 'template' ? overlayItems.find((item) => item.overlay.kind === 'template' && item.on && item.overlay !== overlay)?.overlay : undefined;
+    let nextText: string;
+    if (overlay.kind === 'character') nextText = toggleCharacter(text, overlay, on);
+    else if (overlay.kind === 'template') nextText = pickTemplate(text, on ? overlay : null);
+    else nextText = toggleTags(text, overlay, on);
+    onedit(nextText);
+
+    const activeAfter = activeOverlaysIn(nextText);
+    let nextLoras = [...generationSettings.loras];
+    if (previousTemplate) nextLoras = applyOverlayLora(nextLoras, previousTemplate, false, activeAfter);
+    nextLoras = applyOverlayLora(nextLoras, overlay, on, activeAfter);
+    if (!sameLoras(nextLoras, generationSettings.loras)) switchLoras(nextLoras);
   }
+
+  function clearTemplate() {
+    const previous = overlayItems.find((item) => item.overlay.kind === 'template' && item.on)?.overlay;
+    const nextText = pickTemplate(text, null);
+    onedit(nextText);
+    if (!previous) return;
+    const nextLoras = applyOverlayLora(generationSettings.loras, previous, false, activeOverlaysIn(nextText));
+    if (!sameLoras(nextLoras, generationSettings.loras)) switchLoras(nextLoras);
+  }
+
+  const loraTitle = (overlay: Overlay) => {
+    if (!overlay.lora?.file) return '';
+    const label = loraAliases[fileBaseName(overlay.lora.file)] || loraName(fileBaseName(overlay.lora.file));
+    return `LoRA: ${label} · ${overlay.lora.strength}`;
+  };
 </script>
 
 <!-- clicking anywhere on it ticks it, hovering the name shows what it puts in. a template is picked like a radio -->
@@ -174,9 +152,10 @@
     <ContextMenu.Trigger>
       {#snippet child({ props })}
         <label {...props} class={CHIP_LABEL}>
-          <span class="flex min-w-0 flex-1 items-center gap-1.5" title={displayText}>
+          <span class="flex min-w-0 flex-1 items-center gap-1.5" title={[displayText, loraTitle(overlay)].filter(Boolean).join('\n')}>
             <span class="min-w-0 truncate">{overlay.name}</span>
             {#if overlay.gender}<span>{GENDER_EMOJI[overlay.gender]}</span>{/if}
+            {#if overlay.lora?.file}<span class="shrink-0 text-xs" title={loraTitle(overlay)}>🎛️</span>{/if}
             <span class="shrink-0 text-xs opacity-60">
               {tagCount}{#if changes?.added}{' '}+{changes.added}{/if}{#if changes?.removed}{' '}−{changes.removed}{/if}
             </span>
@@ -206,8 +185,7 @@
       {/snippet}
     </ContextMenu.Trigger>
     <ContextMenu.Content class="min-w-44">
-      <ContextMenu.Item onSelect={startRename}>✏️ Rename</ContextMenu.Item>
-      <ContextMenu.Item onSelect={startEdit}>🏷️ Edit tags</ContextMenu.Item>
+      <ContextMenu.Item onSelect={() => target && openEditOverlay(target)}>✏️ Edit</ContextMenu.Item>
       <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
     </ContextMenu.Content>
   </ContextMenu.Root>
@@ -245,7 +223,7 @@
                   class="ml-1 size-4 accent-primary"
                   aria-label="Use no template"
                   checked={!anyTemplateOn}
-                  onchange={() => onedit(pickTemplate(text, null))}
+                  onchange={clearTemplate}
                 />
               </label>
             {/if}
@@ -271,20 +249,3 @@
     </div>
   {/if}
 </div>
-
-<Dialog bind:open={renameOpen} title="✏️ Rename overlay">
-  <form class="flex flex-col gap-3" onsubmit={saveName}>
-    <Input class="w-full" name="overlayName" autocomplete="off" bind:value={nameInput} />
-    {#if nameTaken}<span class="text-xs opacity-70">Another overlay already has this name</span>{/if}
-    <Button type="submit" disabled={!trimmedName || nameTaken}>Save</Button>
-  </form>
-</Dialog>
-
-<Dialog bind:open={editOpen} title="🏷️ Edit {target?.name ?? 'overlay'}">
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="flex flex-col gap-3" onkeydown={saveOnEnter}>
-    <PromptEditor bind:value={tagsInput} bind:selection={tagsSelection} placeholder="Tags" />
-    <span class="text-xs opacity-60">Enter saves, Shift+Enter starts a new line</span>
-    <Button onpointerdown={(e) => e.preventDefault()} onclick={saveTags}>Save</Button>
-  </div>
-</Dialog>

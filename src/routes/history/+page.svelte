@@ -14,7 +14,7 @@
   import PromptText from '$lib/components/PromptText.svelte';
   import { getGenerationDetails } from '$lib/db/generations';
   import { deleteImageRows, selectedImages, setFavourite, toggleFavourite } from '$lib/db/images';
-  import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration, withRecordLoras } from '$lib/generation';
+  import { estimateSetupSeconds, recordSettings, restoreGenerationSettings, runGeneration } from '$lib/generation';
   import type { RestoreMode } from '$lib/state/favourites.svelte';
   import { deleteImages, gallery, galleryDirty, galleryFilter, galleryQuery, galleryTarget, galleryView, refreshHistory, sortGalleryBy, type GalleryItem } from '$lib/state/history.svelte';
   import { allPicked, clearSelection, currentSelection, isSelected, selectAll, selectedCount, selectRange, toggleMany } from '$lib/state/gallerySelection.svelte';
@@ -81,8 +81,7 @@
   // every way of using an image's prompt also goes to it on the Generate tab
   async function use(image: GalleryItem, mode: RestoreMode) {
     const record = mode === 'text' ? null : (await getGenerationDetails(image.generation_id)).record;
-    // one without an image isn't in the Generate tab's history. the prompt goes in first, since it picks the LoRAs
-    await usePrompt(record ? withRecordLoras(record, image.prompt_text) : image.prompt_text, image.src ? image.entry_id : null);
+    await usePrompt(image.prompt_text, image.src ? image.entry_id : null);
     if (record) restoreGenerationSettings(record, mode === 'seed', image.seed);
   }
 

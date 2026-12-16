@@ -5,9 +5,8 @@
   import { overlayTokens } from '$lib/overlayText';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
-  import { comfyModel, fileBaseName, loraName } from '$lib/comfy';
-  import { comfyOptions } from '$lib/state/comfy.svelte';
-  import { generationSettings, loraAliases, loraStrengths } from '$lib/state/generate.svelte';
+  import { comfyModel } from '$lib/comfy';
+  import { generationSettings } from '$lib/state/generate.svelte';
   import { overlayLinesAt } from '$lib/state/overlays.svelte';
 
   let {
@@ -56,23 +55,8 @@
   // the picked model's own tags, like UltraReal's @ tags, complete along with Danbooru's
   const modelTags = $derived(comfyModel(generationSettings.model)?.promptTags ?? []);
 
-  // completions for the tag or <lora: being typed
-  type LoraSuggestion = { file: string; name: string; alias: string | undefined };
-  type Popup = { query: string; index: number } & ({ kind: 'tags'; items: TagSuggestion[] } | { kind: 'loras'; items: LoraSuggestion[] });
-
-  // the name typed after a <lora: before the caret, start is where the <lora: is
-  function loraQueryAt(text: string, cursor: number) {
-    const match = text.slice(text.lastIndexOf('\n', cursor - 1) + 1, cursor).match(/<lora:([^<>:\n]*)$/i);
-    return match ? { query: match[1], start: cursor - match[0].length } : null;
-  }
-
-  // ComfyUI's LoRAs whose name or alias has the query in it
-  function loraSuggestions(query: string): LoraSuggestion[] {
-    const search = query.trim().toLowerCase();
-    return comfyOptions.loras
-      .map((file) => ({ file, name: loraName(fileBaseName(file)), alias: loraAliases[fileBaseName(file)] || undefined }))
-      .filter((lora) => lora.name.toLowerCase().includes(search) || lora.alias?.toLowerCase().includes(search));
-  }
+  // completions for the tag being typed
+  type Popup = { query: string; index: number; items: TagSuggestion[] };
 
   let editorBox = $state<HTMLDivElement>();
   let textarea = $state<HTMLTextAreaElement>();
@@ -160,23 +144,17 @@
   async function lookUp() {
     if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return closePopup();
     const cursor = textarea.selectionStart;
-    const lora = loraQueryAt(textarea.value, cursor);
-    if (lora) {
-      const items = loraSuggestions(lora.query);
-      popup = items.length ? { kind: 'loras', query: lora.query, items, index: 0 } : null;
-      return;
-    }
     const tag = getTagQuery(textarea.value, cursor);
     // an overlay's name isn't a tag to complete
     const line = textarea.value.slice(textarea.value.lastIndexOf('\n', cursor - 1) + 1, cursor);
     if (!tag || cursor <= tag.start || overlayTokens(line).some((token) => token.name !== null)) return closePopup();
-    if (popup?.kind === 'tags' && popup.query === tag.query) return;
+    if (popup?.query === tag.query) return;
 
     const id = ++requestId;
     try {
       const items = await suggestTags(tag.query, modelTags);
       if (id !== requestId) return;
-      popup = items.length ? { kind: 'tags', query: tag.query, items, index: 0 } : null;
+      popup = items.length ? { query: tag.query, items, index: 0 } : null;
     } catch (error) {
       if (id !== requestId) return;
       console.warn('[tag-suggest] lookup failed', error);
@@ -259,28 +237,9 @@
     closePopup();
   }
 
-  // writes the whole tag over the <lora: being typed and the rest of it, if it was already written out
-  function acceptLora(lora: LoraSuggestion) {
-    if (!textarea) return;
-    const text = textarea.value;
-    const cursor = textarea.selectionStart;
-    const query = loraQueryAt(text, cursor);
-    if (!query) return closePopup();
-    const end = cursor + (text.slice(cursor).match(/^[^<>,\n]*>/)?.[0].length ?? 0);
-    const tag = `<lora:${lora.name}:${loraStrengths[lora.file] ?? 1}>`;
-    const insert = /^\s*,/.test(text.slice(end)) ? tag : `${tag}, `;
-    replaceText(query.start, end, insert, query.start + insert.length);
-    closePopup();
-  }
-
   // the list can still show results for what was typed before the last few keys, so those get looked up first
   async function acceptCurrent(index: number) {
     if (!textarea || !popup) return;
-    if (popup.kind === 'loras') {
-      const query = loraQueryAt(textarea.value, textarea.selectionStart);
-      const lora = query?.query === popup.query ? popup.items[index] : query && loraSuggestions(query.query)[0];
-      return lora ? acceptLora(lora) : closePopup();
-    }
     const tag = getTagQuery(textarea.value, textarea.selectionStart);
     if (!tag || tag.query === popup.query) return accept(popup.items[index]);
 
@@ -380,53 +339,34 @@
       style:left="min({caret.left}px, 100% - min(18rem, 100%))"
       onmousedown={(e) => e.preventDefault()}
     >
-      {#if popup.kind === 'loras'}
-        {#each popup.items as lora, index (lora.file)}
-          <button
-            type="button"
-            role="option"
-            aria-selected={index === popup.index}
-            class={['flex w-full items-center gap-2 px-2 py-1 text-left text-xs', index === popup.index ? 'bg-primary/20' : 'hover:bg-muted']}
-            onclick={() => acceptLora(lora)}
-            onmouseenter={() => {
-              if (popup) popup.index = index;
-            }}
-          >
-            <span class="min-w-0 flex-1 truncate">{lora.alias ?? lora.name}</span>
-            {#if lora.alias}<span class="truncate text-[11px] opacity-50">{lora.name}</span>{/if}
-            <span class="text-[10px] uppercase opacity-45">lora</span>
-          </button>
-        {/each}
-      {:else}
-        {#each popup.items as item, index (item.value + ':' + index)}
-          <button
-            type="button"
-            role="option"
-            aria-selected={index === popup.index}
-            class={[
-              'flex w-full items-center gap-2 px-2 py-1 text-left text-xs',
-              index === popup.index ? 'bg-primary/20' : 'hover:bg-muted',
-            ]}
-            onclick={() => accept(item)}
-            onmouseenter={() => {
-              if (popup) popup.index = index;
-            }}
-          >
-            <span class="min-w-0 flex-1 truncate">{item.label}</span>
-            {#if item.antecedent}
-              <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
-            {/if}
-            {#if item.fromModel}
-              <span class="text-[10px] uppercase opacity-45">model</span>
-            {:else if item.category === 'rating'}
-              <span class="text-[10px] uppercase opacity-45">rating</span>
-            {:else}
-              <span class="text-[10px] uppercase opacity-45">{item.category}</span>
-              <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
-            {/if}
-          </button>
-        {/each}
-      {/if}
+      {#each popup.items as item, index (item.value + ':' + index)}
+        <button
+          type="button"
+          role="option"
+          aria-selected={index === popup.index}
+          class={[
+            'flex w-full items-center gap-2 px-2 py-1 text-left text-xs',
+            index === popup.index ? 'bg-primary/20' : 'hover:bg-muted',
+          ]}
+          onclick={() => accept(item)}
+          onmouseenter={() => {
+            if (popup) popup.index = index;
+          }}
+        >
+          <span class="min-w-0 flex-1 truncate">{item.label}</span>
+          {#if item.antecedent}
+            <span class="truncate text-[11px] opacity-50">← {item.antecedent.replaceAll('_', ' ')}</span>
+          {/if}
+          {#if item.fromModel}
+            <span class="text-[10px] uppercase opacity-45">model</span>
+          {:else if item.category === 'rating'}
+            <span class="text-[10px] uppercase opacity-45">rating</span>
+          {:else}
+            <span class="text-[10px] uppercase opacity-45">{item.category}</span>
+            <span class="text-[11px] tabular-nums opacity-50">{item.postCount.toLocaleString()}</span>
+          {/if}
+        </button>
+      {/each}
     </div>
   {/if}
 </div>

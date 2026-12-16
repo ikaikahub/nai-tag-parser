@@ -31,17 +31,17 @@
   import { maxSamples, type Resolution } from '$lib/presets';
   import {
     generationSettings,
-    isTurboModel,
     prompt,
     resetModelSettings,
     setupFor,
+    switchLoras,
     switchModel,
     type GenerationSetup,
   } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { comfyModel } from '$lib/comfy';
   import { referenceImages } from '$lib/state/references.svelte';
-  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
+  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, refreshComfyOptions } from '$lib/state/comfy.svelte';
 
   const isDesktop = new MediaQuery('min-width: 768px');
 
@@ -386,11 +386,6 @@
     else prompt.text = text;
   }
 
-  function changeModel(model: string) {
-    switchModel(model);
-    if (isTurboModel(model)) editPrompt(withoutTurboLora(prompt.text));
-  }
-
   function removeJob(job: Job) {
     for (const preview of job.previews) {
       if (preview.src?.startsWith('blob:')) URL.revokeObjectURL(preview.src);
@@ -477,8 +472,8 @@
       bind:effort={generationSettings.effort}
       bind:mode={generationSettings.mode}
       loras={generationSettings.loras}
-      onmodelchange={changeModel}
-      onloraschange={(loras) => editPrompt(withDropdownLoras(prompt.text, loras))}
+      onmodelchange={switchModel}
+      onloraschange={switchLoras}
     />
 
     <ImageSettings

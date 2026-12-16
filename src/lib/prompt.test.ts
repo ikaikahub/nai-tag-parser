@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { buildAnimaPrompt, buildPrompt, parsePrompt, withPromptLoras } from '$lib/prompt';
+import { buildAnimaPrompt, buildPrompt, parsePrompt } from '$lib/prompt';
 import { fromOldSyntax, fromPlaceholderTemplate } from '$lib/oldPromptSyntax';
 import { characterHeaders, overlaySpans, renameSpans, spanBody, tagKeys, withoutOverlay } from '$lib/overlayText';
 import { parseTags } from '$lib/tags';
@@ -7,8 +7,6 @@ import { parseTags } from '$lib/tags';
 // an overlay's copy in the prompt with a character in it, closed partway through the character's line
 const FILLED_TEMPLATE = [
   '1girl, explicit',
-  '',
-  '<lora:anima-turbo-lora-v0.2:1>',
   '',
   '/o t',
   'solo, looking at viewer, explicit,',
@@ -261,35 +259,6 @@ describe('converting /char ... /c', () => {
   });
 });
 
-describe('LoRAs from the dropdown', () => {
-  const turbo = { name: 'turbo', strength: 1 };
-  const style = { name: 'style', strength: 0.8 };
-
-  test('a new one goes on a line of its own at the end', () => {
-    expect(withPromptLoras('1girl, smile\nsitting', [turbo])).toBe('1girl, smile\nsitting\n<lora:turbo:1>');
-  });
-
-  test('it joins a last line that only has LoRA tags', () => {
-    expect(withPromptLoras('1girl\n<lora:turbo:1>', [turbo, style])).toBe('1girl\n<lora:turbo:1>, <lora:style:0.8>');
-  });
-
-  test('an empty prompt gets just the tag', () => {
-    expect(withPromptLoras('', [turbo])).toBe('<lora:turbo:1>');
-  });
-
-  test('one already written keeps its place and takes the new strength', () => {
-    expect(withPromptLoras('<lora:turbo:0.5>, 1girl\nsmile', [{ name: 'turbo', strength: 1 }])).toBe('<lora:turbo:1>, 1girl\nsmile');
-  });
-
-  test('one taken out of the dropdown leaves the prompt', () => {
-    expect(withPromptLoras('1girl\n<lora:turbo:1>, <lora:style:0.8>', [style])).toBe('1girl\n<lora:style:0.8>');
-  });
-
-  test("a disabled one isn't counted, so the dropdown's goes at the end", () => {
-    expect(withPromptLoras('1girl, //<lora:turbo:1>', [turbo])).toBe('1girl, //<lora:turbo:1>\n<lora:turbo:1>');
-  });
-});
-
 describe('disabled lines', () => {
   test('// stops at the end of its line', () => {
     expect(buildPrompt('smile, //sad\nsitting').base).toBe('smile,\nsitting');
@@ -298,9 +267,5 @@ describe('disabled lines', () => {
   test("a line that's all disabled leaves no gap", () => {
     expect(buildPrompt('smile\n//sad, crying\nsitting').base).toBe('smile\nsitting');
     expect(buildAnimaPrompt('smile\n//sad, crying\nsitting', '', '').positive).toBe('smile\nsitting');
-  });
-
-  test("a line with only LoRA tags leaves no gap", () => {
-    expect(buildAnimaPrompt('smile\n<lora:turbo:1>\nsitting', '', '').positive).toBe('smile\nsitting');
   });
 });

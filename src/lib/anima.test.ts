@@ -80,8 +80,8 @@ describe('tags', () => {
     expect(positive('smile, rating:general')).toBe('safe, smile');
   });
 
-  test("LoRA tags and disabled tags aren't sent", () => {
-    expect(positive('smile, <lora:anima-turbo-lora-v0.2:1>, sitting, //sad')).toBe('smile, sitting');
+  test("disabled tags aren't sent", () => {
+    expect(positive('smile, sitting, //sad')).toBe('smile, sitting');
   });
 });
 
@@ -122,8 +122,6 @@ describe('characters', () => {
     const text = [
       '1girl, explicit',
       '',
-      '<lora:anima-turbo-lora-v0.2:1>',
-      '',
       '/o t',
       'solo, looking at viewer, explicit,',
       'uncensored,',
@@ -152,8 +150,8 @@ describe('looking tags up on Danbooru', () => {
     ).toEqual(['vocaloid', 'hatsune miku', 'smile']);
   });
 
-  test("weights come off, and LoRA, disabled and undesired tags aren't looked up", () => {
-    expect(animaLookupTags('{smile}, 1.2::sitting::, <lora:anima-turbo-lora-v0.2:1>, //sad /u blurry')).toEqual(['smile', 'sitting']);
+  test("weights come off, and disabled and undesired tags aren't looked up", () => {
+    expect(animaLookupTags('{smile}, 1.2::sitting::, //sad /u blurry')).toEqual(['smile', 'sitting']);
   });
 
   test("a character block's tags are looked up too", () => {
