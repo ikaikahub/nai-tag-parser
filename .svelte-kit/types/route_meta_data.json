@@ -1,0 +1,15 @@
+{
+	"/": [
+		"src/routes/+layout.ts",
+		"src/routes/+layout.ts"
+	],
+	"/history": [
+		"src/routes/+layout.ts"
+	],
+	"/suggest": [
+		"src/routes/+layout.ts"
+	],
+	"/tags": [
+		"src/routes/+layout.ts"
+	]
+}

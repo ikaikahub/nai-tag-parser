@@ -1,0 +1,3 @@
+# local only (gitignored): llama.cpp's Vulkan build goes past Windows' 260 character path limit under src-tauri\target
+[build]
+target-dir = "C:\\t\\nai-tag-parser"
