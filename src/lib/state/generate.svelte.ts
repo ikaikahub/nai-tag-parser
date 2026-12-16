@@ -1,5 +1,6 @@
 import { fromOldSyntax } from '$lib/oldPromptSyntax';
 import { animaModel } from '$lib/comfy';
+import { maxSamples } from '$lib/presets';
 import { persisted } from './persisted.svelte';
 
 export type GenerationParams = {
@@ -120,7 +121,8 @@ generationSettings.params = withDefaultParams(generationSettings.model, generati
 // NovelAI models keep their own settings per model; ComfyUI shares all settings except steps and CFG, which only
 // keep two values each (turbo model/LoRA vs normal). normal CFG starts at the model's own. loraStrengths: the last strength each LoRA file had, for when it's
 // picked again. loraAliases: the names given to LoRAs in the dropdown, by file name so another server's folders
-// don't matter
+// don't matter. loraLastUsed and loraFirstSeen: when each LoRA last generated and when it first showed up on a
+// server, by file name, for the dropdown's order
 const savedModelSettings = await persisted('model-settings.json', {
     // quality is missing from settings saved before it was kept per model
     byModel: {} as Record<string, Omit<ModelSettings, 'quality'> & { quality?: string }>,
@@ -129,12 +131,16 @@ const savedModelSettings = await persisted('model-settings.json', {
     comfyScale: { turbo: 1, normal: null as number | null },
     loraStrengths: {} as Record<string, number>,
     loraAliases: {} as Record<string, string>,
+    loraLastUsed: {} as Record<string, number>,
+    loraFirstSeen: {} as Record<string, number>,
 });
 
 if (savedModelSettings.comfy) savedModelSettings.comfy = withLoraList(savedModelSettings.comfy);
 
 export const loraStrengths = savedModelSettings.loraStrengths;
 export const loraAliases = savedModelSettings.loraAliases;
+export const loraLastUsed = savedModelSettings.loraLastUsed;
+export const loraFirstSeen = savedModelSettings.loraFirstSeen;
 
 function savedPerModelSettings(model: string): ModelSettings {
     const defaults = modelDefaults(model);
@@ -195,6 +201,9 @@ function saveCurrent() {
 export function switchModel(model: string) {
     if (model === generationSettings.model) return;
     saveCurrent();
+    // a ComfyUI batch can be bigger than NovelAI allows
+    const { width, height } = generationSettings.size;
+    generationSettings.samples = Math.min(generationSettings.samples, maxSamples(width, height, !!animaModel(model)));
     if (animaModel(model)) {
         const next = animaModel(generationSettings.model)
             ? comfyStateFor(model, $state.snapshot(generationSettings))

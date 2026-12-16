@@ -34,8 +34,16 @@
   import { RESOLUTIONS, type Orientation, type Resolution } from '$lib/presets';
   import { buildPrompt, orderByGroup, tagGroup } from '$lib/prompt';
   import { refreshAccount } from '$lib/state/account.svelte';
-  import { anyComfyServerReachable, comfyOptions, comfyUnavailable, handleUnreachable, reconcileComfySetup, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { generationSettings, modelDefaults, prompt, setupFor, withLoraList, type GenerationSetup } from '$lib/state/generate.svelte';
+  import { anyComfyServerReachable, comfyUnavailable, handleUnreachable, refreshComfyOptions, withDropdownLoras, withoutTurboLora } from '$lib/state/comfy.svelte';
+  import {
+    generationSettings,
+    isTurboModel,
+    prompt,
+    resetModelSettings,
+    setupFor,
+    switchModel,
+    type GenerationSetup,
+  } from '$lib/state/generate.svelte';
   import { expandOverlays } from '$lib/state/overlays.svelte';
   import { gallery, galleryQuery, history, refreshHistory } from '$lib/state/history.svelte';
   import { isBlacklisted, settings, TIPO_FILES, type TipoFile } from '$lib/state/settings.svelte';
@@ -196,12 +204,10 @@
   let lastSeed = $state<number | undefined>();
   // every new candidate gets a preview, otherwise only the ones whose button is pressed
   let previewsOn = $state(promptPage.previewsOn);
-  // the previews' own settings. they start from what the main page's model last used and never change the sidebar
-  let previewSetup = $state<GenerationSetup>(
-    promptPage.previewSetup ? withLoraList($state.snapshot(promptPage.previewSetup)) : setupFor(generationSettings.model),
-  );
-  const previewComfy = $derived(!!comfyModel(previewSetup.model));
-  const previewMedium = $derived(resolveModel(previewSetup.model, previewSetup.effort) !== previewSetup.model);
+  // previews run with the Generate page's settings, only their size is their own
+  const previewSetup = $derived(setupFor(generationSettings.model));
+  const previewComfy = $derived(!!comfyModel(generationSettings.model));
+  const previewMedium = $derived(resolveModel(generationSettings.model, generationSettings.effort) !== generationSettings.model);
   let previewSettingsOpen = $state(false);
 
   // the LoRAs, samplers and schedulers come from ComfyUI, which the sidebar only asks while it has an Anima model
@@ -209,34 +215,19 @@
     if (visible && previewComfy) refreshComfyOptions();
   });
 
-  $effect(() => {
-    const server = comfyOptions.server;
-    if (!server || !previewComfy) return;
-    void comfyOptions.models;
-    void comfyOptions.loras;
-    void comfyOptions.samplers;
-    void comfyOptions.schedulers;
-    untrack(() =>
-      reconcileComfySetup(previewSetup, comfyOptions, server, {
-        setModel: (model) => (previewSetup = setupFor(model, undefined, previewSetup)),
-        setLoras: (loras) => (previewSetup = setupFor(previewSetup.model, loras, previewSetup)),
-        notify: visible,
-      }),
-    );
-  });
+  // the same as on the Generate page, whose prompt picks the LoRAs
+  function changeModel(model: string) {
+    switchModel(model);
+    if (isTurboModel(model)) prompt.text = withoutTurboLora(prompt.text);
+  }
 
   // saved as it changes, so the page comes back the same next launch
   $effect(() => {
     Object.assign(
       promptPage,
-      $state.snapshot({ tags, task, predictMeta, appendCaption, rating, length, count, previewsOn, previewSize, previewSetup }),
+      $state.snapshot({ tags, task, predictMeta, appendCaption, rating, length, count, previewsOn, previewSize }),
     );
   });
-
-  function resetPreviewSetup() {
-    const defaults = modelDefaults(previewSetup.model, previewSetup.loras);
-    Object.assign(previewSetup, { ...defaults, params: { ...defaults.params, seed: previewSetup.params.seed } });
-  }
 
   // null while checking, so the download prompt doesn't flash before the answer
   let downloaded = $state<boolean | null>(null);
@@ -870,29 +861,29 @@
 
     <div class="flex items-center gap-2">
       <span class="flex-1 text-sm">🖼️ Automatically generate previews</span>
-      <Button variant="ghost" size="icon-sm" title="Preview settings" onclick={() => (previewSettingsOpen = true)}>⚙️</Button>
+      <Button variant="ghost" size="icon-sm" title="Generation settings" onclick={() => (previewSettingsOpen = true)}>⚙️</Button>
       <Switch bind:checked={previewsOn} aria-label="Automatically generate previews" />
     </div>
     <!-- shown either way, a preview button on a single candidate uses these too -->
     <ModelBar
-      model={previewSetup.model}
-      bind:effort={previewSetup.effort}
-      bind:mode={previewSetup.mode}
-      loras={previewSetup.loras}
-      onmodelchange={(model) => (previewSetup = setupFor(model, undefined, previewSetup))}
-      onloraschange={(loras) => (previewSetup = setupFor(previewSetup.model, loras, previewSetup))}
+      model={generationSettings.model}
+      bind:effort={generationSettings.effort}
+      bind:mode={generationSettings.mode}
+      loras={generationSettings.loras}
+      onmodelchange={changeModel}
+      onloraschange={(loras) => (prompt.text = withDropdownLoras(prompt.text, loras))}
     />
-    <Dialog bind:open={previewSettingsOpen} title="🖼️ Preview settings" focusesField={false}>
+    <Dialog bind:open={previewSettingsOpen} title="🖼️ Generation settings" focusesField={false}>
       <div class="flex flex-col gap-3">
         <div class="flex flex-wrap items-center gap-1">
-          <PresetMenus model={previewSetup.model} bind:quality={previewSetup.quality} bind:ucPreset={previewSetup.ucPreset} />
+          <PresetMenus model={generationSettings.model} bind:quality={generationSettings.quality} bind:ucPreset={generationSettings.ucPreset} />
         </div>
         <GenerationSettings
-          bind:params={previewSetup.params}
+          bind:params={generationSettings.params}
           medium={previewMedium}
-          model={previewSetup.model}
+          model={generationSettings.model}
           lastSeed={history.items[0]?.images[0]?.seed}
-          onreset={resetPreviewSetup}
+          onreset={resetModelSettings}
         />
       </div>
     </Dialog>

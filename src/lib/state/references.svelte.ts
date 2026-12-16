@@ -1,5 +1,6 @@
 import { BaseDirectory, mkdir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs';
 import { maxSamples } from '$lib/presets';
+import { animaModel } from '$lib/comfy';
 import { generationSettings } from './generate.svelte';
 import { persisted } from './persisted.svelte';
 
@@ -42,7 +43,7 @@ export async function setReference(kind: ReferenceKind, path: string) {
   if (kind === 'base') {
     const size = await fittedSize(path);
     generationSettings.size = size;
-    generationSettings.samples = Math.min(generationSettings.samples, maxSamples(size.width, size.height));
+    generationSettings.samples = Math.min(generationSettings.samples, maxSamples(size.width, size.height, !!animaModel(generationSettings.model)));
   }
   referenceImages[kind] = { path, strength: previous?.strength ?? DEFAULT_STRENGTH[kind] };
   if (previous?.path !== path) await release(previous);

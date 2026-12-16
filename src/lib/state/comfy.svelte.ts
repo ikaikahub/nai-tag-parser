@@ -21,6 +21,7 @@ import { promptLoras, withPromptLoras, type PromptLora } from '$lib/prompt';
 import {
   generationSettings,
   isTurboLora,
+  loraFirstSeen,
   prompt,
   sameLoras,
   switchLoras,
@@ -162,6 +163,8 @@ async function fetchActiveOptions(exclude?: ReadonlySet<string>): Promise<string
       if (version !== refreshVersion) return comfyOptions.server;
       comfyServerStatus[server] = 'online';
       Object.assign(comfyOptions, options, { server, error: '' });
+      const seenAt = Date.now();
+      for (const file of options.loras) loraFirstSeen[fileBaseName(file)] ??= seenAt;
       reconcileComfySetup(generationSettings, options, server, { setModel: switchModel, keepLoras: true, notify: true });
       return server;
     } catch (e) {

@@ -32,6 +32,7 @@ import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
 import { joinTags, parseTags } from '$lib/tags';
 import {
   generationSettings,
+  loraLastUsed,
   prompt,
   setupFor,
   switchLoras,
@@ -564,6 +565,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     });
   }
 
+  const finishedAt = performance.now();
+  if (isComfyRecord(record)) for (const lora of workflowLoras(record.workflow)) loraLastUsed[fileBaseName(lora.file)] = Date.now();
   // a ComfyUI run that never sampled came straight from its cache, the same settings as last time
   if (!isComfyRecord(record) || firstStepAt !== null) {
     // a model whose loader is cached can still have to move back onto the GPU, which shows as a first step
@@ -590,6 +593,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
 
   const built = buildPrompt(promptText);
   const tags = parseTags(joinTags(built.base, ...built.characters.map((character) => character.prompt)));
-  const { generationId, imageIds } = await saveGeneration(record, promptText, size, tags, saved, (await options.groupId) ?? null);
+  const seconds = (finishedAt - (runningSince ?? startedAt)) / 1000;
+  const { generationId, imageIds } = await saveGeneration(record, promptText, size, tags, saved, (await options.groupId) ?? null, seconds);
   return { generationId, images: saved.map((image, index) => ({ ...image, id: imageIds[index] })) };
 }

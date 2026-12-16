@@ -180,7 +180,7 @@ export async function linkOldCandidates() {
 }
 
 // the Prompts page as it was left, kept between launches. the choices are checked against the page's own lists
-// there, an empty Input starts from the main prompt and a missing preview size or setup from the main page's
+// there, an empty Input starts from the main prompt and a missing preview size from the main page's
 export const promptPage = await persisted('prompts-page.json', {
   tags: '',
   task: 'none' as string,
@@ -191,7 +191,6 @@ export const promptPage = await persisted('prompts-page.json', {
   count: 4,
   previewsOn: false,
   previewSize: null as Resolution | null,
-  previewSetup: null as GenerationSetup | null,
   suggestQuery: '',
   suggestTypes: ['general', 'character', 'copyright', 'artist'] as RelatedTagType[],
 });

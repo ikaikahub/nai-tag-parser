@@ -105,7 +105,7 @@
       return;
     }
     if (localPreviewProgress.has(image.id)) return;
-    const setup = promptPage.previewSetup ?? setupFor(generationSettings.model);
+    const setup = setupFor(generationSettings.model);
     const size = promptPage.previewSize ?? { ...generationSettings.size };
     if (comfyModel(setup.model) && !(await anyComfyServerReachable())) {
       comfyUnavailable.open = true;

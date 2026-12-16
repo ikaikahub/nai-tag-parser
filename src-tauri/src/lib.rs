@@ -491,6 +491,13 @@ pub fn run() {
         sql: "CREATE INDEX IF NOT EXISTS generation_image_by_image ON generation_image (image_id);
               CREATE INDEX IF NOT EXISTS prompt_candidates_by_image ON prompt_candidates (image_id);",
         kind: MigrationKind::Up,
+    },
+    Migration {
+        version: 13,
+        description: "generation_seconds",
+        sql: "-- how long a generation took from when it started running, for comparing models and samplers
+                ALTER TABLE generations ADD COLUMN seconds REAL NULL;",
+        kind: MigrationKind::Up,
     }];
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init());

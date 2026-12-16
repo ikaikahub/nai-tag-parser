@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { Button } from '$lib/components/ui/button/index.js';
   import ResolutionPicker from './ResolutionPicker.svelte';
+  import SliderField from './SliderField.svelte';
   import type { Resolution } from '$lib/presets';
 
   let {
@@ -21,10 +21,5 @@
 <div class="flex flex-col gap-2">
   <ResolutionPicker bind:size={() => size, setSize} />
 
-  <span class="text-sm font-semibold">Number of images</span>
-  <div class="flex w-full gap-1">
-    {#each Array.from({ length: max }, (_, i) => i + 1) as n (n)}
-      <Button variant={samples === n ? 'default' : 'outline'} size="sm" class="flex-1" onclick={() => (samples = n)}>{n}</Button>
-    {/each}
-  </div>
+  <SliderField label="Number of images" bind:value={samples} min={1} {max} />
 </div>

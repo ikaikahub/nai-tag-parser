@@ -18,6 +18,7 @@
   let {
     images,
     size,
+    prompt,
     pending = false,
     focusedId = null,
     slideDirection = 0,
@@ -26,6 +27,8 @@
   }: {
     images: Image[];
     size: Resolution;
+    // shown in full when the mouse rests on an image
+    prompt?: string;
     pending?: boolean;
     // in a batch, the image shown alone at full size, which the page keeps so stepping can move it between batches
     focusedId?: number | null;
@@ -144,7 +147,7 @@
       style:height="{box?.height ?? 0}px"
     >
       {#if pending}
-        <div class="grid size-full place-items-center overflow-hidden">
+        <div class="grid size-full place-items-center overflow-hidden" title={prompt}>
           {#if image.src}
             <img src={image.src} alt="" draggable="false" decoding="async" class={['size-full object-contain', settings.blurStreamed && 'blur-lg']} />
           {:else}
@@ -154,7 +157,7 @@
       {:else if image.src}
         <!-- a batch's grid image opens it on its own, which a tap closes again. a single image has nothing to tap for -->
         <ImageMenu actions={image.relative_path ? savedImageActions(image.id, image.relative_path) : undefined}>
-        <div class={['size-full', images.length > 1 && (image.id === focusedId ? 'cursor-zoom-out' : 'cursor-zoom-in')]}>
+        <div class={['size-full', images.length > 1 && (image.id === focusedId ? 'cursor-zoom-out' : 'cursor-zoom-in')]} title={prompt}>
           <ZoomableImage
             bind:this={zoomables[image.id]}
             src={image.src}

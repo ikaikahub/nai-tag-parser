@@ -56,10 +56,11 @@ export async function saveGeneration(
     tags: string[],
     images: { path: string; seed: number }[],
     groupId: number | null = null,
+    seconds: number | null = null,
 ) {
     const generation = await db.execute(
-        'INSERT INTO generations (parameters_json, prompt_text, width, height, group_id) VALUES ($1, $2, $3, $4, $5)',
-        [JSON.stringify(record), promptText, size.width, size.height, groupId],
+        'INSERT INTO generations (parameters_json, prompt_text, width, height, group_id, seconds) VALUES ($1, $2, $3, $4, $5, $6)',
+        [JSON.stringify(record), promptText, size.width, size.height, groupId, seconds],
     );
     const generationId = generation.lastInsertId!;
 
@@ -133,12 +134,14 @@ export type GenerationDetails = {
     createdAt: string;
     promptText: string;
     record: GenerationRecord;
+    // null for ones made before it was saved, and prompts saved without an image
+    seconds: number | null;
 };
 
 export async function getGenerationDetails(id: number): Promise<GenerationDetails> {
-    const [row] = await db.select<{ created_at: string; prompt_text: string; parameters_json: string }[]>(
-        'SELECT created_at, prompt_text, parameters_json FROM generations WHERE id = $1',
+    const [row] = await db.select<{ created_at: string; prompt_text: string; parameters_json: string; seconds: number | null }[]>(
+        'SELECT created_at, prompt_text, parameters_json, seconds FROM generations WHERE id = $1',
         [id],
     );
-    return { createdAt: row.created_at, promptText: row.prompt_text, record: JSON.parse(row.parameters_json) };
+    return { createdAt: row.created_at, promptText: row.prompt_text, record: JSON.parse(row.parameters_json), seconds: row.seconds };
 }

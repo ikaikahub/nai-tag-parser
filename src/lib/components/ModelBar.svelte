@@ -12,7 +12,7 @@
   import { animaChoices, comfyModel, fileBaseName, loraName, type ModelGuide } from '$lib/comfy';
   import { MODELS, MODES } from '$lib/napi';
   import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
-  import { loraAliases, loraStrengths, type LoraChoice } from '$lib/state/generate.svelte';
+  import { loraAliases, loraFirstSeen, loraLastUsed, loraStrengths, type LoraChoice } from '$lib/state/generate.svelte';
 
   let {
     model,
@@ -71,10 +71,17 @@
   const loraLabel = (file: string) => loraAlias(file) ?? loraName(fileBaseName(file));
 
   let loraSearch = $state('');
-  // the picked ones first, worked out when the dropdown opens so ticking one doesn't move it. ones that show up while
-  // it's open go last
+  // the picked ones first, then the most recently generated with, then the ones never used, newest on the server
+  // first. worked out when the dropdown opens so ticking one doesn't move it, ones that show up while it's open go last
   let loraOrder = $state<readonly string[]>([]);
-  const orderLoras = () => (loraOrder = [...new Set([...loras.map((lora) => lora.file), ...comfyOptions.loras])]);
+  const usedAt = (file: string) => loraLastUsed[fileBaseName(file)] ?? 0;
+  const seenAt = (file: string) => loraFirstSeen[fileBaseName(file)] ?? 0;
+  const orderLoras = () => {
+    const recent = comfyOptions.loras.toSorted(
+      (first, second) => usedAt(second) - usedAt(first) || seenAt(second) - seenAt(first) || loraLabel(first).localeCompare(loraLabel(second)),
+    );
+    loraOrder = [...new Set([...loras.map((lora) => lora.file), ...recent])];
+  };
   // the picked LoRAs stay listed before ComfyUI has answered, or after their files are gone. search finds a LoRA by
   // its alias or its file name
   const loraOptions = $derived.by(() => {

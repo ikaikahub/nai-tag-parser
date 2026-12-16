@@ -20,14 +20,24 @@
   import ModelBar from '$lib/components/ModelBar.svelte';
   import PromptPreview from '$lib/components/PromptPreview.svelte';
   import { comfyAddresses, settings } from '$lib/state/settings.svelte';
-  import { comfyPasses, runGeneration, timingModel, type GenerationOptions } from '$lib/generation';
+  import { comfyPasses, runGeneration, setupFromRecord, timingModel, type GenerationOptions } from '$lib/generation';
+  import { getGenerationDetails } from '$lib/db/generations';
+  import GenerationInfo from '$lib/components/GenerationInfo.svelte';
   import { registerMainPage } from '$lib/state/mainPage.svelte';
   import { characterCount } from '$lib/state/overlays.svelte';
   import { estimateGenerationSeconds, formatSeconds, GenerationProgress } from '$lib/state/generationTimes.svelte';
   import { anlasCost, MEDIUM_PARAMS, resolveModel } from '$lib/napi';
   import { account, refreshAccount } from '$lib/state/account.svelte';
   import { maxSamples, type Resolution } from '$lib/presets';
-  import { generationSettings, isTurboModel, prompt, resetModelSettings, setupFor, switchModel } from '$lib/state/generate.svelte';
+  import {
+    generationSettings,
+    isTurboModel,
+    prompt,
+    resetModelSettings,
+    setupFor,
+    switchModel,
+    type GenerationSetup,
+  } from '$lib/state/generate.svelte';
   import PresetMenus from '$lib/components/PresetMenus.svelte';
   import { comfyModel } from '$lib/comfy';
   import { referenceImages } from '$lib/state/references.svelte';
@@ -124,13 +134,37 @@
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) historySelection.entryId = Number((entry.target as HTMLElement).dataset.id);
+          if (!entry.isIntersecting) continue;
+          const { id, job } = (entry.target as HTMLElement).dataset;
+          viewedJobId = job === undefined ? null : Number(job);
+          if (id !== undefined) historySelection.entryId = Number(id);
         }
       },
       { root: feed, threshold: 0.6 },
     );
     feedObserver = observer;
     return () => observer.disconnect();
+  });
+
+  // the settings of the generation in view, shown above the feed for comparing them. a job in view shows what it
+  // was queued with
+  let viewedJobId = $state<number | null>(null);
+  const viewedJob = $derived(jobs.find((job) => job.id === viewedJobId));
+  let viewedEntry = $state<{ id: number; setup: GenerationSetup; size: Resolution; seconds: number | null } | null>(null);
+
+  $effect(() => {
+    const id = historySelection.entryId;
+    if (id === null) return;
+    getGenerationDetails(id).then(({ record, seconds }) => {
+      if (historySelection.entryId !== id) return;
+      const { setup, size } = setupFromRecord(record, untrack(() => setupFor(generationSettings.model)));
+      viewedEntry = { id, setup, size, seconds };
+    });
+  });
+
+  const viewedSeed = $derived.by(() => {
+    const images = history.items.find((entry) => entry.id === viewedEntry?.id)?.images;
+    return (images?.find((image) => image.id === focused?.imageId) ?? images?.[0])?.seed ?? null;
   });
 
   function observeFeedItem(el: HTMLElement) {
@@ -450,7 +484,7 @@
     <ImageSettings
       bind:size={generationSettings.size}
       bind:samples={generationSettings.samples}
-      limit={(size) => maxSamples(size.width, size.height)}
+      limit={(size) => maxSamples(size.width, size.height, comfy)}
     />
 
     <GenerationSettings
@@ -510,12 +544,17 @@
   </BaseSidebar>
 
   <section class="flex h-full min-w-0 flex-1 max-md:pb-15">
-    <div class="relative min-w-0 flex-1">
+    <div class="relative flex min-w-0 flex-1 flex-col">
+      {#if viewedJob?.options.setup}
+        <GenerationInfo setup={viewedJob.options.setup} size={viewedJob.size} seed={viewedJob.options.setup.params.seed} seconds={null} />
+      {:else if viewedEntry}
+        <GenerationInfo setup={viewedEntry.setup} size={viewedEntry.size} seed={viewedSeed} seconds={viewedEntry.seconds} />
+      {/if}
       {#if history.items.length || jobs.length}
         <div
           bind:this={feed}
           class={[
-            'flex h-full snap-mandatory [overflow-anchor:none] [scrollbar-width:none]',
+            'flex min-h-0 flex-1 snap-mandatory [overflow-anchor:none] [scrollbar-width:none]',
             isDesktop.current ? 'snap-y flex-col gap-[10dvh] overflow-y-auto' : 'snap-x gap-4 overflow-x-auto',
             // while a batch's image is open on a phone, a swipe steps to the next image instead of the next generation
             focused && !isDesktop.current && 'overflow-hidden!',
@@ -526,8 +565,8 @@
           <!-- every job has a card of its own, the newest on top like the history under them -->
           {#each reversedJobs as job (job.id)}
             {@const status = job.progress.status(now)}
-            <div class="relative h-full w-full shrink-0 snap-start snap-always" data-job={job.id}>
-              <GenerationView pending size={job.size} images={job.previews} />
+            <div class="relative h-full w-full shrink-0 snap-start snap-always" data-job={job.id} {@attach observeFeedItem}>
+              <GenerationView pending size={job.size} images={job.previews} prompt={job.options.promptText} />
               {#if status}
                 <Badge variant="secondary" class="absolute top-3 left-1/2 -translate-x-1/2 text-sm whitespace-nowrap">{status}</Badge>
               {/if}
@@ -538,6 +577,7 @@
               <GenerationView
                 images={entry.images}
                 size={entry}
+                prompt={entry.prompt_text}
                 focusedId={focused?.entryId === entry.id ? focused.imageId : null}
                 slideDirection={focused?.entryId === entry.id ? focused.direction : 0}
                 onfocus={(imageId) => (focused = imageId === null ? null : { entryId: entry.id, imageId, direction: 0 })}
@@ -547,11 +587,11 @@
           {/each}
         </div>
       {:else}
-        <p class="grid h-full place-items-center opacity-50">No generations yet!</p>
+        <p class="grid flex-1 place-items-center opacity-50">No generations yet!</p>
       {/if}
 
       {#if scrolledAway}
-        <div class="absolute top-2 left-1/2 -translate-x-1/2" transition:fade={{ duration: ANIMATION_MS }}>
+        <div class="absolute top-8 left-1/2 -translate-x-1/2" transition:fade={{ duration: ANIMATION_MS }}>
           <Button variant="outline" size="sm" onclick={() => scrollFeedTo(0)}>
             {isDesktop.current ? '⬆️' : '⬅️'} Newest
           </Button>

@@ -118,6 +118,8 @@ export const RESOLUTIONS: Record<string, Partial<Record<Orientation, Resolution>
     },
 };
 
-export function maxSamples(width: number, height: number) {
+// NovelAI's own limit. ComfyUI has none, past 8 a batch mostly just runs out of VRAM
+export function maxSamples(width: number, height: number, comfy: boolean) {
+    if (comfy) return 8;
     return width * height <= 409600 ? 6 : 4;
 }
