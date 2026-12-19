@@ -32,7 +32,8 @@
   let countRect = $state<DOMRectReadOnly>();
 
   // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
-  const TEXT_LAYOUT = 'pl-3 pr-16 py-2 text-sm leading-6 whitespace-pre-wrap break-words';
+  const TEXT_LAYOUT =
+    'pl-3 pr-16 py-2 font-sans text-sm leading-6 whitespace-pre-wrap break-words [-webkit-text-size-adjust:none] [text-size-adjust:none] [font-kerning:none] [font-variant-ligatures:none]';
   const COPIED_MS = 1500;
 
   let copied = $state(false);
@@ -71,10 +72,28 @@
   // bumped whenever the popup closes or a new lookup starts, so stale responses are dropped
   let requestId = 0;
   let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+  let composing = false;
+  // tracks the textarea's own selection so typing/IME doesn't trigger a stale setSelectionRange snap-back
+  let lastSyncedSelection = { start: 0, end: 0 };
+
+  function syncSelectionFromTextarea() {
+    if (!textarea || composing) return;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    lastSyncedSelection = { start, end };
+    if (selection.start !== start || selection.end !== end) {
+      selection = { start, end };
+    }
+  }
 
   $effect(() => {
-    if (textarea && (textarea.selectionStart !== selection.start || textarea.selectionEnd !== selection.end)) {
-      textarea.setSelectionRange(selection.start, selection.end);
+    const start = selection.start;
+    const end = selection.end;
+    if (composing || !textarea) return;
+    if (start === lastSyncedSelection.start && end === lastSyncedSelection.end) return;
+    lastSyncedSelection = { start, end };
+    if (textarea.selectionStart !== start || textarea.selectionEnd !== end) {
+      textarea.setSelectionRange(start, end);
     }
   });
 
@@ -116,7 +135,7 @@
 
   function onselectionchange() {
     if (textarea && document.activeElement === textarea) {
-      selection = { start: textarea.selectionStart, end: textarea.selectionEnd };
+      syncSelectionFromTextarea();
     }
   }
 
@@ -127,6 +146,7 @@
   }
 
   function oninput(e: Event) {
+    syncSelectionFromTextarea();
     // a line break typed after a /co, /t or /o line naming a saved overlay writes out the rest of its lines
     const inputType = (e as InputEvent).inputType;
     if (textarea && inputType?.startsWith('insert') && inputType !== 'insertFromPaste' && textarea.selectionStart === textarea.selectionEnd) {
@@ -174,6 +194,7 @@
     if (!edited) textarea.setRangeText(insert, start, end);
     textarea.setSelectionRange(caretAfter, caretAfter);
     value = textarea.value;
+    syncSelectionFromTextarea();
   }
 
   // editing commands only act on the focused box. a box that wasn't focused is focused without bringing up a phone's
@@ -221,6 +242,7 @@
   export function focus() {
     textarea?.focus();
     textarea?.setSelectionRange(value.length, value.length);
+    syncSelectionFromTextarea();
   }
 
   function accept(item: TagSuggestion) {
@@ -303,13 +325,26 @@
     style:text-indent={countTags && countRect ? `${countRect.width}px` : undefined}
     spellcheck="false"
     autocorrect="off"
+    autocapitalize="off"
+    autocomplete="off"
     class={[
       TEXT_LAYOUT,
-      'absolute inset-0 size-full resize-none overflow-hidden bg-transparent text-transparent caret-foreground outline-none',
+      'absolute inset-0 m-0 box-border size-full resize-none overflow-hidden border-0 bg-transparent text-transparent caret-foreground outline-none',
       'placeholder:text-foreground/40',
     ]}
     {oninput}
     {onkeydown}
+    oncompositionstart={() => (composing = true)}
+    oncompositionend={() => {
+      composing = false;
+      syncSelectionFromTextarea();
+    }}
+    onscroll={() => {
+      if (textarea) {
+        textarea.scrollTop = 0;
+        textarea.scrollLeft = 0;
+      }
+    }}
     onclick={closePopup}
     onblur={closePopup}
   ></textarea>

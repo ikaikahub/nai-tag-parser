@@ -60,6 +60,10 @@ android {
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            packaging {
+                // compresses libnai_ats_lib.so (~19 MB raw -> ~8 MB) inside the APK
+                jniLibs.useLegacyPackaging = true
+            }
             optimization {
                enable = true
             }

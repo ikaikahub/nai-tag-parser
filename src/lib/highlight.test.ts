@@ -188,6 +188,10 @@ describe('ghost end markers', () => {
   test('a closed overlay, or one with nothing in it yet, gets none', () => {
     expect(ends('/o Pose\nsitting /o\n/o Room')).toEqual(['', '', '']);
   });
+
+  test('a character line before a closing /t on the next line keeps its ghost /c on its own line', () => {
+    expect(ends('/t Scene\n/c\n/t')).toEqual(['', '/c0', '']);
+  });
 });
 
 describe('a /co being typed', () => {

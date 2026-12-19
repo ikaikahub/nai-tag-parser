@@ -166,25 +166,25 @@ describe('sending', () => {
 describe('templates', () => {
   test('picking one puts it at the end between /t lines', () => {
     addScene();
-    expect(pickTemplate('smile', named('Scene'))).toBe('smile\n\n/t Scene\nindoors\n/x sitting /t');
+    expect(pickTemplate('smile', named('Scene'))).toBe('smile\n\n/t Scene\nindoors\n/x sitting\n/t');
   });
 
   test('a character picked with it goes into its /x', () => {
     addScene();
     addMiku();
-    expect(tick(pickTemplate('', named('Scene')), ['Miku', true])).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting /t');
+    expect(tick(pickTemplate('', named('Scene')), ['Miku', true])).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting\n/t');
   });
 
   test('a character that was already on moves into it', () => {
     addScene();
     addMiku();
-    expect(pickTemplate(tick('', ['Miku', true]), named('Scene'))).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting /t');
+    expect(pickTemplate(tick('', ['Miku', true]), named('Scene'))).toBe('/t Scene\nindoors\n/co Miku\n/c hatsune miku, long hair\n/x sitting\n/t');
   });
 
   test('turning a character off in it keeps its /x for the next one', () => {
     addScene();
     addMiku();
-    expect(tick(pickTemplate('', named('Scene')), ['Miku', true], ['Miku', false])).toBe('/t Scene\nindoors\n/x sitting /t');
+    expect(tick(pickTemplate('', named('Scene')), ['Miku', true], ['Miku', false])).toBe('/t Scene\nindoors\n/x sitting\n/t');
   });
 
   test('picking none takes it out, and its characters stay', () => {
@@ -199,7 +199,7 @@ describe('templates', () => {
     addOverlay('Beach', 'outdoors, beach\n/x swimsuit', 'template');
     addMiku();
     const text = tick(pickTemplate('', named('Scene')), ['Miku', true]);
-    expect(pickTemplate(text, named('Beach'))).toBe('/t Beach\noutdoors, beach\n/co Miku\n/c hatsune miku, long hair\n/x swimsuit /t');
+    expect(pickTemplate(text, named('Beach'))).toBe('/t Beach\noutdoors, beach\n/co Miku\n/c hatsune miku, long hair\n/x swimsuit\n/t');
   });
 
   test("its characters and the count tags aren't changes to it", () => {
@@ -217,7 +217,7 @@ describe('tags overlays', () => {
   test('one goes at the end between /o lines, and comes out again', () => {
     addOverlay('Pose', 'sitting, smile', 'tags');
     const text = toggleTags('indoors', named('Pose'), true);
-    expect(text).toBe('indoors\n\n/o Pose\nsitting, smile /o');
+    expect(text).toBe('indoors\n\n/o Pose\nsitting, smile\n/o');
     expect(toggleTags(text, named('Pose'), false)).toBe('indoors');
   });
 });
@@ -233,7 +233,7 @@ describe('a line break after an overlay line', () => {
   test("a template's content and its closing /t are written out, the caret before the /t", () => {
     addScene();
     const text = '/t Scene\n';
-    expect(overlayLinesAt(text, text.length)).toEqual({ insert: 'indoors\n/x sitting /t', caret: text.length + 18 });
+    expect(overlayLinesAt(text, text.length)).toEqual({ insert: 'indoors\n/x sitting\n/t', caret: text.length + 18 });
   });
 
   test("nothing is written for one that's already filled in or isn't saved", () => {
@@ -272,7 +272,7 @@ describe('suggestions', () => {
 
   test('saving the whole prompt puts it between /o lines', () => {
     const prompt = overlaySuggestions('indoors, smile', new Map()).find((suggestion) => suggestion.key === 'prompt')!;
-    expect(saveSuggestion('indoors, smile', prompt)).toBe('/o Prompt\nindoors, smile /o');
+    expect(saveSuggestion('indoors, smile', prompt)).toBe('/o Prompt\nindoors, smile\n/o');
   });
 });
 

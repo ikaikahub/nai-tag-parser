@@ -90,7 +90,7 @@
   let type = $state<OverlayType>('tags');
   let loraEnabled = $state(false);
   let loraFile = $state('');
-  let loraStrength = $state(1);
+  let loraStrengthInput = $state('1');
   // the Danbooru lookup only picks a type for a dialog that's still the same one and wasn't picked in by hand
   let openCount = 0;
   let typePicked = false;
@@ -138,7 +138,7 @@
     type = gender ?? 'tags';
     loraEnabled = false;
     loraFile = comfyOptions.loras[0] ?? '';
-    loraStrength = loraFile ? (loraStrengths[loraFile] ?? 1) : 1;
+    loraStrengthInput = String(loraFile ? (loraStrengths[loraFile] ?? 1) : 1);
     typePicked = false;
     picked = null;
     source = selected === null ? prompt.text : '';
@@ -165,7 +165,7 @@
     categories = new Map();
     loraEnabled = !!overlay.lora?.file;
     loraFile = overlay.lora?.file || comfyOptions.loras[0] || '';
-    loraStrength = overlay.lora?.strength ?? (loraFile ? (loraStrengths[loraFile] ?? 1) : 1);
+    loraStrengthInput = String(overlay.lora?.strength ?? (loraFile ? (loraStrengths[loraFile] ?? 1) : 1));
     dialogOpen = true;
   }
 
@@ -178,13 +178,13 @@
     loraEnabled = checked;
     if (checked && !loraFile && comfyOptions.loras.length) {
       loraFile = comfyOptions.loras[0];
-      loraStrength = loraStrengths[loraFile] ?? 1;
+      loraStrengthInput = String(loraStrengths[loraFile] ?? 1);
     }
   }
 
   function onLoraFileChange(file: string) {
     loraFile = file;
-    if (file) loraStrength = loraStrengths[file] ?? 1;
+    if (file) loraStrengthInput = String(loraStrengths[file] ?? 1);
   }
 
   // the tags field is focused, so Enter saves it straight away
@@ -203,7 +203,8 @@
   function save(e?: Event) {
     e?.preventDefault();
     if (!trimmedName || !tagsInput.trim() || (editing && nameTaken)) return;
-    const lora = loraEnabled && loraFile ? { file: loraFile, strength: Number.isFinite(loraStrength) ? loraStrength : 1 } : null;
+    const parsedStrength = Number(loraStrengthInput.trim());
+    const lora = loraEnabled && loraFile ? { file: loraFile, strength: Number.isFinite(parsedStrength) && loraStrengthInput.trim() !== '' ? parsedStrength : 1 } : null;
     if (editing) {
       const { oldName, newName } = editOverlay(editing, { name: trimmedName, text: tagsInput, type, lora });
       if (oldName !== newName) {
@@ -266,13 +267,11 @@
           />
           <Input
             class="h-8 w-16 shrink-0 px-1.5 text-center"
-            type="number"
+            type="text"
+            inputmode="decimal"
             name="overlayLoraStrength"
             aria-label="Overlay LoRA strength"
-            min="-2"
-            max="2"
-            step="0.05"
-            bind:value={loraStrength}
+            bind:value={loraStrengthInput}
           />
         </div>
       {/if}

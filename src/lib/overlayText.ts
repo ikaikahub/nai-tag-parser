@@ -176,7 +176,7 @@ export const overlayNames = (text: string) => new Set([...overlaySpans(text), ..
 // the space after it
 export const withoutBlankEnd = (text: string) => text.replace(/\n\s*$/, '');
 
-const closed = (marker: SpanMarker, name: string, body: string) => `${marker} ${name}\n${body.trim()} ${marker}`;
+const closed = (marker: SpanMarker, name: string, body: string) => `${marker} ${name}\n${body.trim()}\n${marker}`;
 
 export function withOverlay(text: string, name: string, body: string, marker: SpanMarker = OVERLAY) {
   return [withoutBlankEnd(text), closed(marker, name, body)].filter((part) => part.trim()).join('\n\n');

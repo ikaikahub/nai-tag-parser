@@ -136,7 +136,7 @@ export function setOverlayText(overlay: Overlay, text: string, updated = new Set
       .filter((span) => span.name === `@${overlay.id}`)
       .reduceRight((result, span) => {
         const copy = mergeOverlayChange(spanBody(result, span), before, text);
-        return `${result.slice(0, span.nameEnd)}\n${copy}${span.closed ? ' ' : ''}${result.slice(span.bodyEnd)}`;
+        return `${result.slice(0, span.nameEnd)}\n${copy}${span.closed ? '\n' : ''}${result.slice(span.bodyEnd)}`;
       }, parent.text);
     if (merged !== parent.text) setOverlayText(parent, merged, updated);
   }
@@ -414,7 +414,7 @@ export function overlayLinesAt(text: string, caret: number): { readonly insert: 
   const span = overlaySpans(text).find((each) => each.nameEnd === lineStart + token.end);
   if (!overlay || overlay.kind !== (token.marker === TEMPLATE ? 'template' : 'tags') || span?.closed) return null;
   const body = fromStored(overlay.text).trim();
-  return { insert: `${body} ${token.marker}`, caret: caret + body.length };
+  return { insert: `${body}\n${token.marker}`, caret: caret + body.length };
 }
 
 export function removeOverlay(removed: Overlay) {
@@ -558,7 +558,7 @@ export function overlaySuggestions(source: string, categories: ReadonlyMap<strin
       type: template ? 'template' : 'tags',
       tags: template ? asTemplate(body) : body,
       convert: (text, saved) => {
-        const closed = span.closed ? text : `${text.slice(0, span.bodyEnd)} ${span.marker}${text.slice(span.bodyEnd)}`;
+        const closed = span.closed ? text : `${text.slice(0, span.bodyEnd)}\n${span.marker}${text.slice(span.bodyEnd)}`;
         return renameSpans(closed, (name) => (name === span.name ? saved : undefined));
       },
     });
