@@ -1,7 +1,7 @@
 import { fromOldSyntax } from '$lib/oldPromptSyntax';
 import { animaModel } from '$lib/comfy';
 import { maxSamples } from '$lib/presets';
-import { persisted } from './persisted.svelte';
+import { flushPersisted, persisted } from './persisted.svelte';
 
 export type GenerationParams = {
     steps: number;
@@ -139,6 +139,7 @@ if (savedModelSettings.comfy) savedModelSettings.comfy = withLoraList(savedModel
 
 export const loraStrengths = savedModelSettings.loraStrengths;
 export const loraAliases = savedModelSettings.loraAliases;
+export const flushModelSettings = () => flushPersisted(savedModelSettings);
 export const loraLastUsed = savedModelSettings.loraLastUsed;
 export const loraFirstSeen = savedModelSettings.loraFirstSeen;
 
@@ -159,7 +160,9 @@ function comfyStateFor(model: string, base: ModelSettings & LoraList, nextLoras?
     const steps = savedModelSettings.comfySteps[bucket];
     const scale = savedModelSettings.comfyScale[bucket] ?? modelDefaults(model).params.scale;
     return {
-        ...base,
+        // The caller may pass the entire previous setup, including its model ID.
+        quality: base.quality,
+        ucPreset: base.ucPreset,
         loras,
         params: { ...base.params, steps, scale },
     };

@@ -47,11 +47,20 @@
     confirmOpen = true;
   }
 
+  async function applyImport(data: Additions, kind: AdditionKind) {
+    const peer = expandedPeer;
+    try {
+      await importAdditions(data, [kind], true);
+      if (peer && expandedId === peer.id) await load(peer, true);
+    } catch (error) {
+      if (peer && expandedId === peer.id) loadError = 'Could not save import: ' + String(error);
+    }
+  }
+
   function confirmImport() {
     if (!additions || !confirmKind) return;
-    importAdditions(additions, [confirmKind], true);
+    void applyImport(additions, confirmKind);
     confirmOpen = false;
-    if (expandedPeer) load(expandedPeer, true);
   }
 
   // one thing of a section. only: the additions with just this thing in its list
@@ -60,8 +69,7 @@
   // one thing on its own needs no confirming
   function importItem(kind: AdditionKind, item: Item) {
     if (!additions) return;
-    importAdditions({ ...additions, overlays: [], changedOverlays: [], loraAliases: {}, changedLoraAliases: {}, ...item.only }, [kind], true);
-    if (expandedPeer) load(expandedPeer, true);
+    void applyImport({ ...additions, overlays: [], changedOverlays: [], loraAliases: {}, changedLoraAliases: {}, ...item.only }, kind);
   }
 
   const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;

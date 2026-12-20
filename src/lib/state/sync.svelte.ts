@@ -4,7 +4,8 @@ import { untrack } from 'svelte';
 import { androidBridge } from '$lib/android';
 import { renameSpans } from '$lib/overlayText';
 import { tagKey } from '$lib/tags';
-import { loraAliases, prompt } from './generate.svelte';
+import { flushModelSettings, loraAliases, prompt } from './generate.svelte';
+import { flushPersisted } from './persisted.svelte';
 import {
   changedOverlays,
   importOverlays,
@@ -91,7 +92,7 @@ export async function fetchAdditions(device: string, skippedOverlayIds?: Readonl
 }
 
 // withChanges also replaces overlays saved here with the other device's versions
-export function importAdditions(additions: Additions, kinds: readonly AdditionKind[], withChanges = false) {
+export async function importAdditions(additions: Additions, kinds: readonly AdditionKind[], withChanges = false) {
   for (const kind of kinds) {
     if (kind === 'overlays') {
       importOverlays(additions.overlays);
@@ -113,6 +114,14 @@ export function importAdditions(additions: Additions, kinds: readonly AdditionKi
       if (withChanges) Object.assign(loraAliases, additions.changedLoraAliases);
     }
   }
+  await Promise.all([
+    kinds.includes('overlays') && (additions.overlays.length || withChanges) && flushPersisted(overlayStore),
+    kinds.includes('overlays') && withChanges && flushPersisted(prompt),
+    kinds.includes('loraAliases') && (Object.keys(additions.loraAliases).length || withChanges) && flushModelSettings(),
+    kinds.some(kind => kind !== 'overlays' && kind !== 'loraAliases') &&
+      (withChanges || additions.comfyAddresses.length || additions.promptBlacklist.length || presetCount(additions.customPresets) || additions.apiKey) &&
+      flushPersisted(settings),
+  ]);
 }
 
 const ALL_KINDS: readonly AdditionKind[] = ['overlays', 'comfyAddresses', 'promptBlacklist', 'customPresets', 'apiKey', 'loraAliases'];
@@ -120,7 +129,7 @@ const ALL_KINDS: readonly AdditionKind[] = ['overlays', 'comfyAddresses', 'promp
 // overlays deleted here aren't brought back
 async function autoImport(device: string) {
   try {
-    importAdditions(await fetchAdditions(device, new Set(overlayStore.removedIds)), ALL_KINDS);
+    await importAdditions(await fetchAdditions(device, new Set(overlayStore.removedIds)), ALL_KINDS);
   } catch (error) {
     console.warn(`Couldn't import from ${device}`, error);
   }

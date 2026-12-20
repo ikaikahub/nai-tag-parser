@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 // the stores live in memory, so nothing touches the app's saved data
 vi.mock('$lib/state/persisted.svelte', () => ({ persisted: async (_file: string, defaults: object) => structuredClone(defaults) }));
 
-const { generationSettings, modelDefaults, switchLoras, switchModel } = await import('$lib/state/generate.svelte');
+const { generationSettings, modelDefaults, setupFor, switchLoras, switchModel } = await import('$lib/state/generate.svelte');
 
 const TURBO_LORA = { file: 'anima-turbo-lora.safetensors', strength: 1 };
 const FINETUNES = ['Anima_UltraReal_finetune_v3.safetensors', 'RealCosplay&Anima01.safetensors'];
@@ -23,4 +23,12 @@ describe('the Turbo LoRA on a finetune', () => {
     expect({ steps: generationSettings.params.steps, scale: generationSettings.params.scale }).toEqual(onBase);
     expect(onBase).toEqual({ steps: 8, scale: 1 });
   });
+});
+
+test('switching between Anima models keeps the requested ID in generation and previews', () => {
+    switchModel('anima-base');
+    expect(setupFor('anima-turbo').model).toBe('anima-turbo');
+    switchModel('anima-turbo');
+    expect(generationSettings.model).toBe('anima-turbo');
+    expect(setupFor(generationSettings.model).params.steps).toBe(8);
 });
