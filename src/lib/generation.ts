@@ -475,8 +475,9 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
   const size = { ...(options.size ?? generationSettings.size) };
   const startedAt = performance.now();
 
+  const dir = `images/${new Date().toISOString().slice(0, 10)}`;
   let record: GenerationRecord;
-  let images: { bytes: Uint8Array; extension: string; seed: number }[];
+  let images: { path?: string; bytes?: Uint8Array; extension: string; seed: number }[];
   let activeServer: string | null = null;
   // the estimate is the time of a run with everything loaded, so ComfyUI's loading is taken out of the timing,
   // and so is the wait behind other jobs in its queue, it starts once the first node runs
@@ -553,7 +554,7 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
       };
 
       try {
-        images = (await generateComfyImages(server, candidateRecord.workflow, { ...listeners, onstage, onprogress })).map(
+        images = (await generateComfyImages(server, candidateRecord.workflow, { ...listeners, onstage, onprogress }, dir)).map(
           (image) => ({ ...image, seed }),
         );
         record = candidateRecord;
@@ -592,14 +593,18 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
     );
   }
 
-  const dir = `images/${new Date().toISOString().slice(0, 10)}`;
-  await mkdir(dir, { baseDir: BaseDirectory.AppData, recursive: true });
+  const needsWrite = images.some((image) => !image.path);
+  if (needsWrite) await mkdir(dir, { baseDir: BaseDirectory.AppData, recursive: true });
 
   const saved = [];
   for (const image of images) {
-    const path = `${dir}/${crypto.randomUUID()}.${image.extension}`;
-    await writeFile(path, image.bytes, { baseDir: BaseDirectory.AppData });
-    saved.push({ path, seed: image.seed });
+    if (image.path) {
+      saved.push({ path: image.path, seed: image.seed });
+    } else {
+      const path = `${dir}/${crypto.randomUUID()}.${image.extension}`;
+      await writeFile(path, image.bytes!, { baseDir: BaseDirectory.AppData });
+      saved.push({ path, seed: image.seed });
+    }
   }
 
   const built = buildPrompt(promptText);

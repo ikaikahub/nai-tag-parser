@@ -99,7 +99,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.conf.json
+          args: --bundles ${{ matrix.bundles }} --config src-tauri/tauri.updater.conf.json --features llama
 
       - uses: actions/upload-artifact@v4
         with:
@@ -164,7 +164,7 @@ jobs:
          } > src-tauri/gen/android/keystore.properties
                cut -d= -f1 src-tauri/gen/android/keystore.properties
 
-      - run: pnpm tauri android build --apk --target aarch64
+      - run: pnpm tauri android build --apk --target aarch64 --features llama
         env:
           # tauri android build already builds its first target before Gradle runs; skip Gradle's duplicate Rust pass
           TAURI_SKIP_GRADLE_RUST: aarch64

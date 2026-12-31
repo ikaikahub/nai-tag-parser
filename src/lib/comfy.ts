@@ -1,5 +1,5 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { fetch } from '@tauri-apps/plugin-http';
-import WebSocket from '@tauri-apps/plugin-websocket';
 import type { Resolution } from '$lib/presets';
 
 export class ComfyError extends Error {}
@@ -48,7 +48,9 @@ export type ComfyOptions = {
   vaes: string[];
 };
 
-export type ComfyImage = { bytes: Uint8Array; extension: string };
+export type ComfyImage =
+  | { path: string; extension: string; bytes?: undefined }
+  | { bytes: Uint8Array; extension: string; path?: undefined };
 
 const SOCKET_FALLBACK_POLL_MS = 2500;
 const FINISH_POLL_MS = 150;
@@ -759,16 +761,23 @@ function executionError(entry: HistoryEntry) {
   return 'ComfyUI failed to run the workflow';
 }
 
-async function getJson<T>(address: string, path: string) {
-  const response = await comfyFetch(address, path);
+async function getJson<T>(address: string, path: string, signal?: AbortSignal) {
+  const response = await comfyFetch(address, path, signal ? { signal } : {});
   if (!response.ok) throw new ComfyError(`ComfyUI error ${response.status}`);
   return readJson<T>(response);
 }
 
-async function waitForResult(address: string, promptId: string, waitForNextPoll: () => Promise<void>) {
+async function waitForResult(
+  address: string,
+  promptId: string,
+  waitForNextPoll: () => Promise<void>,
+  options: { delayFirstPoll?: boolean; signal?: AbortSignal } = {},
+) {
+  if (options.delayFirstPoll) await waitForNextPoll();
   for (;;) {
-    const queue = await getJson<Queue>(address, 'queue');
-    const entry = (await getJson<Record<string, HistoryEntry>>(address, `history/${promptId}`))[promptId];
+    if (options.signal?.aborted) throw new Error('Polling cancelled');
+    const queue = await getJson<Queue>(address, 'queue', options.signal);
+    const entry = (await getJson<Record<string, HistoryEntry>>(address, `history/${promptId}`, options.signal))[promptId];
     if (entry?.status.status_str === 'error') throw new ComfyError(executionError(entry));
     if (entry?.status.completed) return entry;
     const queued = [...queue.queue_running, ...queue.queue_pending].some(([, id]) => id === promptId);
@@ -777,21 +786,12 @@ async function waitForResult(address: string, promptId: string, waitForNextPoll:
   }
 }
 
-function previewMime(bytes: Uint8Array) {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
-  return 'image/webp';
-}
-
-// ComfyUI's binary frames start with a 4 byte event type. A plain preview (1) then has a 4 byte image type,
-// a preview with metadata (4) has a 4 byte JSON length and the JSON, and the image comes last in both
-function imageFromFrame(frame: number[]): Uint8Array<ArrayBuffer> | null {
-  const bytes = Uint8Array.from(frame);
-  const view = new DataView(bytes.buffer);
-  const event = view.getUint32(0);
-  if (event !== 1 && event !== 4) return null;
-  return bytes.subarray(event === 1 ? 8 : 8 + view.getUint32(4));
-}
+type ComfyWsEvent =
+  | { type: 'text'; data: string }
+  | { type: 'savedImage'; path: string; extension: string }
+  | { type: 'preview'; base64: string }
+  | { type: 'error'; message: string }
+  | { type: 'closed' };
 
 // PreviewImage writes every image to ComfyUI's temp folder. this node sends it over the websocket instead and writes
 // nothing, it's the example node in ComfyUI's custom_nodes/websocket_image_save.py. SaveImage is left alone since
@@ -848,67 +848,111 @@ const STAGES: Record<string, string> = {
 
 // the websocket carries progress, previews and the finished images, so a generation can't run without it.
 // ComfyUI sends a job's events only to the client that queued it, and every generation has its own client, so
-// nothing needs filtering by the prompt id, which arrives after the job may have already started
-async function watchProgress(address: string, workflow: ComfyWorkflow, clientId: string, listeners: ComfyListeners, onwake: () => void) {
+// nothing needs filtering by the prompt id, which arrives after the job may have already started.
+// finished SaveImageWebsocket frames are written straight to disk in Rust to avoid JSON-serializing megabytes over IPC
+async function watchProgress(
+  address: string,
+  workflow: ComfyWorkflow,
+  clientId: string,
+  saveDir: string,
+  listeners: ComfyListeners,
+  onwake: () => void,
+) {
   const url = comfyBase(address);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname += 'ws';
   url.searchParams.set('clientId', clientId);
-  let socket: WebSocket;
-  try {
-    socket = await WebSocket.connect(url.toString());
-  } catch (error) {
-    if (!(await comfyReachable(address))) throw new ComfyUnreachableError(`Couldn't reach ComfyUI at ${url.origin}`, { cause: error });
-    throw new ComfyError("Couldn't connect to ComfyUI's websocket, the images are sent over it", { cause: error });
-  }
 
   const images: ComfyImage[] = [];
   let closed = false;
+  let wsSucceeded = false;
+  let wsError: string | null = null;
   let markFinished = () => {};
-  // the job's last event, the images sent before it have all arrived by then
+  // the job's last event, the images sent before it have all arrived and been written to disk by then
   const finished = new Promise<void>((resolve) => (markFinished = resolve));
   // ComfyUI's first preview of a job is the last preview of the job before it, the real ones follow
   let skippedStalePreview = false;
-  let runningNode: string | null = null;
-  socket.addListener((message) => {
-    if (message.type === 'Text') {
-      const event: { type: string; data: { value?: number; max?: number; node?: string | null } } = JSON.parse(message.data);
+
+  const onEvent = new Channel<ComfyWsEvent>((message) => {
+    if (message.type === 'text') {
+      const event: {
+        type: string;
+        data: { value?: number; max?: number; node?: string | null; node_type?: string; exception_message?: string };
+      } = JSON.parse(message.data);
       if (event.type === 'progress') listeners.onprogress?.(event.data.value!, event.data.max!);
-      if (event.type === 'executing') runningNode = event.data.node ?? null;
       // a null node means the whole job is done
       if (event.type === 'executing' && event.data.node) {
         const nodeClass = workflow[event.data.node]?.class_type ?? event.data.node;
         listeners.onstage?.(STAGES[nodeClass] ?? nodeClass);
       }
-      if (
-        event.type === 'execution_success' ||
-        event.type === 'execution_error' ||
-        event.type === 'execution_interrupted' ||
-        (event.type === 'executing' && !event.data.node)
-      ) {
+      if (event.type === 'execution_error') {
+        wsError =
+          event.data.node_type && event.data.exception_message
+            ? `${event.data.node_type}: ${event.data.exception_message}`
+            : 'ComfyUI failed to run the workflow';
+        markFinished();
+        onwake();
+      } else if (event.type === 'execution_interrupted') {
+        wsError = 'The generation was interrupted in ComfyUI';
+        markFinished();
+        onwake();
+      } else if (event.type === 'execution_success' || (event.type === 'executing' && !event.data.node)) {
+        wsSucceeded = true;
         markFinished();
         onwake();
       }
-    } else if (message.type === 'Close') {
+    } else if (message.type === 'savedImage') {
+      images.push({ path: message.path, extension: message.extension });
+    } else if (message.type === 'preview') {
+      if (listeners.onpreview) {
+        if (skippedStalePreview) listeners.onpreview(message.base64, 0);
+        skippedStalePreview = true;
+      }
+    } else if (message.type === 'error') {
+      wsError = message.message;
+      markFinished();
+      onwake();
+    } else if (message.type === 'closed') {
       closed = true;
       markFinished();
       onwake();
-    } else if (message.type === 'Binary') {
-      const image = imageFromFrame(message.data);
-      if (!image) return;
-      if (runningNode && workflow[runningNode]?.class_type === WEBSOCKET_OUTPUT) {
-        // a copy, so the frame's header isn't left in the buffer it's written from
-        images.push({ bytes: image.slice(), extension: previewMime(image).slice('image/'.length) });
-      } else if (listeners.onpreview) {
-        if (skippedStalePreview) listeners.onpreview(new Blob([image], { type: previewMime(image) }), 0);
-        skippedStalePreview = true;
-      }
     }
   });
-  return { socket, images, finished, isClosed: () => closed };
+
+  const outputNodes = Object.entries(workflow)
+    .filter(([, node]) => node.class_type === WEBSOCKET_OUTPUT)
+    .map(([id]) => id);
+
+  let socketId: number;
+  try {
+    socketId = await invoke<number>('comfy_ws_connect', {
+      url: url.toString(),
+      outputNodes,
+      saveDir,
+      sendPreviews: !!listeners.onpreview,
+      onEvent,
+    });
+  } catch (error) {
+    if (!(await comfyReachable(address))) throw new ComfyUnreachableError(`Couldn't reach ComfyUI at ${url.origin}`, { cause: error });
+    throw new ComfyError("Couldn't connect to ComfyUI's websocket, the images are sent over it", { cause: error });
+  }
+
+  return {
+    disconnect: () => invoke<void>('comfy_ws_disconnect', { id: socketId }),
+    images,
+    finished,
+    isClosed: () => closed,
+    didSucceed: () => wsSucceeded,
+    getError: () => wsError,
+  };
 }
 
-export async function generateComfyImages(address: string, workflow: ComfyWorkflow, listeners: ComfyListeners = {}): Promise<ComfyImage[]> {
+export async function generateComfyImages(
+  address: string,
+  workflow: ComfyWorkflow,
+  listeners: ComfyListeners = {},
+  saveDir = `images/${new Date().toISOString().slice(0, 10)}`,
+): Promise<ComfyImage[]> {
   const clientId = crypto.randomUUID();
   let wake: (() => void) | null = null;
   let woken = false;
@@ -924,6 +968,7 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
     }
   };
   const sent = withWebsocketOutput(workflow);
+  const hasDiskOutput = Object.values(sent).some((node) => node.class_type === 'SaveImage');
   let watch: Awaited<ReturnType<typeof watchProgress>> | null = null;
   const waitForNextPoll = () => {
     if (woken) {
@@ -946,8 +991,9 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
   let promptId: string | null = null;
   const cancel = () => promptId && cancelJob(address, promptId);
   listeners.signal?.addEventListener('abort', cancel);
+  const pollAbort = new AbortController();
   try {
-    watch = await watchProgress(address, sent, clientId, listeners, triggerWake);
+    watch = await watchProgress(address, sent, clientId, saveDir, listeners, triggerWake);
     const queued = await comfyFetch(address, 'prompt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -964,7 +1010,38 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
 
     promptId = (await readJson<{ prompt_id: string }>(queued)).prompt_id;
     if (listeners.signal?.aborted) cancel();
-    const entry = await waitForResult(address, promptId, waitForNextPoll);
+
+    if (!hasDiskOutput) {
+      // fast path: return as soon as the websocket finishes and delivers the saved image(s),
+      // without waiting on extra /queue + /history HTTP round-trips. fallback polling still watches
+      // in case the server restarts or silently drops the job
+      const pollFallback = waitForResult(address, promptId, waitForNextPoll, {
+        delayFirstPoll: true,
+        signal: pollAbort.signal,
+      });
+      const outcome = await Promise.race([
+        watch.finished.then(() => ({ kind: 'ws' as const })),
+        pollFallback.then((entry) => ({ kind: 'poll' as const, entry })),
+      ]);
+
+      if (outcome.kind === 'ws') {
+        pollAbort.abort();
+        // prevent unhandled rejection if pollAbort aborts an in-flight fetch
+        pollFallback.catch(() => {});
+        const wsError = watch.getError();
+        if (wsError) throw new ComfyError(wsError);
+        if (watch.didSucceed() && watch.images.length > 0) return watch.images;
+        // socket closed early or sent no images: fall back to history + HTTP download
+        const entry = await waitForResult(address, promptId, waitForNextPoll);
+        return await downloadResult(address, entry, watch.images, watch.isClosed());
+      }
+
+      // history reported completion before the websocket delivered everything
+      await Promise.race([watch.finished, new Promise((resolve) => setTimeout(resolve, REQUEST_TIMEOUT_MS))]);
+      return await downloadResult(address, outcome.entry, watch.images, watch.isClosed());
+    }
+
+    const entry = await waitForResult(address, promptId, waitForNextPoll, { delayFirstPoll: true });
     // history can say it's done before the websocket has delivered everything
     await Promise.race([watch.finished, new Promise((resolve) => setTimeout(resolve, REQUEST_TIMEOUT_MS))]);
     return await downloadResult(address, entry, watch.images, watch.isClosed());
@@ -975,8 +1052,9 @@ export async function generateComfyImages(address: string, workflow: ComfyWorkfl
     }
     throw error;
   } finally {
+    pollAbort.abort();
     listeners.signal?.removeEventListener('abort', cancel);
-    watch?.socket.disconnect().catch(() => {});
+    watch?.disconnect().catch(() => {});
   }
 }
 

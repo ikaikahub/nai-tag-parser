@@ -16,7 +16,7 @@ $env:TAURI_SKIP_GRADLE_RUST = 'aarch64'
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-  pnpm tauri android build --apk --target aarch64
+  pnpm tauri android build --apk --target aarch64 --features llama
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
   Pop-Location

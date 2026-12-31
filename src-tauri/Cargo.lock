@@ -2924,6 +2924,8 @@ name = "nai-ats"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
+ "futures-util",
  "image",
  "libc",
  "llama-cpp-2",
@@ -2948,6 +2950,8 @@ dependencies = [
  "tauri-plugin-websocket",
  "tauri-plugin-window-state",
  "tokio",
+ "tokio-tungstenite",
+ "uuid",
  "webview2-com",
  "windows",
 ]

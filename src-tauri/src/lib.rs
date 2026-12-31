@@ -1,6 +1,7 @@
 #[cfg(target_os = "ios")]
 mod bonjour_ios;
 mod booru;
+mod comfy_ws;
 mod storage;
 mod sync;
 mod tagger;
@@ -533,10 +534,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(tipo::TipoState::default())
         .manage(tipo::TipoCancel::default())
+        .manage(comfy_ws::ComfyWsState::default())
         .invoke_handler(tauri::generate_handler![
             storage::storage_usage,
             storage::delete_database,
             storage::restart_app,
+            comfy_ws::comfy_ws_connect,
+            comfy_ws::comfy_ws_disconnect,
             tipo::tipo_model_downloaded,
             tipo::tipo_download_model,
             tipo::tipo_generate,
