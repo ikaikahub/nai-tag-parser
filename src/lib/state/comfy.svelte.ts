@@ -1,8 +1,8 @@
 import { toast } from 'svelte-sonner';
 import {
   ANIMA_WORKFLOW,
-  animaChoices,
   comfyModel,
+  comfyModelChoices,
   ComfyUnreachableError,
   comfyReachable,
   fileBaseName,
@@ -34,6 +34,8 @@ export const comfyOptions = $state<ComfyOptions & { server: string | null; error
   schedulers: [],
   loras: [],
   ipAdapters: [],
+  textEncoders: [],
+  vaes: [],
   server: null,
   error: '',
 });
@@ -91,7 +93,7 @@ export function reconcileComfySetup(
   if (!comfy) return;
 
   if (options.models.length > 0) {
-    const installed = animaChoices(options.models).filter((choice) => modelFile(choice.value, options) !== undefined);
+    const installed = comfyModelChoices(options.models).filter((choice) => modelFile(choice.value, options) !== undefined);
     const resolved = modelFile(setup.model, options);
     if (resolved) {
       const targetId = modelIdOfFile(resolved, options.models);

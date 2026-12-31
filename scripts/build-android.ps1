@@ -11,6 +11,8 @@ if (-not (Test-Path $ndkPath)) {
 
 $env:ANDROID_HOME = $sdkPath
 $env:NDK_HOME = $ndkPath
+# tauri android build compiles its first target (aarch64) before invoking Gradle; skip Gradle's duplicate Rust pass
+$env:TAURI_SKIP_GRADLE_RUST = 'aarch64'
 
 Push-Location (Join-Path $PSScriptRoot '..')
 try {

@@ -147,6 +147,15 @@ function suggestFromDanbooru(query: string): Promise<TagSuggestion[]> {
 const CATEGORY_BATCH_SIZE = 100;
 
 // Danbooru's category for each tag, fetched in one request per hundred tags that aren't cached yet, and cached like
+// synchronous snapshot of already-fetched tag categories in memory
+export function cachedTagCategories(): Map<string, TagCategory> {
+  const categories = new Map<string, TagCategory>();
+  for (const [key, value] of memoryCache) {
+    if (key.startsWith('category|')) categories.set(key.slice('category|'.length), value as TagCategory);
+  }
+  return categories;
+}
+
 // the suggestions. a tag Danbooru doesn't have, like natural language, counts as general, and so does every
 // uncached tag when Danbooru can't be reached
 export async function tagCategories(tags: readonly string[]): Promise<Map<string, TagCategory>> {

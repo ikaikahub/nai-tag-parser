@@ -9,7 +9,7 @@
   import { cn } from '$lib/utils.js';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import InfoIcon from '@lucide/svelte/icons/info';
-  import { animaChoices, comfyModel, fileBaseName, loraName, type ModelGuide } from '$lib/comfy';
+  import { comfyModel, comfyModelChoices, fileBaseName, loraName, type ModelGuide } from '$lib/comfy';
   import { MODELS, MODES } from '$lib/napi';
   import { comfyOptions, refreshComfyOptions } from '$lib/state/comfy.svelte';
   import { loraAliases, loraFirstSeen, loraLastUsed, loraStrengths, type LoraChoice } from '$lib/state/generate.svelte';
@@ -36,7 +36,7 @@
   const comfy = $derived(!!comfyModel(model));
   // like the LoRAs, the picked model stays listed when ComfyUI doesn't have it
   const modelOptions = $derived.by(() => {
-    const choices = animaChoices(comfyOptions.models);
+    const choices = comfyModelChoices(comfyOptions.models);
     const picked = comfyModel(model);
     if (picked && !choices.some((choice) => choice.value === model)) choices.unshift({ value: model, label: picked.label });
     return [

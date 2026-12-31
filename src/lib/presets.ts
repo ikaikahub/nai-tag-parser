@@ -79,7 +79,7 @@ export const ucPresets = (model: string): UcPreset[] => {
     const comfy = comfyModel(model);
     const builtIn = comfy
         ? [
-              { id: 'recommended', label: 'Recommended', tags: comfy.negative },
+              ...(comfy.negative ? [{ id: 'recommended', label: 'Recommended', tags: comfy.negative }] : []),
               { id: 'none', label: 'None', tags: '' },
           ]
         : (UC_PRESETS[model] ?? []);

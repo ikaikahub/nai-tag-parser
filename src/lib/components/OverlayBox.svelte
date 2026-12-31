@@ -9,19 +9,25 @@
   import { parsePrompt } from '$lib/prompt';
   import { bareTag } from '$lib/overlayText';
   import { parseTags } from '$lib/tags';
-  import { tagCategories, type TagCategory } from '$lib/tagSuggestions';
   import { generationSettings, loraAliases, sameLoras, switchLoras } from '$lib/state/generate.svelte';
   import {
     activeOverlaysIn,
     applyOverlayLora,
+    clearUnknownOverlay,
+    ensureTagCategories,
+    isUnknownOverlay,
+    knownCategories,
     overlayStore,
     overlaySuggestions,
+    overlayTags,
     pickTemplate,
     prepareOverlayItems,
     removeOverlay,
     saveSuggestion,
+    syncUnknownOverlay,
     toggleCharacter,
     toggleTags,
+    unknownOverlay,
     updateOverlay,
     type Overlay,
     type OverlayKind,
@@ -31,20 +37,33 @@
 
   let { text, onedit }: { text: string; onedit: (text: string) => void } = $props();
 
-  // Danbooru's categories for the prompt's tags, which say who is a named character
-  let categories = $state<ReadonlyMap<string, TagCategory>>(new Map());
+  // Danbooru's categories for the prompt's tags and saved character overlays' tags,
+  // used to match /c blocks by character tag and to suggest saving unnamed characters
   const promptTags = $derived(parsePrompt(text).blocks.flatMap((block) => parseTags(block.positive)).map(bareTag));
+  const savedCharacterTags = $derived(
+    overlayStore.overlays
+      .filter((overlay) => overlay.kind === 'character')
+      .flatMap((overlay) => [...overlayTags(overlay), overlay.name]),
+  );
+
+  $effect(() => {
+    const tags = savedCharacterTags;
+    if (!tags.length) return;
+    void ensureTagCategories(tags);
+  });
+
   $effect(() => {
     const tags = promptTags;
-    let current = true;
-    // a moment after typing stops
-    const timer = setTimeout(() => tagCategories(tags).then((found) => current && (categories = found)), 300);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    if (!tags.length) return;
+    const timer = setTimeout(() => void ensureTagCategories(tags), 300);
+    return () => clearTimeout(timer);
   });
-  const suggestions = $derived(overlaySuggestions(text, categories));
+
+  $effect(() => {
+    syncUnknownOverlay(text, knownCategories);
+  });
+
+  const suggestions = $derived(overlaySuggestions(text, knownCategories));
 
   // the bar under the list sets how far it grows. it stops at the overlays there are, so it never leaves a gap
   const MIN_LIST_HEIGHT = 48;
@@ -93,10 +112,10 @@
     if (target) removeOverlay(target);
   }
 
-  const overlayItems = $derived(prepareOverlayItems(text, parsePrompt(text).spans));
+  const overlayItems = $derived(prepareOverlayItems(text, parsePrompt(text).spans, knownCategories));
 
-  // the most recently used first. it's only worked out again when the Generate page is opened, so ticking one
-  // doesn't move it. ones made since go first
+  // the most recently used first, with the placeholder `unknown` always first in Characters.
+  // it's only worked out again when the Generate page is opened, so ticking one doesn't move it
   let order = $state<readonly string[]>([]);
   $effect(() => {
     if (page.route.id !== '/') return;
@@ -109,7 +128,8 @@
     { kind: 'tags', label: 'Tags' },
   ];
   const groups = $derived.by(() => {
-    const sorted = overlayItems.toSorted((first, second) => order.indexOf(first.overlay.id) - order.indexOf(second.overlay.id));
+    const rank = (item: PreparedOverlayItem) => (isUnknownOverlay(item.overlay) ? -2 : order.indexOf(item.overlay.id));
+    const sorted = overlayItems.toSorted((first, second) => rank(first) - rank(second));
     return GROUPS.map((group) => ({ ...group, items: sorted.filter((item) => item.overlay.kind === group.kind) })).filter((group) => group.items.length);
   });
   const anyTemplateOn = $derived(overlayItems.some((item) => item.overlay.kind === 'template' && item.on));
@@ -118,12 +138,12 @@
     const previousTemplate =
       overlay.kind === 'template' ? overlayItems.find((item) => item.overlay.kind === 'template' && item.on && item.overlay !== overlay)?.overlay : undefined;
     let nextText: string;
-    if (overlay.kind === 'character') nextText = toggleCharacter(text, overlay, on);
+    if (overlay.kind === 'character') nextText = toggleCharacter(text, overlay, on, knownCategories);
     else if (overlay.kind === 'template') nextText = pickTemplate(text, on ? overlay : null);
     else nextText = toggleTags(text, overlay, on);
     onedit(nextText);
 
-    const activeAfter = activeOverlaysIn(nextText);
+    const activeAfter = activeOverlaysIn(nextText, knownCategories);
     let nextLoras = [...generationSettings.loras];
     if (previousTemplate) nextLoras = applyOverlayLora(nextLoras, previousTemplate, false, activeAfter);
     nextLoras = applyOverlayLora(nextLoras, overlay, on, activeAfter);
@@ -135,7 +155,7 @@
     const nextText = pickTemplate(text, null);
     onedit(nextText);
     if (!previous) return;
-    const nextLoras = applyOverlayLora(generationSettings.loras, previous, false, activeOverlaysIn(nextText));
+    const nextLoras = applyOverlayLora(generationSettings.loras, previous, false, activeOverlaysIn(nextText, knownCategories));
     if (!sameLoras(nextLoras, generationSettings.loras)) switchLoras(nextLoras);
   }
 
@@ -167,7 +187,7 @@
               onclick={(e) => {
                 // the chip is a label, which would tick the box
                 e.preventDefault();
-                onedit(updateOverlay(text, overlay));
+                onedit(updateOverlay(text, overlay, knownCategories));
               }}
             >
               Update
@@ -185,8 +205,13 @@
       {/snippet}
     </ContextMenu.Trigger>
     <ContextMenu.Content class="min-w-44">
-      <ContextMenu.Item onSelect={() => target && openEditOverlay(target)}>✏️ Edit</ContextMenu.Item>
-      <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
+      {#if isUnknownOverlay(overlay)}
+        <ContextMenu.Item onSelect={() => openCreateOverlay(unknownOverlay.text)}>💾 Save as overlay</ContextMenu.Item>
+        <ContextMenu.Item variant="destructive" onSelect={() => clearUnknownOverlay()}>🗑️ Clear</ContextMenu.Item>
+      {:else}
+        <ContextMenu.Item onSelect={() => target && openEditOverlay(target)}>✏️ Edit</ContextMenu.Item>
+        <ContextMenu.Item variant="destructive" onSelect={pressDelete}>🗑️ {deleteArmed ? 'Delete?' : 'Delete'}</ContextMenu.Item>
+      {/if}
     </ContextMenu.Content>
   </ContextMenu.Root>
 {/snippet}
@@ -202,7 +227,7 @@
       </Button>
     {/each}
   </div>
-  {#if overlayStore.overlays.length}
+  {#if overlayStore.overlays.length || unknownOverlay.text}
     <!-- the viewport fills its root, so the height limit goes on the viewport -->
     <ScrollArea
       type="auto"

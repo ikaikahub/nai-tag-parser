@@ -15,9 +15,12 @@ import {
   loraName,
   matchLora,
   modelFile,
+  QWEN_IMAGE_21_WORKFLOW,
+  resolveQwen21Components,
   serverLabel,
   uploadComfyImage,
   withBaseImage,
+  withQwenReferenceImage,
   withReferenceImage,
   workflowModel,
   type ComfyListeners,
@@ -47,6 +50,7 @@ import { estimateGenerationSeconds, recordGenerationTime, type GenerationWork } 
 
 const WORKFLOWS = {
   anima: { workflow: ANIMA_WORKFLOW, nodes: findNodes(ANIMA_WORKFLOW) },
+  'qwen-image-2.1': { workflow: QWEN_IMAGE_21_WORKFLOW, nodes: findNodes(QWEN_IMAGE_21_WORKFLOW) },
 };
 
 // times are kept per server and model as it actually ran, so NovelAI's medium effort and different GPUs are learned apart
@@ -260,9 +264,14 @@ export function buildGeneration({
       batchSize: samples,
     };
     let workflow = addLoras(applySettings(baseWorkflow, nodes, comfySettings, text), nodes, loras);
+    if (comfy.architecture === 'qwen-image-2.1') workflow = resolveQwen21Components(workflow, comfyOptions);
     const { base: baseImage, character: characterImage, ipAdapter } = uploadedReferences;
-    if (references?.character && characterImage && ipAdapter) {
-      workflow = withReferenceImage(workflow, nodes, { image: characterImage, ipAdapter, strength: references.character.strength });
+    if (references?.character && characterImage) {
+      if (comfy.architecture === 'qwen-image-2.1') {
+        workflow = withQwenReferenceImage(workflow, nodes, characterImage);
+      } else if (ipAdapter) {
+        workflow = withReferenceImage(workflow, nodes, { image: characterImage, ipAdapter, strength: references.character.strength });
+      }
     }
     if (params.easyCache.enabled) workflow = addEasyCache(workflow, nodes, params.easyCache);
     if (references?.base && baseImage) workflow = withBaseImage(workflow, nodes, baseImage, references.base.strength);
@@ -379,6 +388,9 @@ function adaptRecordForServer(record: ComfyRecord, options: ComfyOptions, server
   const named = String(loaderInputs[nodes.modelInput]);
   const file = options.models.length ? modelFile(named, options) : undefined;
   if (file) loaderInputs[nodes.modelInput] = file;
+  if (comfyModel(file ?? named)?.architecture === 'qwen-image-2.1') {
+    copy.workflow = resolveQwen21Components(copy.workflow, options);
+  }
 
   for (const [id, node] of Object.entries(copy.workflow)) {
     if (node.class_type !== 'LoraLoaderModelOnly' || typeof node.inputs.lora_name !== 'string') continue;
@@ -433,10 +445,11 @@ async function uploadReferences(
   server: string,
   references: { base: ReferenceFile | null; character: ReferenceFile | null } | null,
   ipAdapters: readonly string[],
+  needsIpAdapter: boolean,
 ): Promise<GenerationOptions['uploadedReferences']> {
   if (!references) return {};
   const upload = (file: ReferenceFile | null) => (file ? uploadComfyImage(server, file.name, file.bytes) : undefined);
-  if (references.character && !ipAdapters.length) {
+  if (references.character && needsIpAdapter && !ipAdapters.length) {
     throw new ComfyError(`Precise Reference needs the Anima IP-Adapter nodes and weights on ${serverLabel(server)}`);
   }
   return {
@@ -490,6 +503,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
         schedulers: [...comfyOptions.schedulers],
         loras: [...comfyOptions.loras],
         ipAdapters: [...comfyOptions.ipAdapters],
+        textEncoders: [...comfyOptions.textEncoders],
+        vaes: [...comfyOptions.vaes],
       };
 
       let candidateRecord: ComfyRecord;
@@ -501,7 +516,8 @@ export async function runGeneration(listeners: GenerationListeners = {}, options
         reconcileComfySetup(serverSetup, serverOptions, server, { notify: true });
         let uploadedReferences;
         try {
-          uploadedReferences = await uploadReferences(server, references, serverOptions.ipAdapters);
+          const needsIpAdapter = comfyModel(serverSetup.model)?.architecture === 'anima';
+          uploadedReferences = await uploadReferences(server, references, serverOptions.ipAdapters, needsIpAdapter);
         } catch (error) {
           if (!movesOn(error)) throw error;
           comfyServerStatus[server] = 'offline';

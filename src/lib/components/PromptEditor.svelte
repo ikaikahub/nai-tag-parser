@@ -3,11 +3,12 @@
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import PromptText from './PromptText.svelte';
   import { overlayTokens } from '$lib/overlayText';
+  import { blockRemovalRange, findParagraphBlocks } from '$lib/promptBlocks';
   import { suggestTags, type TagSuggestion } from '$lib/tagSuggestions';
   import { getTagQuery } from '$lib/tagQuery';
   import { comfyModel } from '$lib/comfy';
   import { generationSettings } from '$lib/state/generate.svelte';
-  import { overlayLinesAt } from '$lib/state/overlays.svelte';
+  import { autoExpandCharacterMarker, overlayLinesAt } from '$lib/state/overlays.svelte';
 
   let {
     value = $bindable(),
@@ -31,10 +32,54 @@
   // the textarea's first line is indented by the count tags' width, so the text lines up with the copy behind it
   let countRect = $state<DOMRectReadOnly>();
 
-  // textarea and the styled copy behind it must lay text out identically, the right side leaves room for the buttons
-  const TEXT_LAYOUT =
-    'pl-3 pr-16 py-2 font-sans text-sm leading-6 whitespace-pre-wrap break-words [-webkit-text-size-adjust:none] [text-size-adjust:none] [font-kerning:none] [font-variant-ligatures:none]';
+  // textarea and the styled copy behind it must lay text out identically.
+  // multi-line boxes put Copy/Paste/Clear in a single top-right row (pt-9) and reserve the right margin (pr-9)
+  // for per-block remove buttons; single-line boxes keep Copy/Paste inline on the right (pr-16)
+  const TEXT_BASE =
+    'pl-3 font-sans text-sm leading-6 whitespace-pre-wrap break-words [-webkit-text-size-adjust:none] [text-size-adjust:none] [font-kerning:none] [font-variant-ligatures:none]';
+  const TEXT_LAYOUT = $derived(singleTag ? `${TEXT_BASE} pr-16 py-2` : `${TEXT_BASE} pr-9 pt-9 pb-2`);
   const COPIED_MS = 1500;
+
+  const blocks = $derived(singleTag ? [] : findParagraphBlocks(value));
+  const blockStartLines = $derived(new Map(blocks.map((block, index) => [block.startLine, index])));
+  const valueLines = $derived(value.split('\n'));
+  let blockMirror = $state<HTMLDivElement>();
+  let blockTops = $state<number[]>([]);
+
+  function measureBlocks() {
+    if (singleTag || !blockMirror || !blocks.length) {
+      if (blockTops.length) blockTops = [];
+      return;
+    }
+    const markers = blockMirror.querySelectorAll<HTMLElement>('[data-block-index]');
+    const next: number[] = [];
+    for (const marker of markers) {
+      next.push(marker.offsetTop);
+    }
+    if (next.length !== blockTops.length || next.some((top, i) => top !== blockTops[i])) {
+      blockTops = next;
+    }
+  }
+
+  $effect(() => {
+    void value;
+    void countRect?.width;
+    void blocks;
+    if (singleTag || !blockMirror) {
+      blockTops = [];
+      return;
+    }
+    measureBlocks();
+    const observer = new ResizeObserver(measureBlocks);
+    observer.observe(blockMirror);
+    return () => observer.disconnect();
+  });
+
+  function removeBlock(index: number) {
+    const range = blockRemovalRange(value, blocks, index);
+    if (!range) return;
+    whileFocused(() => replaceText(range.start, range.end, '', range.start));
+  }
 
   let copied = $state(false);
 
@@ -147,8 +192,17 @@
 
   function oninput(e: Event) {
     syncSelectionFromTextarea();
-    // a line break typed after a /co, /t or /o line naming a saved overlay writes out the rest of its lines
-    const inputType = (e as InputEvent).inputType;
+    const inputEvent = e as InputEvent;
+    const inputType = inputEvent.inputType;
+    // typing /c automatically expands into /c\n/x  with the caret left after /c
+    if (textarea && !singleTag && inputType === 'insertText' && inputEvent.data === 'c' && textarea.selectionStart === textarea.selectionEnd) {
+      const expanded = autoExpandCharacterMarker(textarea.value, textarea.selectionStart);
+      if (expanded) {
+        replaceText(textarea.selectionStart, textarea.selectionStart, expanded.insert, expanded.caret);
+        return;
+      }
+    }
+    // a line break typed after a /t or /o line naming a saved overlay writes out the rest of its lines
     if (textarea && inputType?.startsWith('insert') && inputType !== 'insertFromPaste' && textarea.selectionStart === textarea.selectionEnd) {
       const lines = overlayLinesAt(textarea.value, textarea.selectionStart);
       if (lines) {
@@ -310,6 +364,19 @@
       >{/if}<PromptText text={value} />{' '}
   </div>
 
+  {#if !singleTag && blocks.length}
+    <!-- invisible mirror with 0-width markers at each block's first line so × buttons align even when lines wrap -->
+    <div
+      bind:this={blockMirror}
+      class={[TEXT_LAYOUT, 'pointer-events-none invisible absolute inset-0 overflow-hidden']}
+      style:text-indent={countTags && countRect ? `${countRect.width}px` : undefined}
+      aria-hidden="true"
+    >{#each valueLines as line, lineIndex (lineIndex)}{lineIndex ? '\n' : ''}{#if blockStartLines.has(lineIndex)}<span
+            class="inline-block h-6 w-0 align-top"
+            data-block-index={blockStartLines.get(lineIndex)}
+          ></span>{/if}{line}{/each}</div>
+  {/if}
+
   {#if popup}
     <!-- an invisible copy of the text up to the caret, to find where the list goes -->
     <div
@@ -349,18 +416,47 @@
     onblur={closePopup}
   ></textarea>
 
-  <div class="absolute top-2 right-2 grid grid-cols-2 gap-0.5">
+  <div class={['absolute flex gap-0.5', singleTag ? 'top-2 right-2' : 'top-1.5 right-1.5']}>
     <Button variant="outline" size="icon-xs" type="button" title="Copy field to clipboard" onclick={copy}>{copied ? '✅' : '📋'}</Button>
     <Button variant="outline" size="icon-xs" type="button" title="Replace field with clipboard" onclick={paste}>
       📥
     </Button>
     {#if !singleTag}
-      <!-- under the paste button, Ctrl+Z brings the text back -->
-      <Button variant="outline" size="icon-xs" class="col-start-2" title="Clear the field" disabled={!value} onclick={() => overwrite('')}>
+      <!-- Ctrl+Z brings the text back -->
+      <Button variant="outline" size="icon-xs" title="Clear the field" disabled={!value} onclick={() => overwrite('')}>
         🧹
       </Button>
     {/if}
   </div>
+
+  {#if !singleTag && blockTops.length}
+    {#each blockTops as top, index (index)}
+      <button
+        type="button"
+        title="Remove block"
+        aria-label="Remove block"
+        class="absolute right-1.5 flex size-6 cursor-pointer items-center justify-center rounded text-sm leading-none text-foreground/45 transition-colors hover:bg-destructive/20 hover:text-destructive"
+        style:top="{top}px"
+        onpointerdown={(e) => e.preventDefault()}
+        onclick={() => removeBlock(index)}
+      >
+        ×
+      </button>
+    {/each}
+  {/if}
+
+  {#if !singleTag && blocks.length}
+    <!-- invisible mirror with 0-width markers at each block's first line so × buttons align even when lines wrap -->
+    <div
+      bind:this={blockMirror}
+      class={[TEXT_LAYOUT, 'pointer-events-none invisible absolute inset-0 overflow-hidden']}
+      style:text-indent={countTags && countRect ? `${countRect.width}px` : undefined}
+      aria-hidden="true"
+    >{#each valueLines as line, lineIndex (lineIndex)}{lineIndex ? '\n' : ''}{#if blockStartLines.has(lineIndex)}<span
+            class="inline-block h-6 w-0 align-top"
+            data-block-index={blockStartLines.get(lineIndex)}
+          ></span>{/if}{line}{/each}</div>
+  {/if}
 
   {#if popup}
     <!-- mousedown is cancelled so clicking a row or dragging the scrollbar keeps focus in the textarea -->

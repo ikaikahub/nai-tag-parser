@@ -14,7 +14,9 @@ const MODEL_INPUTS = ['unet_name', 'ckpt_name'] as const;
 export type WorkflowNodes = {
   sampler: string;
   positive: string;
+  positiveInput: string;
   negative: string;
+  negativeInput: string;
   latent: string;
   loader: string;
   modelInput: (typeof MODEL_INPUTS)[number];
@@ -36,7 +38,15 @@ export type ComfySettings = {
 };
 
 // ipAdapters are the Anima IP-Adapter weights, empty when the server doesn't have its custom nodes
-export type ComfyOptions = { models: string[]; samplers: string[]; schedulers: string[]; loras: string[]; ipAdapters: string[] };
+export type ComfyOptions = {
+  models: string[];
+  samplers: string[];
+  schedulers: string[];
+  loras: string[];
+  ipAdapters: string[];
+  textEncoders: string[];
+  vaes: string[];
+};
 
 export type ComfyImage = { bytes: Uint8Array; extension: string };
 
@@ -69,6 +79,42 @@ export const ANIMA_WORKFLOW: ComfyWorkflow = {
   '28': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
   '44': { class_type: 'UNETLoader', inputs: { unet_name: '', weight_dtype: 'default' } },
   '45': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
+};
+
+// the workflow from ChatR Labs' Qwen-Image-2.1 Uncensored Omni v0.2 examples.
+// ComfyUI needs the model in models/diffusion_models, a Qwen3-VL 8B text encoder in text_encoders,
+// and qwen_image_2.1_vae_bf16.safetensors in vae
+export const QWEN_IMAGE_21_WORKFLOW: ComfyWorkflow = {
+  '1': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
+  '3': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_8b_w4a8.safetensors', type: 'qwen_image', device: 'default' } },
+  '4': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' } },
+  '5': {
+    class_type: 'TextEncodeQwenImage21',
+    inputs: { clip: ['3', 0], prompt: '', negative_prompt: '', resolution: 1024 },
+  },
+  '8': { class_type: 'VAEDecode', inputs: { samples: ['14', 0], vae: ['4', 0] } },
+  '9': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+  '10': { class_type: 'UNETLoader', inputs: { unet_name: '', weight_dtype: 'default' } },
+  '12': { class_type: 'QwenImage21Cache', inputs: { model: ['10', 0], device: 'auto', dtype: 'default' } },
+  '13': {
+    class_type: 'ModelSamplingFlux',
+    inputs: { model: ['12', 0], max_shift: 0.6935483870967742, base_shift: 0.5, width: 1024, height: 1024 },
+  },
+  '14': {
+    class_type: 'KSampler',
+    inputs: {
+      seed: 0,
+      steps: 35,
+      cfg: 5,
+      sampler_name: 'er_sde',
+      scheduler: 'simple',
+      denoise: 1,
+      model: ['13', 0],
+      positive: ['5', 0],
+      negative: ['5', 1],
+      latent_image: ['9', 0],
+    },
+  },
 };
 
 // the model card recommends score tags, except for Aesthetic which was tuned without them
@@ -170,14 +216,84 @@ const ANIMA_FINETUNES: readonly (Partial<Omit<AnimaModel, 'id' | 'architecture' 
   },
 ];
 
+export type QwenImage21Model = {
+  id: string;
+  architecture: 'qwen-image-2.1';
+  family: 'qwen-image-2.1' | 'qwen-image-2.1-turbo';
+  label: string;
+  steps: number;
+  cfg: number;
+  sampler: string;
+  scheduler: string;
+  quality: string;
+  negative: string;
+  asTyped: boolean;
+  promptTags: readonly string[];
+  guide?: ModelGuide;
+};
+
+const QWEN_OMNI_GUIDE: ModelGuide = {
+  tips: [
+    'Write natural English or Chinese descriptions rather than Danbooru tag lists',
+    'The prompt is sent as typed, nothing is reordered',
+    'Add a Reference / Edit image in the sidebar for native image editing and keeping identity across scenes',
+    'Each Omni v0.2 build already has the main Omni LoRA merged at 1.0 — only add a Turbo LoRA for 4 or 8 steps',
+  ],
+  settings: [
+    'Standard: 35 steps, CFG 5.0, er_sde with simple scheduler',
+    '8-step Turbo LoRA (chatrlabs-omni-turbo-v0.2-8step-fp32): 8 steps, CFG 1.0, er_sde with simple',
+    '4-step Turbo LoRA (chatrlabs-omni-turbo-v0.2-4step-fp32): 4 steps, CFG 1.0, er_sde with simple',
+    'Recommended starting resolutions: 768×1152 or 1024×1024',
+  ],
+  link: 'https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized',
+};
+
 // every kind of model that runs on ComfyUI, each telling itself apart by its architecture
-export type ComfyModel = AnimaModel;
+export type ComfyModel = AnimaModel | QwenImage21Model;
 
 // any model that runs on ComfyUI rather than NovelAI
-export const comfyModel = (id: string): ComfyModel | undefined => animaModel(id);
+export const comfyModel = (id: string): ComfyModel | undefined => qwenImage21Model(id) ?? animaModel(id);
 
 const MODEL_FILE = /\.(safetensors|ckpt|pt|bin|gguf)$/i;
 const OFFICIAL_FILE = /^(anima-(?:turbo|aesthetic|base))-v([\d.]+)\.safetensors$/;
+const QWEN_IMAGE_21_FILE = /qwen[-_ ]?image[-_ ]?2\.?1/i;
+
+function qwenImage21Label(file: string) {
+  const base = loraName(fileBaseName(file));
+  const omni = base.match(/omni[-_ ]?v([\d.]+)(?:[-_ ](.+))?$/i);
+  if (omni) {
+    const variant = omni[2]?.replace(/[-_ ]?comfy$/i, '').trim();
+    return variant ? `Qwen-Image 2.1 Omni v${omni[1]} (${variant})` : `Qwen-Image 2.1 Omni v${omni[1]}`;
+  }
+  const step = base.match(/step(\d+)(?:[-_ ](.+))?$/i);
+  if (step) {
+    const variant = step[2]?.replace(/[-_ ]?comfy$/i, '').trim();
+    return variant ? `Qwen-Image 2.1 Omni (${variant})` : 'Qwen-Image 2.1 Omni';
+  }
+  return base;
+}
+
+export function qwenImage21Model(id: string): QwenImage21Model | undefined {
+  if (!MODEL_FILE.test(id) || !QWEN_IMAGE_21_FILE.test(fileBaseName(id))) return undefined;
+  const base = fileBaseName(id);
+  const turbo = /turbo/i.test(base);
+  const omni = /omni|step\d+|chatrlabs/i.test(base);
+  return {
+    id,
+    architecture: 'qwen-image-2.1',
+    family: turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1',
+    label: qwenImage21Label(id),
+    steps: turbo ? 8 : 35,
+    cfg: turbo ? 1 : 5,
+    sampler: 'er_sde',
+    scheduler: 'simple',
+    quality: '',
+    negative: '',
+    asTyped: true,
+    promptTags: [],
+    guide: omni ? QWEN_OMNI_GUIDE : undefined,
+  };
+}
 
 export const fileBaseName = (file: string) => file.split(/[\\/]/).at(-1)!;
 const normalizePath = (file: string) => file.replace(/\\/g, '/').toLowerCase();
@@ -258,6 +374,39 @@ export function animaChoices(installed: readonly string[]) {
     const family = ANIMA_FAMILIES.find((each) => each.id === id);
     return { value: id, label: family ? `${family.label} v${officialMatch(file)![2]}` : loraName(file) };
   });
+}
+
+// all ComfyUI models this app supports (Anima + Qwen-Image 2.1)
+export function comfyModelChoices(installed: readonly string[]) {
+  const qwen = installed
+    .filter((file) => !!qwenImage21Model(file))
+    .map((file) => ({ value: file, label: qwenImage21Model(file)!.label }));
+  return [...animaChoices(installed), ...qwen];
+}
+
+const QWEN_21_CLIPS = ['qwen3vl_8b_w4a8.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'qwen3vl_8b_bf16.safetensors'];
+
+// picks whichever Qwen3-VL 8B text encoder and Qwen-Image 2.1 VAE the active ComfyUI server has installed
+export function resolveQwen21Components(
+  workflow: ComfyWorkflow,
+  options: Pick<ComfyOptions, 'textEncoders' | 'vaes'>,
+): ComfyWorkflow {
+  const resolved = structuredClone(workflow);
+  for (const node of Object.values(resolved)) {
+    if (node.class_type === 'CLIPLoader' && options.textEncoders.length) {
+      const preferred =
+        QWEN_21_CLIPS.map((name) => sameName(name, options.textEncoders)).find(Boolean) ??
+        options.textEncoders.find((file) => /qwen3vl[-_]?8b/i.test(fileBaseName(file)));
+      if (preferred) node.inputs.clip_name = preferred;
+    }
+    if (node.class_type === 'VAELoader' && options.vaes.length) {
+      const preferred =
+        sameName('qwen_image_2.1_vae_bf16.safetensors', options.vaes) ??
+        options.vaes.find((file) => /qwen[-_]?image[-_]?2\.?1.*vae/i.test(fileBaseName(file)));
+      if (preferred) node.inputs.vae_name = preferred;
+    }
+  }
+  return resolved;
 }
 
 // the model a saved workflow ran on, null when it has no loader this app knows
@@ -431,10 +580,11 @@ export function findNodes(workflow: ComfyWorkflow): WorkflowNodes {
 
   const textNode = (input: 'positive' | 'negative') => {
     const id = linkedNode(workflow, sampler, input);
-    if (typeof workflow[id].inputs.text !== 'string') {
-      throw new ComfyError(`The KSampler ${input} input needs to come straight from a CLIP Text Encode node`);
-    }
-    return id;
+    const inputs = workflow[id].inputs;
+    if (typeof inputs.text === 'string') return { id, input: 'text' };
+    const qwenInput = input === 'positive' ? 'prompt' : 'negative_prompt';
+    if (typeof inputs[qwenInput] === 'string') return { id, input: qwenInput };
+    throw new ComfyError(`The KSampler ${input} input needs to come straight from a CLIP Text Encode node`);
   };
 
   const hasSize = (id: string) => ['width', 'height', 'batch_size'].every((input) => typeof workflow[id].inputs[input] === 'number');
@@ -457,7 +607,18 @@ export function findNodes(workflow: ComfyWorkflow): WorkflowNodes {
     modelInput = MODEL_INPUTS.find((input) => typeof workflow[loader].inputs[input] === 'string');
   }
 
-  return { sampler, positive: textNode('positive'), negative: textNode('negative'), latent, loader, modelInput };
+  const positive = textNode('positive');
+  const negative = textNode('negative');
+  return {
+    sampler,
+    positive: positive.id,
+    positiveInput: positive.input,
+    negative: negative.id,
+    negativeInput: negative.input,
+    latent,
+    loader,
+    modelInput,
+  };
 }
 
 export function workflowSettings(workflow: ComfyWorkflow, nodes: WorkflowNodes): Omit<ComfySettings, 'seedControl'> {
@@ -478,8 +639,8 @@ export function workflowSettings(workflow: ComfyWorkflow, nodes: WorkflowNodes):
 
 export function workflowText(workflow: ComfyWorkflow, nodes: WorkflowNodes) {
   return {
-    positive: stringInput(workflow[nodes.positive], 'text'),
-    negative: stringInput(workflow[nodes.negative], 'text'),
+    positive: stringInput(workflow[nodes.positive], nodes.positiveInput),
+    negative: stringInput(workflow[nodes.negative], nodes.negativeInput),
   };
 }
 
@@ -504,8 +665,13 @@ export function applySettings(
     height: settings.size.height,
     batch_size: settings.batchSize,
   });
-  applied[nodes.positive].inputs.text = text.positive;
-  applied[nodes.negative].inputs.text = text.negative;
+  for (const node of Object.values(applied)) {
+    if (node.class_type === 'ModelSamplingFlux') {
+      Object.assign(node.inputs, { width: settings.size.width, height: settings.size.height });
+    }
+  }
+  applied[nodes.positive].inputs[nodes.positiveInput] = text.positive;
+  applied[nodes.negative].inputs[nodes.negativeInput] = text.negative;
   return applied;
 }
 
@@ -664,9 +830,13 @@ const STAGES: Record<string, string> = {
   CLIPLoader: 'Loading text encoder',
   VAELoader: 'Loading VAE',
   CLIPTextEncode: 'Encoding prompt',
+  TextEncodeQwenImage21: 'Encoding prompt',
+  QwenImage21Cache: 'Preparing',
+  ModelSamplingFlux: 'Preparing',
   EmptyLatentImage: 'Preparing',
   LoraLoaderModelOnly: 'Loading LoRA',
   LoadImage: 'Loading image',
+  JoinImageWithAlpha: 'Loading image',
   VAEEncode: 'Encoding image',
   AnimaIPAdapterLoader: 'Loading IP-Adapter',
   AnimaIPAdapterApply: 'Reading reference',
@@ -848,12 +1018,14 @@ function comboOptions(info: ObjectInfo, nodeClass: string, input: string): strin
 
 export async function getComfyOptions(address: string, workflow: ComfyWorkflow, nodes: WorkflowNodes): Promise<ComfyOptions> {
   const loaderClass = workflow[nodes.loader].class_type;
-  const [samplerInfo, loaderInfo, loraInfo, ipAdapterInfo] = await Promise.all([
+  const [samplerInfo, loaderInfo, loraInfo, ipAdapterInfo, clipInfo, vaeInfo] = await Promise.all([
     getJson<ObjectInfo>(address, 'object_info/KSampler'),
     getJson<ObjectInfo>(address, `object_info/${encodeURIComponent(loaderClass)}`),
     getJson<ObjectInfo>(address, 'object_info/LoraLoaderModelOnly'),
     // ComfyUI answers {} for a node it doesn't have
     getJson<ObjectInfo>(address, `object_info/${IP_ADAPTER_LOADER}`),
+    getJson<ObjectInfo>(address, 'object_info/CLIPLoader'),
+    getJson<ObjectInfo>(address, 'object_info/VAELoader'),
   ]);
   return {
     models: comboOptions(loaderInfo, loaderClass, nodes.modelInput),
@@ -861,6 +1033,8 @@ export async function getComfyOptions(address: string, workflow: ComfyWorkflow, 
     schedulers: comboOptions(samplerInfo, 'KSampler', 'scheduler'),
     loras: comboOptions(loraInfo, 'LoraLoaderModelOnly', 'lora_name'),
     ipAdapters: ipAdapterInfo[IP_ADAPTER_LOADER] ? comboOptions(ipAdapterInfo, IP_ADAPTER_LOADER, 'ip_adapter_name') : [],
+    textEncoders: clipInfo.CLIPLoader ? comboOptions(clipInfo, 'CLIPLoader', 'clip_name') : [],
+    vaes: vaeInfo.VAELoader ? comboOptions(vaeInfo, 'VAELoader', 'vae_name') : [],
   };
 }
 
@@ -926,19 +1100,44 @@ export function withReferenceImage(
   return withReference;
 }
 
-// prompts name LoRAs without the extension, like A1111
-export const loraName = (file: string) => file.replace(/\.(safetensors|ckpt|pt|bin)$/i, '');
+// Qwen-Image-2.1 has built-in image editing/reference conditioning in TextEncodeQwenImage21
+export function withQwenReferenceImage(workflow: ComfyWorkflow, nodes: WorkflowNodes, image: string): ComfyWorkflow {
+  const withRef = structuredClone(workflow);
+  const vae = Object.values(withRef).find((node) => node.class_type === 'VAEDecode')?.inputs.vae;
+  if (!vae) throw new ComfyError('The workflow needs a VAE Decode node to use a reference image');
+  const latent = withRef[nodes.latent].inputs;
+  const resolution = Math.max(256, Math.round(Math.sqrt((latent.width as number) * (latent.height as number)) / 32) * 32);
+  withRef.referenceImage = { class_type: 'LoadImage', inputs: { image } };
+  withRef.referenceAlpha = {
+    class_type: 'JoinImageWithAlpha',
+    inputs: { image: ['referenceImage', 0], alpha: ['referenceImage', 1] },
+  };
+  Object.assign(withRef[nodes.positive].inputs, {
+    vae,
+    resolution,
+    'images.image_1': ['referenceAlpha', 0],
+  });
+  return withRef;
+}
 
-// each LoRA goes between the model loader and the sampler, chained in prompt order
+// prompts name LoRAs without the extension, like A1111
+export const loraName = (file: string) => file.replace(/\.(safetensors|ckpt|pt|bin|gguf)$/i, '');
+
+// each LoRA goes right after the model loader (before any cache, sampling patch or sampler), chained in prompt order
 export function addLoras(workflow: ComfyWorkflow, nodes: WorkflowNodes, loras: readonly { file: string; strength: number }[]): ComfyWorkflow {
+  if (!loras.length) return structuredClone(workflow);
   const withLoras = structuredClone(workflow);
-  let model = withLoras[nodes.sampler].inputs.model;
+  let model: [string, number] = [nodes.loader, 0];
   loras.forEach((lora, index) => {
     const id = `lora${index}`;
     withLoras[id] = { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: lora.file, strength_model: lora.strength, model } };
     model = [id, 0];
   });
-  withLoras[nodes.sampler].inputs.model = model;
+  for (const [id, node] of Object.entries(withLoras)) {
+    if (id === 'lora0') continue;
+    const ref = node.inputs.model;
+    if (Array.isArray(ref) && ref[0] === nodes.loader) node.inputs.model = model;
+  }
   return withLoras;
 }
 

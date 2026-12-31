@@ -1,5 +1,5 @@
 import { fromOldSyntax } from '$lib/oldPromptSyntax';
-import { animaModel } from '$lib/comfy';
+import { comfyModel, type ComfyModel } from '$lib/comfy';
 import { maxSamples } from '$lib/presets';
 import { flushPersisted, persisted } from './persisted.svelte';
 
@@ -41,37 +41,56 @@ export function withLoraList<T extends object>(saved: T & LegacyLora & Partial<L
 // everything one generation runs with, the sidebar's settings or the prompt generator's own for its previews
 export type GenerationSetup = ModelSettings & LoraList & { model: string; effort: 'high' | 'medium'; mode: 'anime' | 'furry' };
 
-export const isTurboModel = (model: string) => animaModel(model)?.family === 'anima-turbo';
+export const isTurboModel = (model: string) => {
+    const comfy = comfyModel(model);
+    return comfy?.family === 'anima-turbo' || comfy?.family === 'qwen-image-2.1-turbo';
+};
 // by its file, or by its name in a <lora:> tag
 export const isTurboLora = (file: string) => /turbo/i.test(file);
 const hasTurboLora = (loras: readonly LoraChoice[]) => loras.some((lora) => isTurboLora(lora.file));
+const turboLoraSteps = (loras: readonly LoraChoice[]) => {
+    const turbo = loras.find((lora) => isTurboLora(lora.file));
+    if (!turbo) return null;
+    const match = turbo.file.match(/(\d+)\s*step/i);
+    return match ? Number(match[1]) : 8;
+};
 const isTurbo = (model: string, loras: readonly LoraChoice[]) => isTurboModel(model) || hasTurboLora(loras);
-const comfyBucket = (model: string, loras: readonly LoraChoice[]): 'turbo' | 'normal' => (isTurbo(model, loras) ? 'turbo' : 'normal');
+const comfyBucket = (model: string, loras: readonly LoraChoice[]): string => {
+    const comfy = comfyModel(model);
+    if (comfy?.architecture === 'qwen-image-2.1') {
+        const steps = turboLoraSteps(loras);
+        if (steps !== null) return `turbo-${steps}`;
+        return isTurboModel(model) ? 'turbo' : 'normal';
+    }
+    return isTurbo(model, loras) ? 'turbo' : 'normal';
+};
 // switching onto a Turbo model drops a Turbo LoRA, the other LoRAs stay picked
 const resolveComfyLoras = (model: string, loras: readonly LoraChoice[]) =>
     isTurboModel(model) ? loras.filter((lora) => !isTurboLora(lora.file)) : [...loras];
 
-// what a model starts with the first time it's picked, a Turbo LoRA makes any Anima model run like Turbo.
+// what a model starts with the first time it's picked, a Turbo LoRA makes any Anima or Qwen-Image-2.1 model run like Turbo.
 // distilled Turbo already looks polished, quality and UC tags only push it further into the AI look. what any other
 // LoRA wants isn't known, so with one they start off too
 export function modelDefaults(model: string, loras: readonly LoraChoice[] = []): ModelSettings {
-    const anima = animaModel(model);
-    if (anima) {
+    const comfy = comfyModel(model);
+    if (comfy) {
         const turbo = hasTurboLora(loras);
+        const turboSteps = turboLoraSteps(loras);
         const presets = loras.length || isTurbo(model, loras) ? 'none' : null;
         return {
             params: {
-                steps: turbo ? 8 : anima.steps,
-                scale: turbo ? 1 : anima.cfg,
+                steps: turbo ? (turboSteps ?? 8) : comfy.steps,
+                scale: turbo ? 1 : comfy.cfg,
                 seed: null,
-                // the Turbo LoRA's creator finds er_sde too noisy with it and suggests plain euler
-                sampler: turbo ? 'euler' : anima.sampler,
+                // Anima's Turbo LoRA creator finds er_sde too noisy with it and suggests plain euler;
+                // Qwen-Image-2.1 Omni v0.2 workflows keep er_sde for 35, 8 and 4 steps
+                sampler: turbo && comfy.architecture === 'anima' ? 'euler' : comfy.sampler,
                 cfg_rescale: 0,
-                scheduler: anima.scheduler,
+                scheduler: comfy.scheduler,
                 easyCache: { ...EASY_CACHE_DEFAULTS },
             },
-            quality: presets ?? 'standard',
-            ucPreset: presets ?? 'recommended',
+            quality: presets ?? (comfy.quality ? 'standard' : 'none'),
+            ucPreset: presets ?? (comfy.negative ? 'recommended' : 'none'),
         };
     }
     return {
@@ -123,12 +142,20 @@ generationSettings.params = withDefaultParams(generationSettings.model, generati
 // picked again. loraAliases: the names given to LoRAs in the dropdown, by file name so another server's folders
 // don't matter. loraLastUsed and loraFirstSeen: when each LoRA last generated and when it first showed up on a
 // server, by file name, for the dropdown's order
+type ArchSettings = {
+    state: (ModelSettings & LoraList) | null;
+    steps: Record<string, number>;
+    scale: Record<string, number | null>;
+};
+
 const savedModelSettings = await persisted('model-settings.json', {
     // quality is missing from settings saved before it was kept per model
     byModel: {} as Record<string, Omit<ModelSettings, 'quality'> & { quality?: string }>,
     comfy: null as (ModelSettings & LoraList) | null,
-    comfySteps: { turbo: 8, normal: 30 },
-    comfyScale: { turbo: 1, normal: null as number | null },
+    comfySteps: { turbo: 8, normal: 30 } as Record<string, number>,
+    comfyScale: { turbo: 1, normal: null as number | null } as Record<string, number | null>,
+    // non-Anima ComfyUI architectures (like qwen-image-2.1) keep their own shared settings and LoRAs apart from Anima
+    comfyByArch: {} as Record<string, ArchSettings>,
     loraStrengths: {} as Record<string, number>,
     loraAliases: {} as Record<string, string>,
     loraLastUsed: {} as Record<string, number>,
@@ -136,12 +163,29 @@ const savedModelSettings = await persisted('model-settings.json', {
 });
 
 if (savedModelSettings.comfy) savedModelSettings.comfy = withLoraList(savedModelSettings.comfy);
+savedModelSettings.comfyByArch ??= {};
 
 export const loraStrengths = savedModelSettings.loraStrengths;
 export const loraAliases = savedModelSettings.loraAliases;
 export const flushModelSettings = () => flushPersisted(savedModelSettings);
 export const loraLastUsed = savedModelSettings.loraLastUsed;
 export const loraFirstSeen = savedModelSettings.loraFirstSeen;
+
+function archStore(arch: ComfyModel['architecture']): ArchSettings {
+    if (arch === 'anima') {
+        return {
+            get state() {
+                return savedModelSettings.comfy;
+            },
+            set state(value) {
+                savedModelSettings.comfy = value;
+            },
+            steps: savedModelSettings.comfySteps,
+            scale: savedModelSettings.comfyScale,
+        };
+    }
+    return (savedModelSettings.comfyByArch[arch] ??= { state: null, steps: {}, scale: {} });
+}
 
 function savedPerModelSettings(model: string): ModelSettings {
     const defaults = modelDefaults(model);
@@ -155,10 +199,13 @@ function savedPerModelSettings(model: string): ModelSettings {
 }
 
 function comfyStateFor(model: string, base: ModelSettings & LoraList, nextLoras?: readonly LoraChoice[]): ModelSettings & LoraList {
+    const comfy = comfyModel(model)!;
+    const store = archStore(comfy.architecture);
     const loras = nextLoras ? [...nextLoras] : resolveComfyLoras(model, base.loras);
     const bucket = comfyBucket(model, loras);
-    const steps = savedModelSettings.comfySteps[bucket];
-    const scale = savedModelSettings.comfyScale[bucket] ?? modelDefaults(model).params.scale;
+    const defaults = modelDefaults(model, loras).params;
+    const steps = store.steps[bucket] ?? defaults.steps;
+    const scale = store.scale[bucket] ?? defaults.scale;
     return {
         // The caller may pass the entire previous setup, including its model ID.
         quality: base.quality,
@@ -170,23 +217,29 @@ function comfyStateFor(model: string, base: ModelSettings & LoraList, nextLoras?
 
 // the steps and CFG of what's being switched away from, for switching back
 function saveBucket(model: string, loras: readonly LoraChoice[], params: GenerationParams) {
+    const comfy = comfyModel(model);
+    if (!comfy) return;
+    const store = archStore(comfy.architecture);
     const bucket = comfyBucket(model, loras);
-    savedModelSettings.comfySteps[bucket] = params.steps;
-    savedModelSettings.comfyScale[bucket] = params.scale;
+    store.steps[bucket] = params.steps;
+    store.scale[bucket] = params.scale;
 }
 
 function savedComfyState(model: string): ModelSettings & LoraList {
-    const base: ModelSettings & LoraList = savedModelSettings.comfy
-        ? { ...savedModelSettings.comfy, params: withDefaultParams(model, savedModelSettings.comfy.params) }
+    const comfy = comfyModel(model)!;
+    const store = archStore(comfy.architecture);
+    const base: ModelSettings & LoraList = store.state
+        ? { ...store.state, params: withDefaultParams(model, store.state.params) }
         : { ...modelDefaults(model), loras: [] };
     return comfyStateFor(model, base);
 }
 
 function saveCurrent() {
     const snapshot = $state.snapshot(generationSettings);
-    if (animaModel(snapshot.model)) {
+    const comfy = comfyModel(snapshot.model);
+    if (comfy) {
         saveBucket(snapshot.model, snapshot.loras, snapshot.params);
-        savedModelSettings.comfy = {
+        archStore(comfy.architecture).state = {
             params: snapshot.params,
             quality: snapshot.quality,
             ucPreset: snapshot.ucPreset,
@@ -206,11 +259,14 @@ export function switchModel(model: string) {
     saveCurrent();
     // a ComfyUI batch can be bigger than NovelAI allows
     const { width, height } = generationSettings.size;
-    generationSettings.samples = Math.min(generationSettings.samples, maxSamples(width, height, !!animaModel(model)));
-    if (animaModel(model)) {
-        const next = animaModel(generationSettings.model)
-            ? comfyStateFor(model, $state.snapshot(generationSettings))
-            : savedComfyState(model);
+    const nextComfy = comfyModel(model);
+    generationSettings.samples = Math.min(generationSettings.samples, maxSamples(width, height, !!nextComfy));
+    if (nextComfy) {
+        const currentComfy = comfyModel(generationSettings.model);
+        const next =
+            currentComfy?.architecture === nextComfy.architecture
+                ? comfyStateFor(model, $state.snapshot(generationSettings))
+                : savedComfyState(model);
         Object.assign(generationSettings, { model, ...next });
         return;
     }
@@ -219,7 +275,7 @@ export function switchModel(model: string) {
 
 // picking or dropping a Turbo LoRA swaps the step count, like switching to or from a Turbo model
 export function switchLoras(loras: readonly LoraChoice[]) {
-    if (!animaModel(generationSettings.model)) return;
+    if (!comfyModel(generationSettings.model)) return;
     saveCurrent();
     Object.assign(generationSettings, comfyStateFor(generationSettings.model, $state.snapshot(generationSettings), loras));
 }
@@ -234,7 +290,7 @@ export const sameLoras = (first: readonly LoraChoice[], second: readonly LoraCho
     first.length === second.length && first.every((lora, index) => lora.file === second[index].file && lora.strength === second[index].strength);
 
 // what a model would generate with: the current setup when unchanged, otherwise keeping shared ComfyUI settings
-// and swapping only the turbo vs normal step count
+// within the same architecture and swapping only the turbo vs normal step count
 export function setupFor(model: string, loras?: readonly LoraChoice[], current?: GenerationSetup): GenerationSetup {
     const active = current ?? $state.snapshot(generationSettings);
     const { effort, mode } = active;
@@ -242,8 +298,10 @@ export function setupFor(model: string, loras?: readonly LoraChoice[], current?:
         const { params, quality, ucPreset } = active;
         return { model, effort, mode, params, quality, ucPreset, loras: [...active.loras] };
     }
-    if (animaModel(model)) {
-        if (animaModel(active.model)) {
+    const nextComfy = comfyModel(model);
+    if (nextComfy) {
+        const activeComfy = comfyModel(active.model);
+        if (activeComfy?.architecture === nextComfy.architecture) {
             saveBucket(active.model, active.loras, active.params);
             return { model, effort, mode, ...comfyStateFor(model, active, loras) };
         }

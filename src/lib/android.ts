@@ -4,6 +4,7 @@ type AndroidBridge = {
   setSyncing(syncing: boolean): void;
   copyImage(path: string): void;
   saveToGallery(path: string): boolean;
+  openBooru?(url: string): void;
 };
 
 export const androidBridge = () => (window as { BocchiAndroid?: AndroidBridge }).BocchiAndroid;

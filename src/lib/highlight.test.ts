@@ -181,8 +181,8 @@ describe('ghost end markers', () => {
     expect(ends('/t Scene\nindoors')).toEqual(['', '/t']);
   });
 
-  test("a /co line's character ends after its /c and /x lines", () => {
-    expect(ends('/co Miku\n/c\n/x sitting\nindoors')).toEqual(['', '', '/c0', '']);
+  test("a character block ends after its /c and /x lines", () => {
+    expect(ends('/c hatsune miku\n/x sitting\nindoors')).toEqual(['', '/c0', '']);
   });
 
   test('a closed overlay, or one with nothing in it yet, gets none', () => {
@@ -191,14 +191,5 @@ describe('ghost end markers', () => {
 
   test('a character line before a closing /t on the next line keeps its ghost /c on its own line', () => {
     expect(ends('/t Scene\n/c\n/t')).toEqual(['', '/c0', '']);
-  });
-});
-
-describe('a /co being typed', () => {
-  test('is a marker before its name is typed, like a bare /t, and nothing is sent', () => {
-    for (const text of ['/co', '/co ']) {
-      expect(pieces(text).map((piece) => piece.kind)).toEqual(['marker']);
-      expect(parsePrompt(text).blocks.map((block) => block.positive.trim()).join('')).toBe('');
-    }
   });
 });

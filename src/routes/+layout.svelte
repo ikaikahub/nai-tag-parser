@@ -12,6 +12,7 @@
   import UpdateNotice, { checkForUpdate, updates } from '$lib/components/UpdateNotice.svelte';
   import InfoTip from '$lib/components/InfoTip.svelte';
   import CreateOverlay from '$lib/components/CreateOverlay.svelte';
+  import BooruBrowser from '$lib/components/BooruBrowser.svelte';
   import ComfyServerList from '$lib/components/ComfyServerList.svelte';
   import SyncDevices from '$lib/components/SyncDevices.svelte';
   import { exportBackup, importBackup } from '$lib/backup.svelte';
@@ -59,6 +60,7 @@
 
   let settingsOpen = $state(false);
   let helpOpen = $state(false);
+  let booruOpen = $state(false);
 
   const PROMPT_EXAMPLE = `tags placed anywhere are included in the base prompt
 /c starts a character, which ends at the end of the line
@@ -164,6 +166,7 @@ more base tags
           </a>
         {/each}
       </nav>
+      <Button variant="ghost" size="icon-sm" class="shrink-0" title="Browse Danbooru / Gelbooru / nhentai" onclick={() => (booruOpen = true)}>🌐</Button>
       <Button variant="ghost" size="icon-sm" class="shrink-0" title="Help" onclick={() => (helpOpen = true)}>❓</Button>
     </div>
     {#if account.usage}
@@ -375,3 +378,4 @@ more base tags
 
 <UpdateNotice />
 <CreateOverlay />
+<BooruBrowser bind:open={booruOpen} />

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { buildAnimaPrompt, buildPrompt, parsePrompt } from '$lib/prompt';
 import { fromOldSyntax, fromPlaceholderTemplate } from '$lib/oldPromptSyntax';
-import { characterHeaders, overlaySpans, renameSpans, spanBody, tagKeys, withoutOverlay } from '$lib/overlayText';
+import { overlaySpans, renameSpans, spanBody, tagKeys, withoutOverlay } from '$lib/overlayText';
 import { parseTags } from '$lib/tags';
 
 // an overlay's copy in the prompt with a character in it, closed partway through the character's line
@@ -136,13 +136,6 @@ describe('characters', () => {
     expect(sameLine.emptyCharacterSlot).toBe(true);
     expect(trimmed(sameLine.extrasPositive)).toBe('sitting');
   });
-
-  test('a /co with a /c line under it stays one non-empty character block', () => {
-    const blocks = characterBlocks('/co Miku\n/c smiling');
-    expect(blocks).toHaveLength(1);
-    expect(blocks[0].emptyCharacterSlot).toBe(false);
-    expect(blocks[0].characterOverlay).toBe('Miku');
-  });
 });
 
 describe('character extras', () => {
@@ -213,28 +206,10 @@ describe('templates', () => {
   });
 });
 
-describe('character overlays', () => {
-  test('a /co line starts a character, kept even with nothing typed for it', () => {
-    const blocks = parsePrompt('indoors\n/co Miku\n/c\n/x').blocks;
-    expect(blocks.map((block) => [block.character, block.characterOverlay])).toEqual([
-      [false, null],
-      [true, 'Miku'],
-    ]);
-  });
-
-  test('the /c line under it is the same character, with its typed tags', () => {
-    const [block] = characterBlocks('/co Miku\n/c smiling\n/x sitting');
-    expect(trimmed(block.ownPositive)).toBe('smiling');
-    expect(trimmed(block.extrasPositive)).toBe('sitting');
-  });
-
-  test("its name isn't a tag", () => {
-    expect(tagKeys('/co Miku\n/c smiling')).toEqual(['smiling']);
-  });
-
-  test('a rename follows it like an overlay', () => {
-    expect(characterHeaders('/co Miku\n/c').map((header) => header.name)).toEqual(['Miku']);
-    expect(renameSpans('/co Miku\n/c', (name) => (name === 'Miku' ? 'Teto' : undefined))).toBe('/co Teto\n/c');
+describe('overlay spans', () => {
+  test('a rename follows /o and /t spans', () => {
+    expect(renameSpans('/o Pose\nsitting\n/o', (name) => (name === 'Pose' ? 'Action' : undefined))).toBe('/o Action\nsitting\n/o');
+    expect(renameSpans('/t Scene\nindoors\n/t', (name) => (name === 'Scene' ? 'Room' : undefined))).toBe('/t Room\nindoors\n/t');
   });
 });
 

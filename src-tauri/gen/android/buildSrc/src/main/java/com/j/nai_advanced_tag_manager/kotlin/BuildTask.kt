@@ -23,6 +23,27 @@ abstract class BuildTask : DefaultTask() {
 
     @TaskAction
     fun assemble() {
+        // tauri android build already compiles its first target before invoking Gradle; when it passes
+        // TAURI_SKIP_GRADLE_RUST=<target>, skip the duplicate android-studio-script Cargo pass if the .so exists
+        val skipTargets = System.getenv("TAURI_SKIP_GRADLE_RUST")
+            ?.split(',')
+            ?.map { it.trim() }
+            ?: emptyList()
+        if (target != null && (skipTargets.contains("1") || skipTargets.contains("true") || skipTargets.contains(target))) {
+            val abi = when (target) {
+                "aarch64" -> "arm64-v8a"
+                "armv7" -> "armeabi-v7a"
+                "i686" -> "x86"
+                "x86_64" -> "x86_64"
+                else -> null
+            }
+            val jniLib = abi?.let { File(projectDir, "src/main/jniLibs/$it/libnai_ats_lib.so") }
+            if (jniLib != null && jniLib.exists()) {
+                logger.lifecycle("Skipping duplicate Rust build for $target (${jniLib.path} already exists)")
+                return
+            }
+        }
+
         val executable = """pnpm""";
         try {
             runTauriCli(executable)

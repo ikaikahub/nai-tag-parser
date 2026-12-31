@@ -1,12 +1,10 @@
 import { formatTags, joinTags, parseTags, tagKey } from '$lib/tags';
-import { bareTag, headerName, innermostSpan, overlaySpans, overlayTokens, spanBody, type OverlaySpan } from '$lib/overlayText';
+import { bareTag, innermostSpan, overlaySpans, overlayTokens, spanBody, type OverlaySpan } from '$lib/overlayText';
 import type { TagCategory } from '$lib/tagSuggestions';
 import {
   BLOCK_END,
   CHARACTER,
-  CHARACTER_OVERLAY,
   CONTINUES_CHARACTER,
-  CONTINUES_CHARACTER_OVERLAY,
   DISABLED,
   EXTRAS,
   MARKER,
@@ -43,8 +41,6 @@ export type Block = {
   readonly extrasUndesired: string;
   // the overlay's name when the block is under a /o or /t line
   readonly overlay: string | null;
-  // the character overlay a /co line puts in, whose tags aren't written out
-  readonly characterOverlay: string | null;
   // a character started by a /x with no character before it, which a character overlay can take
   readonly freeSlot: boolean;
   // an empty /c slot waiting to be filled by a character overlay
@@ -78,7 +74,6 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     extrasPositive: '',
     extrasUndesired: '',
     overlay: null as string | null,
-    characterOverlay: null as string | null,
     freeSlot: false,
     emptyCharacterSlot: false,
     startLine: -1,
@@ -98,7 +93,6 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
   const finishBlock = () => {
     block.emptyCharacterSlot =
       block.character &&
-      block.characterOverlay === null &&
       !block.freeSlot &&
       !block.ownPositive.trim() &&
       !block.ownUndesired.trim();
@@ -207,8 +201,8 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
         }
         for (const marker of run.match(MARKER)!) {
           if (marker === CHARACTER && !disabled) {
-            // the block before it ends, whether it's the base prompt, an un-overlaid character, or a character with tags already
-            if (block.positive.trim() || block.undesired.trim() || (block.character && block.characterOverlay === null)) finishBlock();
+            // the block before it ends, whether it's the base prompt or another character
+            if (block.positive.trim() || block.undesired.trim() || block.character) finishBlock();
             if (!block.character) {
               block.character = true;
               characterCount++;
@@ -238,30 +232,9 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
     }
     };
 
-    // a /co line starts a character whose tags are the overlay's, so its name isn't sent
-    const characterOverlay = headerName(line);
-    const isHeader = characterOverlay !== null;
-    if (isHeader) {
-      finishBlock();
-      block.character = true;
-      block.characterOverlay = characterOverlay;
-      characterCount++;
-      const markerEnd = line.indexOf(CHARACTER_OVERLAY) + CHARACTER_OVERLAY.length;
-      emit(line.slice(0, markerEnd), 'marker');
-      // the name is its own segment, so only the /co gets the character's colour
-      segments.push({ text: line.slice(markerEnd), kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: characterCount - 1 });
-    }
-
     // the /o and /t markers aren't sent. the base prompt runs on through them, a character block too, and the tags on
     // either side of one stay apart
-    // a /co with no name yet is still a marker, like a bare /t, so it shows as one while it's being typed
-    if (!isHeader && BARE_CHARACTER_OVERLAY.test(line)) {
-      segments.push({ text: line, kind: 'marker', disabled: false, weight: 1, emphasised: false, characterNumber: null });
-      if (block.character) finishBlock();
-      continue;
-    }
-
-    const tokens = isHeader ? [] : overlayTokens(line);
+    const tokens = overlayTokens(line);
     let read = 0;
     for (const token of tokens) {
       readWords(line.slice(read, token.start));
@@ -269,15 +242,13 @@ export function parsePrompt(text: string): { lines: Segment[][]; blocks: Block[]
       read = token.end;
       if (/[^\s,]$/.test(line.slice(0, token.start).trimEnd()) && /^\s*[^\s,]/.test(line.slice(read))) addContent(',');
     }
-    if (!isHeader) readWords(line.slice(read));
+    readWords(line.slice(read));
     // disabled text ends with its line. a line with no tags sent, like one of only markers or disabled text,
     // leaves no empty line behind
     const sendsTags = segments.some((segment) => (segment.kind === 'text' || segment.kind === 'emphasis') && !segment.disabled && segment.text.trim());
     disabled = false;
     if (sendsTags) addContent('\n');
-    // a /co line's character also carries on through the /c line its typed tags go on
-    const continues = isHeader ? CONTINUES_CHARACTER_OVERLAY : CONTINUES_CHARACTER;
-    if (block.character && !continues.test(textLines[lineIndex + 1] ?? '')) finishBlock();
+    if (block.character && !CONTINUES_CHARACTER.test(textLines[lineIndex + 1] ?? '')) finishBlock();
   }
   finishBlock();
   return { lines, blocks, spans };
@@ -624,9 +595,6 @@ export function characterTags(text: string) {
   const positive = blocks.flatMap((block) => parseTags(ownPositive(block))).filter((tag) => !isGenderWord(tag));
   return partText(formatTags(positive), blocks.map(ownUndesired).join(','));
 }
-
-// a /co still waiting for its name
-const BARE_CHARACTER_OVERLAY = new RegExp(`^\\s*${CHARACTER_OVERLAY}\\s*$`);
 
 // a line the base prompt's first paragraph doesn't run on into
 const STARTS_BLOCK = new RegExp(`^\\s*(?:${[OVERLAY, CHARACTER, UNDESIRED, BLOCK_END].join('|')})`);

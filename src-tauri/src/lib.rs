@@ -1,5 +1,6 @@
 #[cfg(target_os = "ios")]
 mod bonjour_ios;
+mod booru;
 mod storage;
 mod sync;
 mod tagger;
@@ -551,6 +552,13 @@ pub fn run() {
             sync::sync_share,
             sync::sync_fetch,
             sync::sync_peers,
+            booru::booru_open,
+            booru::booru_set_bounds,
+            booru::booru_hide,
+            booru::booru_navigate,
+            booru::booru_history,
+            booru::booru_extract_tags,
+            booru::booru_fetch_post_tags,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

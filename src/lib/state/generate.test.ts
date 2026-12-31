@@ -32,3 +32,33 @@ test('switching between Anima models keeps the requested ID in generation and pr
     expect(generationSettings.model).toBe('anima-turbo');
     expect(setupFor(generationSettings.model).params.steps).toBe(8);
 });
+
+describe('Qwen-Image 2.1 Omni settings and Turbo LoRAs', () => {
+  const OMNI = 'qwen-image-2.1-omni-v0.2-INT8-ConvRot-comfy.safetensors';
+  const OMNI_8STEP = { file: 'chatrlabs-omni-turbo-v0.2-8step-fp32.safetensors', strength: 1 };
+  const OMNI_4STEP = { file: 'chatrlabs-omni-turbo-v0.2-4step-fp32.safetensors', strength: 1 };
+
+  test('uses Qwen-Image 2.1 defaults apart from Anima and swaps steps for 8-step and 4-step Turbo LoRAs', () => {
+    switchModel('anima-base');
+    switchLoras([TURBO_LORA]);
+    switchModel(OMNI);
+    expect(generationSettings.loras).toEqual([]);
+    expect(generationSettings.params).toMatchObject({ steps: 35, scale: 5, sampler: 'er_sde', scheduler: 'simple' });
+    expect(generationSettings.quality).toBe('none');
+    expect(generationSettings.ucPreset).toBe('none');
+
+    switchLoras([OMNI_8STEP]);
+    expect(generationSettings.params).toMatchObject({ steps: 8, scale: 1, sampler: 'er_sde' });
+
+    switchLoras([OMNI_4STEP]);
+    expect(generationSettings.params).toMatchObject({ steps: 4, scale: 1, sampler: 'er_sde' });
+
+    switchLoras([]);
+    expect(generationSettings.params).toMatchObject({ steps: 35, scale: 5 });
+
+    // switching back to Anima restores Anima's LoRA and settings
+    switchModel('anima-base');
+    expect(generationSettings.loras).toEqual([TURBO_LORA]);
+    expect(generationSettings.params).toMatchObject({ steps: 8, scale: 1 });
+  });
+});

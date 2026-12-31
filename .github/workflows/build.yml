@@ -165,6 +165,9 @@ jobs:
                cut -d= -f1 src-tauri/gen/android/keystore.properties
 
       - run: pnpm tauri android build --apk --target aarch64
+        env:
+          # tauri android build already builds its first target before Gradle runs; skip Gradle's duplicate Rust pass
+          TAURI_SKIP_GRADLE_RUST: aarch64
 
       - name: Rename APK
         run: |

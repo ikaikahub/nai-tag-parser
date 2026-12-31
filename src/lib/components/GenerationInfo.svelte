@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { animaChoices, animaModel, fileBaseName, loraName } from '$lib/comfy';
+  import { comfyModel, comfyModelChoices, fileBaseName, loraName } from '$lib/comfy';
   import { MODELS, SAMPLERS } from '$lib/napi';
   import type { Resolution } from '$lib/presets';
   import { comfyOptions } from '$lib/state/comfy.svelte';
@@ -10,10 +10,10 @@
   let { setup, size, seed, seconds }: { setup: GenerationSetup; size: Resolution; seed: number | null; seconds: number | null } =
     $props();
 
-  const comfy = $derived(!!animaModel(setup.model));
+  const comfy = $derived(!!comfyModel(setup.model));
   const modelLabel = $derived(
     comfy
-      ? (animaChoices(comfyOptions.models).find((choice) => choice.value === setup.model)?.label ?? animaModel(setup.model)!.label)
+      ? (comfyModelChoices(comfyOptions.models).find((choice) => choice.value === setup.model)?.label ?? comfyModel(setup.model)!.label)
       : (MODELS.find((model) => model.id === setup.model)?.label ?? setup.model),
   );
   // NovelAI's samplers have names of their own, its noise schedule isn't part of a setup

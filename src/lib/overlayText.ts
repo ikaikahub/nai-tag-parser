@@ -4,7 +4,7 @@ import { BLOCK_END, CHARACTER, CHARACTER_OVERLAY, DISABLED, EXTRAS, OVERLAY, TEM
 export type SpanMarker = typeof OVERLAY | typeof TEMPLATE;
 
 // an overlay in a prompt runs from /o Name to the /o that closes it, a template from /t Name to /t. one that isn't
-// closed runs to the next one opening, the next /co line or the end of the prompt
+// closed runs to the next one opening or the end of the prompt
 export type OverlaySpan = {
   readonly marker: SpanMarker;
   readonly name: string;
@@ -101,12 +101,8 @@ export function overlaySpans(text: string): OverlaySpan[] {
     offset += line.length + 1;
   }
 
-  const headerStarts = characterHeaders(text).map((header) => header.start);
   for (const span of open) {
-    const next = Math.min(
-      spans.find((each) => each.start > span.start)?.start ?? text.length,
-      headerStarts.find((start) => start > span.start) ?? text.length,
-    );
+    const next = spans.find((each) => each.start > span.start)?.start ?? text.length;
     const end = span.nameEnd + text.slice(span.nameEnd, next).trimEnd().length;
     Object.assign(span, { bodyEnd: end, end });
   }
@@ -160,9 +156,9 @@ export function mergeOverlayChange(copy: string, before: string, after: string) 
   return [kept.replace(/,\s*$/, ''), ...addedNew].filter(Boolean).join(', ');
 }
 
-// swaps every overlay's name, the /co lines' too, for what rename gives, leaving the ones it has nothing for
+// swaps every /o and /t overlay's name for what rename gives, leaving the ones it has nothing for
 export function renameSpans(text: string, rename: (name: string) => string | undefined) {
-  return [...overlaySpans(text), ...characterHeaders(text)]
+  return [...overlaySpans(text)]
     .toSorted((first, second) => second.nameStart - first.nameStart)
     .reduce((result, named) => {
       const name = rename(named.name);
@@ -170,7 +166,7 @@ export function renameSpans(text: string, rename: (name: string) => string | und
     }, text);
 }
 
-export const overlayNames = (text: string) => new Set([...overlaySpans(text), ...characterHeaders(text)].map((named) => named.name));
+export const overlayNames = (text: string) => new Set(overlaySpans(text).map((named) => named.name));
 
 // takes off the blank lines at the end, but not the spaces ending the last line, so a /x waiting for its tags keeps
 // the space after it

@@ -32,6 +32,7 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   // Wi-Fi drops multicast packets meant for other devices unless an app holds this, and Bonjour runs on multicast
   private var multicastLock: WifiManager.MulticastLock? = null
+  private var booruBrowser: BooruBrowser? = null
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
@@ -44,6 +45,16 @@ class MainActivity : TauriActivity() {
     fun setSyncing(syncing: Boolean) {
       runOnUiThread {
         if (syncing) startSyncing() else stopSyncing()
+      }
+    }
+
+    @JavascriptInterface
+    fun openBooru(url: String) {
+      runOnUiThread {
+        val browser = booruBrowser ?: BooruBrowser(this@MainActivity) { payloadJson ->
+          webView?.evaluateJavascript("dispatchEvent(new CustomEvent('boorutags', { detail: $payloadJson }))", null)
+        }.also { booruBrowser = it }
+        browser.open(url)
       }
     }
 
@@ -134,5 +145,11 @@ class MainActivity : TauriActivity() {
       webView?.evaluateJavascript("dispatchEvent(new CustomEvent('keyboardinset', { detail: $keyboardCss }))", null)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  override fun onDestroy() {
+    booruBrowser?.destroy()
+    booruBrowser = null
+    super.onDestroy()
   }
 }
